@@ -1,0 +1,18 @@
+[15:59:00] building: limina-metal and the native control
+[15:59:07] libkrun 622f8ee6; virglrs fd626a9; host mesa 544c0464829; mlx 6786d6d; llama.cpp b42b7e6d; mlx-lm 0.32.2; Fedora-Workstation-45.metal.test.raw; macOS 27.0.1
+[15:59:07] guest boot
+[15:59:17] guest tiers: metal mlx llama
+[15:59:35] guest exit 0: 18 rows; FAIL: MLX is not on limina-metal FAIL: MLX is not on limina-metal FAIL: MLX is not on limina-metal FAIL: llama.cpp is not on KosmicKrisp FAIL: llama.cpp is not on KosmicKrisp 
+[16:00:06] native metal-bench run 1/3
+[16:00:10] native metal-bench run 2/3
+[16:00:13] native metal-bench run 3/3
+[16:00:16] native mlx
+[16:01:07] native llama-bench qwen0.5b
+[16:01:16] native llama-bench qwen7b
+[16:02:08] rows appended to perf/ledger.csv; evidence in /Users/kov/Projects/limina/target/perf-compute/runs/2026-12-07-b756cd16-0
+metal-cb-rate-of-native,per_s,1.026
+metal-commit-rtt-of-native,us_median,0.757
+metal-commit-rtt-of-native,us_p90,0.663
+metal-copy-bandwidth-of-native,GB_s,0.953
+metal-dispatch-rate-of-native,per_s,0.324
+metal-two-queue-of-native,ratio,2.000

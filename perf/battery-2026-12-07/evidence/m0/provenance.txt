@@ -1,0 +1,24 @@
+battery-2026-12-07 m0: tier metal (Fedora-Workstation-45.enhanced.test.raw r51); host KK 544c0464829; guest drivers c0a873da495; virglrs fd626a9 + libkrun 622f8ee6; limina b756cd16; macOS 27.0.1
+-rwxr-xr-x@ 1 kov  staff   9621560 Dec  7 11:08 /Volumes/mesa-cs/build-kk/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
+-rwxr-xr-x@ 1 kov  staff  16499408 Dec  7 11:09 /Volumes/mesa-cs/zink-kk-prefix/lib/libgallium-27.0.0-devel.dylib
+-rwxr-xr-x@ 1 kov  staff  31692040 Dec  7 13:16 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina
+-rwxr-xr-x@ 1 kov  staff   6673328 Dec  7 12:39 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina-gpu-host
+-rwxr-xr-x@ 1 kov  staff  48511216 Dec  7 13:18 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina-vmm
+-rwxr-xr-x@ 1 kov  staff   2239296 Dec  7 13:03 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/release/limina-gpu-host
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=36110435)	77%; AC attached; not charging present: true
+ %CPU    RSS COMM
+144.5 192384 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent
+ 69.5  17744 /System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU
+ 31.2  14032 /usr/libexec/opendirectoryd
+  8.6  22368 /sbin/launchd
+  6.8   3536 automountd
+  5.9 507088 claude
+  2.4  38576 /usr/libexec/logd
+  1.9   2544 bash
+  1.6   4464 /usr/sbin/notifyd
+  1.3  20816 /usr/libexec/syspolicyd
+  1.2  14224 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  1.1  37696 /System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor
+  0.9  43968 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  0.9  13712 /usr/libexec/trustd

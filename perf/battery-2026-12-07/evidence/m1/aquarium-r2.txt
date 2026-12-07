@@ -1,0 +1,20 @@
+=== metal / numFish=20000 ===
+Running as unit: ff-bench.service; invocation ID: e3ad78176d3547168c2b852a0ed234a5
+  settling 35s…
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-20000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-20000.png 1280x800 box 0,0,300,130) bright_frac=0.0672
+  wrote perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-20000.png and perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-20000-fps.png
+=== metal / numFish=25000 ===
+Running as unit: ff-bench.service; invocation ID: c834df1e5e2c483f85b62626831bab1b
+  settling 35s…
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-25000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-25000.png 1280x800 box 0,0,300,130) bright_frac=0.0634
+  wrote perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-25000.png and perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-25000-fps.png
+=== metal / numFish=30000 ===
+Running as unit: ff-bench.service; invocation ID: 9a317fdcb5944b9aab3c3261c76a05c1
+  settling 35s…
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-30000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-30000.png 1280x800 box 0,0,300,130) bright_frac=0.0607
+  wrote perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-30000.png and perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-30000-fps.png
+
+READ these crops to get the fps numbers:
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-20000-fps.png
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-25000-fps.png
+perf/battery-2026-12-07/evidence/m1/aquarium-r2/metal-30000-fps.png

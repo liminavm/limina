@@ -1,0 +1,25 @@
+=======================================================
+    vkmark 2025.01
+=======================================================
+    Vendor ID:      0x106B
+    Device ID:      0x64
+    Device Name:    Virtio-GPU Venus (Apple M1 Max)
+    Driver Version: 109060103
+    Device UUID:    f2279032fd0c97223d4ff09660f2eda6
+=======================================================
+[vertex] device-local=true: FPS: 3060 FrameTime: 0.327 ms
+[vertex] device-local=false: FPS: 3082 FrameTime: 0.324 ms
+[texture] anisotropy=0: FPS: 3079 FrameTime: 0.325 ms
+[texture] anisotropy=16: FPS: 3077 FrameTime: 0.325 ms
+[shading] shading=gouraud: FPS: 3029 FrameTime: 0.330 ms
+[shading] shading=blinn-phong-inf: FPS: 3059 FrameTime: 0.327 ms
+[shading] shading=phong: FPS: 3086 FrameTime: 0.324 ms
+[shading] shading=cel: FPS: 3077 FrameTime: 0.325 ms
+[effect2d] kernel=edge: FPS: 3126 FrameTime: 0.320 ms
+[effect2d] kernel=blur: FPS: 2980 FrameTime: 0.336 ms
+[desktop] <default>: FPS: 3054 FrameTime: 0.327 ms
+[cube] <default>: FPS: 3089 FrameTime: 0.324 ms
+[clear] <default>: FPS: 2917 FrameTime: 0.343 ms
+=======================================================
+                                   vkmark Score: 3055
+=======================================================
