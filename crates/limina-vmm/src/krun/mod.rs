@@ -30,8 +30,8 @@ use devices::virtio::net::backend::ExternalBackend;
 use devices::virtio::net::vmnet::{Vmnet, VmnetConfig, VmnetMode as KrunVmnetMode, VmnetSubnet};
 use devices::virtio::{BalloonControlHandle, DisplayResizeHandle, MemControlHandle};
 use krun_lib::api::device_builders::{
-    BalloonDevice, BlockDevice, DisplayBackend, FsDevice, GpuDevice, I2cBatteryDevice, InputDevice,
-    MmioDeviceManager, NetDevice, NetFlags, RngDevice, SndDevice, TsiFlags, VirglRendererFlags,
+    BalloonDevice, BlockDevice, DisplayBackend, FsDevice, GpuCapset, GpuDevice, I2cBatteryDevice,
+    InputDevice, MmioDeviceManager, NetDevice, NetFlags, RngDevice, SndDevice, TsiFlags,
     VirtioMemDevice, VsockDevice,
 };
 use krun_lib::vmm;
@@ -101,7 +101,6 @@ const VIRGLRENDERER_THREAD_SYNC: u32 = 1 << 1;
 const VIRGLRENDERER_USE_SURFACELESS: u32 = 1 << 3;
 const VIRGLRENDERER_USE_GLES: u32 = 1 << 4;
 const VIRGLRENDERER_VENUS: u32 = 1 << 6;
-#[allow(dead_code)]
 const VIRGLRENDERER_NO_VIRGL: u32 = 1 << 7;
 #[allow(dead_code)]
 const VIRGLRENDERER_USE_ASYNC_FENCE_CB: u32 = 1 << 8;
@@ -231,7 +230,8 @@ pub fn build_resources(spec: &VmSpec) -> Result<(VmResources, Devices)> {
     let gpu = spec
         .display
         .as_ref()
-        .map(|display| gpu_device(display, &spec.disks));
+        .map(|display| gpu_device(display, &spec.disks))
+        .transpose()?;
 
     // The USB HID keyboard gadget is built here, before the input devices, because the key
     // router that decides where a keystroke goes is interposed as those are registered — but
@@ -507,9 +507,11 @@ fn boot_identity(disks: &[DiskSpec]) -> EdidIdentity {
     }
 }
 
-fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> GpuDevice {
+fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
     // Power-user escape hatch: LIMINA_VIRGL_FLAGS=0x.. forces a specific renderer flag set
-    // (and thus the renderer/coexist path) without recompiling — for experiments/sweeps.
+    // (and thus the renderer/coexist path) without recompiling — for experiments/sweeps. libkrun
+    // adjusts two sets: VENUS always runs the render server, and NO_VIRGL without VENUS leaves no
+    // capset, which is the software-2D device.
     let virgl_override = std::env::var("LIMINA_VIRGL_FLAGS").ok().and_then(|s| {
         let s = s.trim();
         s.strip_prefix("0x")
@@ -598,10 +600,15 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> GpuDevice {
         identity.serial
     );
 
-    // The renderer flags pass through whole: the named set covers only what upstream's C API
-    // offers, and the GLES/surfaceless/video bits are ours to set.
-    let gpu = GpuDevice::new(VirglRendererFlags::from_bits_retain(flags), backend)
+    let mut gpu = GpuDevice::new(gpu_capsets(flags))
+        .map_err(|e| anyhow!("virtio-gpu: {e:?}"))?
+        .use_egl(flags & VIRGLRENDERER_USE_EGL != 0)
+        .use_gles(flags & VIRGLRENDERER_USE_GLES != 0)
+        .use_surfaceless(flags & VIRGLRENDERER_USE_SURFACELESS != 0)
+        .render_server(flags & VIRGLRENDERER_RENDER_SERVER != 0)
+        .virglrenderer_flags(flags & !GPU_NAMED_FLAGS)
         .software_2d(software_2d);
+    gpu.set_display_backend(backend);
     // A key that cannot be read or made costs the guest its warm caches, never the boot.
     let gpu = match display
         .pipeline_cache_key
@@ -615,10 +622,31 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> GpuDevice {
         }
         None => gpu,
     };
-    match (software_2d, metal_ext::start(display.metal)) {
+    Ok(match (software_2d, metal_ext::start(display.metal)) {
         (false, Some(ext)) => gpu.extension(ext, metal_ext::ARENA_WINDOW),
         _ => gpu,
+    })
+}
+
+/// The bits [`GpuDevice`] takes as capsets or named options rather than as raw renderer flags.
+const GPU_NAMED_FLAGS: u32 = VIRGLRENDERER_VENUS
+    | VIRGLRENDERER_NO_VIRGL
+    | VIRGLRENDERER_USE_EGL
+    | VIRGLRENDERER_USE_GLES
+    | VIRGLRENDERER_USE_SURFACELESS
+    | VIRGLRENDERER_RENDER_SERVER;
+
+/// The capsets a renderer flag set backs: venus for `VENUS`, virgl and virgl2 unless `NO_VIRGL`.
+/// Only these are advertised, so the guest never probes a context the renderer cannot serve.
+fn gpu_capsets(flags: u32) -> GpuCapset {
+    let mut capsets = GpuCapset::empty();
+    if flags & VIRGLRENDERER_VENUS != 0 {
+        capsets |= GpuCapset::VENUS;
     }
+    if flags & VIRGLRENDERER_NO_VIRGL == 0 {
+        capsets |= GpuCapset::VIRGL;
+    }
+    capsets
 }
 
 /// Attach a virtio-keyboard and a virtio-absolute-pointer, plus the optional relative mouse
@@ -1483,7 +1511,11 @@ fn serve_balloon_conn(
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskFormat, detect_image_type};
+    use super::{
+        DiskFormat, GPU_COEXIST_FLAGS, GPU_NAMED_FLAGS, GpuCapset, VIRGLRENDERER_NO_VIRGL,
+        VIRGLRENDERER_RENDER_SERVER, VIRGLRENDERER_THREAD_SYNC, VIRGLRENDERER_USE_ASYNC_FENCE_CB,
+        VIRGLRENDERER_USE_VIDEO, VIRGLRENDERER_VENUS, detect_image_type, gpu_capsets,
+    };
     use crate::config::{BootSource, VmSpec};
     use std::path::PathBuf;
 
@@ -1622,5 +1654,29 @@ mod tests {
         ));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The coexist flags advertise venus and both virgl capsets; `NO_VIRGL` drops virgl.
+    #[test]
+    fn gpu_capsets_follow_the_renderer_flags() {
+        assert_eq!(
+            gpu_capsets(GPU_COEXIST_FLAGS),
+            GpuCapset::VENUS | GpuCapset::VIRGL
+        );
+        assert_eq!(
+            gpu_capsets(VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL),
+            GpuCapset::VENUS
+        );
+        assert_eq!(gpu_capsets(0), GpuCapset::VIRGL);
+    }
+
+    /// What the named options do not carry still reaches the renderer as raw flags.
+    #[test]
+    fn gpu_raw_flags_keep_what_the_options_cannot_say() {
+        assert_eq!(
+            GPU_COEXIST_FLAGS & !GPU_NAMED_FLAGS,
+            VIRGLRENDERER_THREAD_SYNC | VIRGLRENDERER_USE_ASYNC_FENCE_CB | VIRGLRENDERER_USE_VIDEO
+        );
+        assert_ne!(GPU_COEXIST_FLAGS & VIRGLRENDERER_RENDER_SERVER, 0);
     }
 }

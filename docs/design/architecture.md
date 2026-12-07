@@ -151,12 +151,12 @@ useful as a reference oracle and for the very first link-and-smoke spike (the 1.
 
 ### 3.2 Build flags
 
-Build libkrun with: `make GPU=1 INPUT=1 NET=1 BLK=1 VHOST_USER=1`.
+Build libkrun with: `make VIRGLRENDERER=1 INPUT=1 NET=1 BLK=1 VHOST_USER=1` (`GPU=1` alone builds
+the device with no renderer).
 (`VHOST_USER` is Linux-gated internally but harmless to request; audio will be a *native*
-device, not vhost-user — see §8.) virgl flags passed at runtime via
-`krun_set_gpu_options2`: `USE_EGL | VENUS | RENDER_SERVER | THREAD_SYNC |
-USE_ASYNC_FENCE_CB` (matching in-tree `gui_vm` macOS config; do NOT set `NO_VIRGL`, `DRM`,
-or `USE_EXTERNAL_BLOB`). [03]
+device, not vhost-user — see §8.) The renderer is configured at runtime by `gpu_device()` in
+`crates/limina-vmm/src/krun/mod.rs`: the venus and virgl capsets plus renderer options, from the
+`GPU_COEXIST_FLAGS` set described there (no `DRM`, no `USE_EXTERNAL_BLOB`). [03]
 
 The macOS→Linux init cross-compile is automatic (libkrun's Makefile downloads a Debian
 sysroot and uses `clang -target aarch64-linux-gnu -fuse-ld=lld`); **requires Homebrew
