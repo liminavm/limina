@@ -283,6 +283,14 @@ fn open_pty() -> Result<(RawFd, RawFd)> {
         .to_string_lossy()
         .into_owned();
 
+    // Hold a slave open for the worker's lifetime. A pty master reports EOF once its last slave
+    // closes, and keeps reporting it after a reopen; the serial device stops reading its input on
+    // EOF, so the first `screen` detach would end the console's input for good.
+    let held_slave = unsafe { libc::open(slave_ptr, libc::O_RDWR | libc::O_NOCTTY) };
+    if held_slave < 0 {
+        return Err(std::io::Error::last_os_error()).context("open pty slave");
+    }
+
     // Non-blocking master so a detached/slow reader can't stall the vCPU serial write.
     let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
@@ -304,4 +312,51 @@ fn open_pty() -> Result<(RawFd, RawFd)> {
     );
 
     Ok((master, output_fd))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether a kqueue read filter on `fd` reports EOF right now.
+    fn reports_eof(fd: RawFd) -> bool {
+        let kq = unsafe { libc::kqueue() };
+        assert!(kq >= 0);
+        let change = libc::kevent {
+            ident: fd as usize,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_ADD,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 50_000_000,
+        };
+        let n = unsafe { libc::kevent(kq, &change, 1, &mut event, 1, &timeout) };
+        unsafe { libc::close(kq) };
+        n == 1 && event.flags & libc::EV_EOF != 0
+    }
+
+    /// The serial device stops reading its input for good on EOF, and a pty master reports EOF
+    /// (sticky, even after a reopen) once its last slave closes: one `screen` detach would cut the
+    /// console's input for the rest of the VM's life.
+    #[test]
+    fn a_detached_reader_does_not_end_the_pty_consoles_input() {
+        let (master, output) = open_pty().unwrap();
+        let slave_path = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master)) }.to_owned();
+        let attached = unsafe { libc::open(slave_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+        assert!(attached >= 0);
+        unsafe { libc::close(attached) };
+        assert!(
+            !reports_eof(master),
+            "the master reported EOF after a detach"
+        );
+        unsafe {
+            libc::close(master);
+            libc::close(output);
+        }
+    }
 }
