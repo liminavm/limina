@@ -60,7 +60,7 @@ use objc2_io_surface::{
 
 use krun_display::{
     DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew,
-    IntoDisplayBackend, Rect, ResourceFormat,
+    IntoDisplayBackend, Rect, ResourceFormat, basic_framebuffer_backend,
 };
 use limina_surfaceport::SurfacePortSender;
 
@@ -263,6 +263,12 @@ impl WindowBackend {
         {
             log::error!("window: surface-port send(id={id}) failed: {e}");
         }
+    }
+}
+
+impl IntoDisplayBackend<WindowConfig> for WindowBackend {
+    fn into_display_backend(userdata: Option<&WindowConfig>) -> DisplayBackend<'_> {
+        basic_framebuffer_backend::display_backend::<WindowConfig, Self>(userdata)
     }
 }
 

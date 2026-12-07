@@ -7,9 +7,9 @@
 //! backend's [`DisplayBackendBasicFramebuffer`] methods on its GPU worker thread:
 //! `configure_scanout` (resolution/format), `alloc_frame` (hand back a buffer libkrun
 //! fills), then `present_frame` (the buffer now holds the frame). We implement that
-//! trait in *plain safe Rust*; libkrun's generic [`IntoDisplayBackend`] wrapper
-//! auto-generates the `extern "C"` vtable, so limina never hand-writes a `#[repr(C)]`
-//! vtable (decision D2.1).
+//! trait in *plain safe Rust*; each backend's [`IntoDisplayBackend`] impl takes libkrun's
+//! generic trampolines (`basic_framebuffer_backend`) for the `extern "C"` vtable, so limina
+//! never hand-writes a `#[repr(C)]` vtable (decision D2.1).
 //!
 //! ## Two display tiers (mirrors the project's two-tier guarantee)
 //! - **Tier 1 — CPU framebuffer (here).** libkrun reads the guest scanout into a host
@@ -28,7 +28,7 @@ use std::thread::JoinHandle;
 
 use krun_display::{
     DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew,
-    IntoDisplayBackend, Rect, ResourceFormat,
+    IntoDisplayBackend, Rect, ResourceFormat, basic_framebuffer_backend,
 };
 
 mod iosurface;
@@ -89,6 +89,12 @@ impl DisplayBackendNew<CaptureConfig> for CaptureBackend {
             presented: 0,
             writer,
         }
+    }
+}
+
+impl IntoDisplayBackend<CaptureConfig> for CaptureBackend {
+    fn into_display_backend(userdata: Option<&CaptureConfig>) -> DisplayBackend<'_> {
+        basic_framebuffer_backend::display_backend::<CaptureConfig, Self>(userdata)
     }
 }
 
