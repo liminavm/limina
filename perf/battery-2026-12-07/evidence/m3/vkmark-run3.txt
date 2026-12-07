@@ -1,0 +1,25 @@
+=======================================================
+    vkmark 2025.01
+=======================================================
+    Vendor ID:      0x106B
+    Device ID:      0x64
+    Device Name:    Apple M1 Max
+    Driver Version: 109457507
+    Device UUID:    7cad49a1445d8774a66905c2443c7455
+=======================================================
+[vertex] device-local=true: FPS: 4341 FrameTime: 0.230 ms
+[vertex] device-local=false: FPS: 4350 FrameTime: 0.230 ms
+[texture] anisotropy=0: FPS: 4665 FrameTime: 0.214 ms
+[texture] anisotropy=16: FPS: 4671 FrameTime: 0.214 ms
+[shading] shading=gouraud: FPS: 4194 FrameTime: 0.238 ms
+[shading] shading=blinn-phong-inf: FPS: 4179 FrameTime: 0.239 ms
+[shading] shading=phong: FPS: 4176 FrameTime: 0.239 ms
+[shading] shading=cel: FPS: 4191 FrameTime: 0.239 ms
+[effect2d] kernel=edge: FPS: 4205 FrameTime: 0.238 ms
+[effect2d] kernel=blur: FPS: 4284 FrameTime: 0.233 ms
+[desktop] <default>: FPS: 4528 FrameTime: 0.221 ms
+[cube] <default>: FPS: 4754 FrameTime: 0.210 ms
+[clear] <default>: FPS: 4668 FrameTime: 0.214 ms
+=======================================================
+                                   vkmark Score: 4400
+=======================================================

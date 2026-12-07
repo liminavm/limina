@@ -1,0 +1,24 @@
+=== vrend / numFish=20000 ===
+Running as unit: ff-bench.service; invocation ID: a15d6fe205e744928dab9ae6a9671424
+  settling 35s…
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-20000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-20000.png 1280x800 box 0,0,300,130) bright_frac=0.0775
+  wrote perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-20000.png and perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-20000-fps.png
+=== vrend / numFish=25000 ===
+Running as unit: ff-bench.service; invocation ID: 2d9d33bff06a46b68c865192eecbfb08
+  settling 35s…
+capture unusable (UnidentifiedImageError); retry
+  capture attempt 1 unusable, retrying…
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-25000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-25000.png 1280x800 box 0,0,300,130) bright_frac=0.1210
+  wrote perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-25000.png and perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-25000-fps.png
+=== vrend / numFish=30000 ===
+Running as unit: ff-bench.service; invocation ID: 3248db4987e9499ab682e205a9c1d6ed
+  settling 35s…
+capture unusable (UnidentifiedImageError); retry
+  capture attempt 1 unusable, retrying…
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-30000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-30000.png 1280x800 box 0,0,300,130) bright_frac=0.0793
+  wrote perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-30000.png and perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-30000-fps.png
+
+READ these crops to get the fps numbers:
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-20000-fps.png
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-25000-fps.png
+perf/battery-2026-12-07/evidence/v3/aquarium-r2/vrend-30000-fps.png

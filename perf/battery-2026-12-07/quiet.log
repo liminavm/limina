@@ -1,0 +1,49 @@
+######## m3 16:06:48
+[16:06:48] battery-2026-12-07 m3: tier metal (Fedora-Workstation-45.enhanced.test.raw r51); host KK 544c0464829; guest drivers c0a873da495; virglrs fd626a9 + libkrun 622f8ee6; limina 3b211581; macOS 27.0.1
+[16:06:48] boot
+[16:07:16] display pinned on battery: verify OK: Virtual-1 1280x800@59.949 scale=1.0
+SETTLED up=203s load=0.24
+final: up=203s load=0.24 0.16 0.06
+7.3.6-limina16k
+mesa-dri-drivers-26.2.7-1.fc45.aarch64
+mesa-vulkan-drivers-26.2.7-1.fc45.aarch64
+[16:10:33] tier metal: c0a873da495d83c604401872013f8655f33e2dc0 	deviceName         = Apple M1 Max 	driverName         = KosmicKrisp 	driverInfo         = Mesa 27.0.0-devel     GL_RENDERER:    zink Vulkan 1.4(Apple M1 Max (MESA_KOSMICKRISP))     GL_VERSION:     OpenGL ES 3.2 Mesa 27.0.0-devel [    0.637356] [drm] limina extension: arenas 0x380400000+0x400000000, doorbells 0x380000000+0x400000 
+[16:10:33] host libgallium: /Volumes/mesa-cs/zink-kk-prefix/lib/libgallium-27.0.0-devel.dylib 
+[16:12:34] aquarium r1 exit=0 
+[16:14:41] aquarium r2 exit=0 
+[16:16:22] perf-ledger exit=0 
+RENDERER:     GL_RENDERER:    zink Vulkan 1.4(Apple M1 Max (MESA_KOSMICKRISP))
+gl-replay-metal,50.9598
+gl-replay-llvmpipe,745.617
+vk-replay-metal-headless,2133.318155
+glmark2-wayland-metal,3318
+[16:18:33] vkmark run 1: 4393 
+[16:20:43] vkmark run 2: 4400 
+[16:22:54] vkmark run 3: 4400 
+[16:23:03] worker-enh: 0 poisoned-context lines
+[16:23:03] point m3 done; read perf/battery-2026-12-07/evidence/m3/aquarium-r*/*-fps.png
+######## v3 16:23:03
+[16:23:04] battery-2026-12-07 v3: tier vrend (Fedora-Workstation-45.enhanced.test.raw r51); host KK 544c0464829; guest drivers c0a873da495; virglrs fd626a9 + libkrun 622f8ee6; limina 3b211581; macOS 27.0.1
+[16:23:04] boot
+[16:23:30] display pinned on battery: verify OK: Virtual-1 1280x800@59.949 scale=1.0
+SETTLED up=218s load=0.27
+final: up=218s load=0.27 0.14 0.05
+7.3.6-limina16k
+mesa-dri-drivers-26.2.7-1.fc45.aarch64
+mesa-vulkan-drivers-26.2.7-1.fc45.aarch64
+[16:27:02] tier vrend: c0a873da495d83c604401872013f8655f33e2dc0 	deviceName         = Virtio-GPU Venus (Apple M1 Max) 	driverName         = venus 	driverInfo         = Mesa 26.2.7     GL_RENDERER:    virgl (zink Vulkan 1.4(Apple M1 Max (MESA_KOSMICKRISP)))     GL_VERSION:     OpenGL ES 3.2 Mesa 27.0.0-devel 
+[16:27:02] host libgallium: /Volumes/mesa-cs/zink-kk-prefix/lib/libgallium-27.0.0-devel.dylib 
+[16:29:02] aquarium r1 exit=0 
+[16:31:16] aquarium r2 exit=0 
+[16:32:56] perf-ledger exit=0 
+RENDERER:     GL_RENDERER:    zink Vulkan 1.4(Virtio-GPU Venus (Apple M1 Max) (MESA_KOSMICKRISP))
+gl-replay-venus,51.7475
+gl-replay-llvmpipe,738.714
+glmark2-wayland-venus,2785
+[16:32:57] vk-replay on limina venus: 2064.311925 
+[16:35:07] vkmark run 1: 3178 
+[16:37:18] vkmark run 2: 3191 
+[16:39:28] vkmark run 3: 3200 
+[16:39:38] worker-enh: 0 poisoned-context lines
+[16:39:38] point v3 done; read perf/battery-2026-12-07/evidence/v3/aquarium-r*/*-fps.png
+######## quiet pair done 16:39:38

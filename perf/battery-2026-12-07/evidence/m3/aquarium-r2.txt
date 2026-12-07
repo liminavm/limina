@@ -1,0 +1,22 @@
+=== metal / numFish=20000 ===
+Running as unit: ff-bench.service; invocation ID: c4832c6782a94e2195b7d1912bf196e2
+  settling 35s…
+capture unusable (UnidentifiedImageError); retry
+  capture attempt 1 unusable, retrying…
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-20000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-20000.png 1280x800 box 0,0,300,130) bright_frac=0.0304
+  wrote perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-20000.png and perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-20000-fps.png
+=== metal / numFish=25000 ===
+Running as unit: ff-bench.service; invocation ID: e1d0ed95ce1d4a2a9f500b0713c1d918
+  settling 35s…
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-25000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-25000.png 1280x800 box 0,0,300,130) bright_frac=0.0629
+  wrote perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-25000.png and perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-25000-fps.png
+=== metal / numFish=30000 ===
+Running as unit: ff-bench.service; invocation ID: 4e610757dc544bc3b47fe1ae9c399600
+  settling 35s…
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-30000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-30000.png 1280x800 box 0,0,300,130) bright_frac=0.0930
+  wrote perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-30000.png and perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-30000-fps.png
+
+READ these crops to get the fps numbers:
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-20000-fps.png
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-25000-fps.png
+perf/battery-2026-12-07/evidence/m3/aquarium-r2/metal-30000-fps.png
