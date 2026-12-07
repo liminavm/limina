@@ -196,7 +196,7 @@ fn l1_edid_identity_is_stable_and_pushable() {
 
     // ---- 3b. A mode the base block cannot express arrives with a DisplayID extension.
     // 3024x1964 @ 120 Hz needs ~866 MHz of pixel clock; a base detailed timing tops out at
-    // 655.35 MHz, so the honest timing rides a DisplayID 2.0 type VII block instead.
+    // 655.35 MHz, so the honest timing rides a DisplayID 1.3 type I block instead.
     guest
         .update_display(DisplayControl {
             display_id: 0,
@@ -240,11 +240,12 @@ fn l1_edid_identity_is_stable_and_pushable() {
         0,
         "the DisplayID structure checksum is invalid; the kernel would reject the whole block"
     );
-    assert_eq!(hidpi[133], 0x22, "type VII detailed timing block");
+    assert_eq!(hidpi[129], 0x13, "DisplayID 1.3");
+    assert_eq!(hidpi[133], 0x03, "type I detailed timing block");
     assert_eq!(
         hidpi[135] as usize % 20,
         0,
-        "a type VII block whose length isn't a multiple of 20 is dropped whole"
+        "a type I block whose length isn't a multiple of 20 is dropped whole"
     );
     // The kernel offers the resolution: the size reached it through GET_DISPLAY_INFO and the
     // EDID alike. (sysfs `modes` carries no refresh rate, so the honest 120 Hz is pinned by the

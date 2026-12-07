@@ -75,8 +75,8 @@ own cutout would not need a hand-curated database entry either.
 ### A. In the EDID we already synthesize (recommended primary)
 
 A cutout is a fact about the physical panel, which is precisely what EDID exists to describe. We
-already generate EDID per display, already emit a **DisplayID 2.0 extension block** (tag `0x70`,
-carrying a type VII timing block), and already push a fresh identity at runtime on resize and
+already generate EDID per display, already emit a **DisplayID 1.3 extension block** (tag `0x70`,
+carrying a type I timing block), and already push a fresh identity at runtime on resize and
 hotplug — see `stable-edid-hotplug.md`. Adding a cutout block to that structure is incremental work
 in a path that is built, tested (`l1_edid`) and shipping.
 
@@ -159,7 +159,7 @@ understood cutouts perfectly would still need a way to reach the Mac's menu bar.
   is weak evidence. Check the DisplayID 2.0 spec's block-tag list directly before anything else.
 - **DisplayID vendor-specific block mechanics** — tag, OUI registration, and whether
   libdisplay-info and the kernel pass unknown blocks through intact rather than dropping them. The
-  kernel silently drops a malformed type VII block whole (`stable-edid-hotplug.md`), so the failure
+  kernel silently drops a malformed type I block whole (`stable-edid-hotplug.md`), so the failure
   mode for a block nobody knows is worth establishing early.
 - **Has a DRM cutout property been proposed before?** Search dri-devel before writing a line of it;
   the property being "idiomatic by analogy" is my inference, not observed precedent.

@@ -210,18 +210,19 @@ Three things came out differently from the plan, all for reasons worth keeping:
 
 ## The DisplayID extension block, and HiDPI
 
-**Correction to an earlier note in this doc: a CTA-861 extension would not have helped.** Its
-detailed timings are the same 18-byte descriptor as the base block's, with the same 16-bit pixel
-clock in 10 kHz steps — the same 655.35 MHz ceiling. The vehicle that lifts it is **DisplayID 2.0**
-(EDID extension tag `0x70`), whose **type VII** timing block (tag `0x22`) stores a 24-bit clock in
-**kHz**. Verified against `drm_displayid.c` and `drm_mode_displayid_detailed` in `drm_edid.c`, not
-recalled.
+**A CTA-861 extension would not help.** Its detailed timings are the same 18-byte descriptor as
+the base block's, with the same 16-bit pixel clock in 10 kHz steps — the same 655.35 MHz ceiling.
+The vehicle that lifts it is **DisplayID** (EDID extension tag `0x70`). The generator is libkrun
+upstream's: a **DisplayID 1.3** structure whose **type I** detailed timing block (tag `0x03`)
+stores a 24-bit clock in 10 kHz steps; our delta on it adds the over-ceiling alternate mode and the
+host panel's exact refresh rate. Verified against `drm_displayid.c` and
+`drm_mode_displayid_detailed` in `drm_edid.c`, not recalled.
 
 The base block cannot simply stop carrying an over-ceiling mode: `virtio_gpu_conn_mode_valid`
 prunes any *preferred* mode whose active size differs from the rect pushed through
 `GET_DISPLAY_INFO`, so the preferred timing has to stay at the size the guest is driven to. So the
 generator emits both — the base detailed timing at the driven size with a clamped refresh, and a
-DisplayID type VII timing at the same size with the real one, flagged preferred. Same active size,
+DisplayID type I timing at the same size with the real one, flagged preferred. Same active size,
 so it survives the same pruning check; `drm_mode_sort` orders equal-priority modes by descending
 clock, so the honest rate lands first. Only over-ceiling timings move; a mode the base block can
 express produces no extension at all, byte for byte as before.
@@ -232,7 +233,7 @@ independently rather than calling back into the encoder):
 - The DisplayID structure spans extension bytes `[1, 127)` — the kernel says outright that "EDID
   extensions block checksum isn't for us" — and carries **its own** checksum covering the 4-byte
   header, every block, and itself.
-- A type VII block whose `num_bytes` is not a multiple of 20 is **dropped whole**, silently.
+- A type I block whose `num_bytes` is not a multiple of 20 is **dropped whole**, silently.
 - Every field in a timing is stored as `value - 1`; the sync fields carry polarity in bit 15.
 - One 128-byte extension therefore holds at most five timings.
 
@@ -262,7 +263,7 @@ Two consequences worth recording:
 ### An L1 limitation worth remembering
 
 `l1_edid` asserts the extension arrives byte for byte and satisfies every framing rule the kernel
-checks — both checksums, the `0x70`/`0x22` tags, the multiple-of-20 length — but **not** that the
+checks — both checksums, the `0x70` tag, version `0x13` and type I tag `0x03`, the multiple-of-20 length — but **not** that the
 guest builds a mode from it. The minimal L1 guest does not surface large detailed timings in
 `<connector>/modes` at all: a 2560×1440 @ 60 Hz push, comfortably inside the base block's clock
 ceiling and touching none of the extension code, collapses the list the same way. So that is a

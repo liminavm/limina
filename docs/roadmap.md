@@ -828,7 +828,7 @@ multi-display policy live in `docs/graphics.md` and `docs/input-and-windows.md`.
   `crates/limina-displayctl`, `crates/limina/src/window/hostdisplay.rs`, `l1_edid.rs`): the guest
   gets the identity, density and refresh of the host panel the window is on, re-pushed on migration;
   the range descriptor in the form `drm_get_monitor_range` accepts; real disconnect/reconnect.
-- **DisplayID 2.0 type VII + HiDPI:** a base EDID timing tops out at 655.35 MHz, so a Retina panel
+- **DisplayID type I + HiDPI:** a base EDID timing tops out at 655.35 MHz, so a Retina panel
   at device pixels (3024x1964 @ 120 Hz, ~866 MHz) rides a DisplayID block (a CTA-861 block would not
   help — same 16-bit clock field). `[display] hidpi` (default on) drives the guest at device pixels.
 - **Several virtual displays:** a boot-time scanout pool (`--display-pool`, default 4 windowed), a
