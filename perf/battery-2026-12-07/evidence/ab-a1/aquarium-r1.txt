@@ -1,0 +1,20 @@
+=== vrend / numFish=20000 ===
+Running as unit: ff-bench.service; invocation ID: f61fbfe336c2417aa9fc1b0ea79d6ad0
+  settling 35s…
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-20000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-20000.png 1280x800 box 0,0,300,130) bright_frac=0.0517
+  wrote perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-20000.png and perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-20000-fps.png
+=== vrend / numFish=25000 ===
+Running as unit: ff-bench.service; invocation ID: 72a9e754ceb14a20aaddb803de5aa997
+  settling 35s…
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-25000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-25000.png 1280x800 box 0,0,300,130) bright_frac=0.1102
+  wrote perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-25000.png and perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-25000-fps.png
+=== vrend / numFish=30000 ===
+Running as unit: ff-bench.service; invocation ID: 0b4b7e008e2d4d4baf43ed16f6790e57
+  settling 35s…
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-30000-fps.png: 1200x520 (from perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-30000.png 1280x800 box 0,0,300,130) bright_frac=0.0817
+  wrote perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-30000.png and perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-30000-fps.png
+
+READ these crops to get the fps numbers:
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-20000-fps.png
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-25000-fps.png
+perf/battery-2026-12-07/evidence/ab-a1/aquarium-r1/vrend-30000-fps.png

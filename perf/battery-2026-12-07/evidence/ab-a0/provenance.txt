@@ -1,0 +1,23 @@
+battery-2026-12-07 ab-a0: tier vrend (Fedora-Workstation-45.enhanced.test.raw r51); host KK 544c0464829; guest drivers c0a873da495; virglrs fd626a9 + libkrun c8650727; limina e7b35993; macOS 27.0.1
+-rwxr-xr-x@ 1 kov  staff   9621560 Dec  7 11:08 /Volumes/mesa-cs/build-kk/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
+-rwxr-xr-x@ 1 kov  staff  16499408 Dec  7 11:09 /Volumes/mesa-cs/zink-kk-prefix/lib/libgallium-27.0.0-devel.dylib
+-rwxr-xr-x@ 1 kov  staff  31690056 Dec  7 16:43 /Users/kov/Projects/limina/.claude/worktrees/ab-main-2026-12-07/target/debug/limina
+-rwxr-xr-x@ 1 kov  staff   6673104 Dec  7 16:43 /Users/kov/Projects/limina/.claude/worktrees/ab-main-2026-12-07/target/debug/limina-gpu-host
+-rwxr-xr-x@ 1 kov  staff  48470624 Dec  7 16:44 /Users/kov/Projects/limina/.claude/worktrees/ab-main-2026-12-07/target/debug/limina-vmm
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=36110435)	77%; AC attached; not charging present: true
+ %CPU    RSS COMM
+ 36.3  18304 /usr/libexec/opendirectoryd
+  8.4 204544 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  7.0  57888 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+  6.3   3376 automountd
+  5.7 361904 claude
+  4.3 631936 claude
+  2.9  54256 /usr/libexec/logd
+  2.8  24576 /usr/libexec/syspolicyd
+  2.1  16224 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  2.1 435472 claude
+  1.9  44720 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  1.6   4688 /usr/sbin/notifyd
+  1.5  25760 /sbin/launchd
+  1.5   2464 bash

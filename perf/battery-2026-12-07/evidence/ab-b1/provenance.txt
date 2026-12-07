@@ -1,0 +1,24 @@
+battery-2026-12-07 ab-b1: tier vrend (Fedora-Workstation-45.enhanced.test.raw r51); host KK 544c0464829; guest drivers c0a873da495; virglrs fd626a9 + libkrun 622f8ee6; limina c2d495e4; macOS 27.0.1
+-rwxr-xr-x@ 1 kov  staff   9621560 Dec  7 11:08 /Volumes/mesa-cs/build-kk/src/kosmickrisp/vulkan/libvulkan_kosmickrisp.dylib
+-rwxr-xr-x@ 1 kov  staff  16499408 Dec  7 11:09 /Volumes/mesa-cs/zink-kk-prefix/lib/libgallium-27.0.0-devel.dylib
+-rwxr-xr-x@ 1 kov  staff  31692040 Dec  7 13:16 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina
+-rwxr-xr-x@ 1 kov  staff   6673328 Dec  7 12:39 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina-gpu-host
+-rwxr-xr-x@ 1 kov  staff  48511216 Dec  7 13:18 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/debug/limina-vmm
+-rwxr-xr-x@ 1 kov  staff   2239296 Dec  7 13:03 /Users/kov/Projects/limina/.claude/worktrees/followup-2026-12-07/target/release/limina-gpu-host
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=36110435)	77%; AC attached; not charging present: true
+ %CPU    RSS COMM
+ 65.0 217152 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+ 30.4  18272 /usr/libexec/opendirectoryd
+ 26.5 132000 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+  9.7  39072 /System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+  5.4   3440 automountd
+  4.5  58848 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+  3.7  50480 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+  2.6  52304 /usr/libexec/logd
+  2.1 144992 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+  1.7  25872 /sbin/launchd
+  1.6  16640 /usr/libexec/spotlightknowledged.updater
+  1.6   4752 /usr/sbin/notifyd
+  1.5   2464 bash
+  1.1  44176 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN

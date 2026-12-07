@@ -1,0 +1,5 @@
+SETTLED up=203s load=0.13
+final: up=203s load=0.13 0.08 0.02
+7.3.6-limina16k
+mesa-dri-drivers-26.2.7-1.fc45.aarch64
+mesa-vulkan-drivers-26.2.7-1.fc45.aarch64
