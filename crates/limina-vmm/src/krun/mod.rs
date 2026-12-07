@@ -660,10 +660,7 @@ fn input_devices(
     }
     backends
         .into_iter()
-        .enumerate()
-        .map(|(index, (config, events))| {
-            InputDevice::from_backends(config, events).id(&format!("input{index}"))
-        })
+        .map(|(config, events)| InputDevice::from_backends(config, events))
         .collect()
 }
 

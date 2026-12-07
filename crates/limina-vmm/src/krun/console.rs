@@ -215,7 +215,7 @@ impl Ports {
                     Some(borrow(output_fd)),
                 ),
                 Port::Named { name, fd } => {
-                    builder.add_inout_port(name, Some(borrow(fd)), Some(borrow(fd)))
+                    builder.add_inout_port(name, Some(borrow(fd)), Some(borrow(fd)), None)
                 }
             }
             .map_err(|e| anyhow!("virtio-console port: {e:?}"))?;
