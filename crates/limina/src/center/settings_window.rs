@@ -744,19 +744,22 @@ impl SettingsWindow {
             } else {
                 "Reset TPM…"
             }));
-            // A closed popup explains the choice it shows.
-            for p in [
-                &c.cpu_reclaim,
-                &c.reclaim,
-                &c.granule,
-                &c.display,
-                &c.notch,
-                &c.hold,
-                &c.network,
-                &c.machine,
+            // A closed popup explains how its setting works, then the choice it shows.
+            for (p, about) in [
+                (&c.cpu_reclaim, s::CPU_RECLAIM_ABOUT),
+                (&c.reclaim, s::RECLAIM_ABOUT),
+                (&c.granule, s::GRANULE_ABOUT),
+                (&c.display, s::DISPLAY_ABOUT),
+                (&c.notch, s::NOTCH_ABOUT),
+                (&c.hold, s::HOLD_ABOUT),
+                (&c.network, s::NETWORK_ABOUT),
+                (&c.machine, s::MACHINE_ABOUT),
             ] {
-                let tip = p.selectedItem().and_then(|i| i.toolTip());
-                p.setToolTip(tip.as_deref());
+                let tip = match p.selectedItem().and_then(|i| i.toolTip()) {
+                    Some(choice) => format!("{about}\n\n{choice}"),
+                    None => about.to_string(),
+                };
+                p.setToolTip(Some(&NSString::from_str(&tip)));
             }
             c.granule_lock.setHidden(!suspended);
             c.machine_lock.setHidden(!suspended);
@@ -1279,8 +1282,8 @@ impl<'a> SectionBuilder<'a> {
         page.addView_inGravity(&row, NSStackViewGravity::Top);
     }
 
-    /// A popup of `choices`; `tips[i]` (when given) explains choice `i` while the pointer rests
-    /// on it in the open menu, and on the closed popup while it is the one selected.
+    /// A popup of `choices`; `tips[i]` (when given) explains choice `i`, after its name, while
+    /// the pointer rests on it in the open menu, and on the closed popup while it is selected.
     fn popup(&self, choices: &[&str], tips: &[&str], selected: isize) -> Retained<NSPopUpButton> {
         let p = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.mtm),
@@ -1290,7 +1293,7 @@ impl<'a> SectionBuilder<'a> {
         for (i, title) in choices.iter().enumerate() {
             p.addItemWithTitle(&NSString::from_str(title));
             if let (Some(tip), Some(item)) = (tips.get(i), p.lastItem()) {
-                item.setToolTip(Some(&NSString::from_str(tip)));
+                item.setToolTip(Some(&NSString::from_str(&format!("{title}: {tip}"))));
             }
         }
         p.selectItemAtIndex(selected);

@@ -181,13 +181,19 @@ pub fn gb(bytes: u64) -> String {
 
 /// Popup titles for the reclaim mode, in a fixed order the index helpers share.
 pub const RECLAIM_CHOICES: [&str; 4] = ["Disabled", "Light", "Moderate", "Aggressive"];
-/// What each reclaim mode does, shown when the pointer rests on it.
+/// How memory reclaim works, for the control's tooltip.
+pub const RECLAIM_ABOUT: &str = "Memory the guest frees always goes back to the Mac. This decides \
+     how much more the balloon takes back: memory the guest still holds but is not using, mostly \
+     its disk cache, paced so the guest never runs short.";
+/// What each reclaim mode does, after its name in a tooltip.
 pub const RECLAIM_TIPS: [&str; 4] = [
-    "Never returns memory: the guest keeps everything it has touched.",
-    "Returns idle memory only while the Mac is under memory pressure.",
-    "Returns idle memory, keeping some of the guest's disk cache unless the Mac is under memory \
-     pressure.",
-    "Always returns idle memory, the guest's disk cache included.",
+    "the balloon stays out; only memory the guest frees goes back.",
+    "takes memory back only when the Mac runs short, leaving the guest a generous disk cache \
+     until it runs critically short.",
+    "leaves the guest a disk cache of an eighth of its memory (at least 1 GB) while the Mac is \
+     fine, and less as the Mac runs short.",
+    "takes back everything the guest is not using whenever it is idle, its disk cache included, \
+     whether or not the Mac needs it.",
 ];
 
 pub fn reclaim_index(mode: ReclaimMode) -> isize {
@@ -212,13 +218,17 @@ pub fn reclaim_from_index(index: isize) -> ReclaimMode {
 /// rather than "Disabled" because this one defaults to it, and a default reads better as a
 /// plain state than as something deliberately switched off.
 pub const CPU_RECLAIM_CHOICES: [&str; 4] = ["Off", "Light", "Moderate", "Aggressive"];
-/// What each vCPU reclaim mode does, shown when the pointer rests on it.
+/// How vCPU reclaim works, for the control's tooltip.
+pub const CPU_RECLAIM_ABOUT: &str = "Takes idle virtual CPUs offline in the guest with CPU \
+     hotplug: one at a time, once the guest has stayed lightly busy for a while, and all of them \
+     back at once as soon as its load rises. Applications that size their parallelism to the CPUs \
+     available when they start may use fewer than the VM has under the stronger settings.";
+/// What each vCPU reclaim mode does, after its name in a tooltip.
 pub const CPU_RECLAIM_TIPS: [&str; 4] = [
-    "Every vCPU keeps running. The safe choice: while CPUs are handed back the guest reports \
-     fewer of them, and a build started then sizes itself to the smaller number.",
-    "Hands back at most half of the vCPUs while the guest is idle.",
-    "Goes down to two vCPUs while the guest is idle.",
-    "Goes down to one vCPU while the guest is idle.",
+    "all vCPUs are always available.",
+    "keeps at least half of the vCPUs online.",
+    "goes down to two vCPUs.",
+    "goes down to a single vCPU.",
 ];
 
 pub fn cpu_reclaim_index(mode: CpuReclaim) -> isize {
@@ -243,11 +253,14 @@ pub fn cpu_reclaim_from_index(index: isize) -> CpuReclaim {
 /// Popup titles for the stage-2 granule, in [`IpaGranule`] order. Named for the guest page size
 /// each one accommodates, which is the only thing the choice depends on.
 pub const GRANULE_CHOICES: [&str; 2] = ["4 KB", "16 KB"];
-/// What each page size suits, shown when the pointer rests on it.
+/// How the page size matters, for the control's tooltip.
+pub const GRANULE_ABOUT: &str = "How finely the Mac maps this VM's memory. It has to suit the \
+     page size of the guest's kernel.";
+/// What each page size suits, after its name in a tooltip.
 pub const GRANULE_TIPS: [&str; 2] = [
-    "Suits any guest. A stock distro, whose pages are 4 KB, needs it for hardware Vulkan; \
+    "suits any guest. A stock distro, whose pages are 4 KB, needs it for hardware Vulkan; \
      OpenGL is accelerated either way.",
-    "Only for a guest kernel with 16 KB pages: it matches the Mac's own page size and runs a \
+    "only for a guest kernel with 16 KB pages: it matches the Mac's own page size and runs a \
      few percent faster.",
 ];
 
@@ -267,11 +280,13 @@ pub fn granule_from_index(index: isize) -> IpaGranule {
 
 /// Popup titles for the machine type, in [`Machine`] order.
 pub const MACHINE_CHOICES: [&str; 2] = ["ACPI", "Device tree"];
-/// What each machine type gives the guest, shown when the pointer rests on it.
+/// What the machine type is, for the control's tooltip.
+pub const MACHINE_ABOUT: &str = "How the VM's hardware is described to the guest.";
+/// What each machine type gives the guest, after its name in a tooltip.
 pub const MACHINE_TIPS: [&str; 2] = [
-    "What PCs and Arm servers use: a stock guest gets its power and sleep buttons, the TPM and \
+    "what PCs and Arm servers use; a stock guest gets its power and sleep buttons, the TPM and \
      the battery through it.",
-    "The older Arm description. Keeps the guest's second clock (rtc1) and the experimental CPU \
+    "the older Arm description. Keeps the guest's second clock (rtc1) and the experimental CPU \
      frequency device, which ACPI does not describe yet.",
 ];
 
@@ -291,10 +306,13 @@ pub fn machine_from_index(index: isize) -> Machine {
 
 /// Popup titles for the camera-housing policy, in `NotchPolicy` order.
 pub const NOTCH_CHOICES: [&str; 2] = ["Avoid", "Use Full Screen"];
-/// What each notch policy does, shown when the pointer rests on it.
+/// What the notch setting is, for the control's tooltip.
+pub const NOTCH_ABOUT: &str = "What a full-screen guest does with the camera housing on a \
+     MacBook's built-in display. No effect on an external display.";
+/// What each notch policy does, after its name in a tooltip.
 pub const NOTCH_TIPS: [&str; 2] = [
-    "Keeps the guest below the camera housing and leaves that strip black.",
-    "Gives the guest the whole panel; the housing covers part of its top edge.",
+    "keeps the guest below the camera housing and leaves that strip black.",
+    "gives the guest the whole panel; the housing covers part of its top edge.",
 ];
 
 pub fn notch_index(policy: NotchPolicy) -> isize {
@@ -321,17 +339,19 @@ pub fn hold_titles() -> Vec<String> {
         .collect()
 }
 
-/// What each edge-hold preset does, shown when the pointer rests on it.
+/// How the edge hold works, for the control's tooltip.
+pub const HOLD_ABOUT: &str = "In full screen the pointer stays inside the guest, so a stray flick \
+     cannot reveal the Mac's menu bar or land on the next display. Pressing against an edge and \
+     holding lets it out; at the top edge this also brings back the menu bar. This sets how long \
+     the press at the top must last; the sides let go sooner. Needs Accessibility permission.";
+
+/// What each edge-hold preset does, after its name in a tooltip.
 pub fn hold_tips() -> Vec<String> {
     EdgeHold::ALL
         .iter()
         .map(|p| match p {
-            EdgeHold::Off => "The pointer is free in full screen, exactly as in a window.".into(),
-            p => format!(
-                "Press against the top edge for {:.2} s to let the pointer out and bring back \
-                 the menu bar; the sides let go sooner.",
-                p.seconds()
-            ),
+            EdgeHold::Off => "the pointer is free in full screen, exactly as in a window.".into(),
+            p => format!("hold for {:.2} s at the top edge.", p.seconds()),
         })
         .collect()
 }
@@ -363,6 +383,9 @@ pub enum NicChoice {
     BridgedUnset,
 }
 
+/// What the network setting is, for the control's tooltip.
+pub const NETWORK_ABOUT: &str = "How the guest reaches the network.";
+
 impl NicChoice {
     pub fn title(&self) -> String {
         match self {
@@ -373,20 +396,18 @@ impl NicChoice {
         }
     }
 
-    /// What this choice does, shown when the pointer rests on it.
+    /// What this choice does, after its name in a tooltip.
     pub fn tip(&self) -> String {
         match self {
-            NicChoice::None => "No network device.".into(),
-            NicChoice::Nat => "Shares this Mac's connection; you reach the guest through the SSH \
+            NicChoice::None => "no network device.".into(),
+            NicChoice::Nat => "shares this Mac's connection; you reach the guest through the SSH \
                                port. Moves to Limina's own NAT when a VPN takes macOS's."
                 .into(),
-            NicChoice::Bridged { .. } => "Joins this interface's network with an address from its \
+            NicChoice::Bridged { .. } => "joins this interface's network with an address from its \
                  router, like another machine there; the control center shows that address. Goes \
                  around this Mac's VPN. Over Wi-Fi, the access point must allow it."
                 .into(),
-            NicChoice::BridgedUnset => {
-                "No interface chosen: the VM cannot start until one is.".into()
-            }
+            NicChoice::BridgedUnset => "the VM cannot start until an interface is chosen.".into(),
         }
     }
 }
@@ -466,12 +487,14 @@ pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
 
 /// Popup titles for the display mode, in a fixed order the index helpers share.
 pub const DISPLAY_CHOICES: [&str; 3] = ["Match Host", "Dynamic", "Fixed Size"];
-/// What each display mode does, shown when the pointer rests on it.
+/// What the resolution mode is, for the control's tooltip.
+pub const DISPLAY_ABOUT: &str = "How the guest's resolution follows the window.";
+/// What each display mode does, after its name in a tooltip.
 pub const DISPLAY_TIPS: [&str; 3] = [
-    "The resolution of the screen the window is on, letterboxed in a window; full screen fits \
+    "the resolution of the screen the window is on, letterboxed in a window; full screen fits \
      exactly.",
-    "Follows the window as you resize it.",
-    "One resolution, set at boot, that never changes.",
+    "follows the window as you resize it.",
+    "one resolution, set at boot, that never changes.",
 ];
 /// The `DISPLAY_CHOICES` index of "Fixed Size" (gates the resolution popup).
 pub const DISPLAY_FIXED_INDEX: isize = 2;
