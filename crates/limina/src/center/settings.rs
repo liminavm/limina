@@ -181,6 +181,14 @@ pub fn gb(bytes: u64) -> String {
 
 /// Popup titles for the reclaim mode, in a fixed order the index helpers share.
 pub const RECLAIM_CHOICES: [&str; 4] = ["Disabled", "Light", "Moderate", "Aggressive"];
+/// What each reclaim mode does, shown when the pointer rests on it.
+pub const RECLAIM_TIPS: [&str; 4] = [
+    "Never returns memory: the guest keeps everything it has touched.",
+    "Returns idle memory only while the Mac is under memory pressure.",
+    "Returns idle memory, keeping some of the guest's disk cache unless the Mac is under memory \
+     pressure.",
+    "Always returns idle memory, the guest's disk cache included.",
+];
 
 pub fn reclaim_index(mode: ReclaimMode) -> isize {
     match mode {
@@ -204,6 +212,14 @@ pub fn reclaim_from_index(index: isize) -> ReclaimMode {
 /// rather than "Disabled" because this one defaults to it, and a default reads better as a
 /// plain state than as something deliberately switched off.
 pub const CPU_RECLAIM_CHOICES: [&str; 4] = ["Off", "Light", "Moderate", "Aggressive"];
+/// What each vCPU reclaim mode does, shown when the pointer rests on it.
+pub const CPU_RECLAIM_TIPS: [&str; 4] = [
+    "Every vCPU keeps running. The safe choice: while CPUs are handed back the guest reports \
+     fewer of them, and a build started then sizes itself to the smaller number.",
+    "Hands back at most half of the vCPUs while the guest is idle.",
+    "Goes down to two vCPUs while the guest is idle.",
+    "Goes down to one vCPU while the guest is idle.",
+];
 
 pub fn cpu_reclaim_index(mode: CpuReclaim) -> isize {
     match mode {
@@ -227,6 +243,13 @@ pub fn cpu_reclaim_from_index(index: isize) -> CpuReclaim {
 /// Popup titles for the stage-2 granule, in [`IpaGranule`] order. Named for the guest page size
 /// each one accommodates, which is the only thing the choice depends on.
 pub const GRANULE_CHOICES: [&str; 2] = ["4 KB", "16 KB"];
+/// What each page size suits, shown when the pointer rests on it.
+pub const GRANULE_TIPS: [&str; 2] = [
+    "Suits any guest. A stock distro, whose pages are 4 KB, needs it for hardware Vulkan; \
+     OpenGL is accelerated either way.",
+    "Only for a guest kernel with 16 KB pages: it matches the Mac's own page size and runs a \
+     few percent faster.",
+];
 
 pub fn granule_index(granule: IpaGranule) -> isize {
     match granule {
@@ -244,6 +267,13 @@ pub fn granule_from_index(index: isize) -> IpaGranule {
 
 /// Popup titles for the machine type, in [`Machine`] order.
 pub const MACHINE_CHOICES: [&str; 2] = ["ACPI", "Device tree"];
+/// What each machine type gives the guest, shown when the pointer rests on it.
+pub const MACHINE_TIPS: [&str; 2] = [
+    "What PCs and Arm servers use: a stock guest gets its power and sleep buttons, the TPM and \
+     the battery through it.",
+    "The older Arm description. Keeps the guest's second clock (rtc1) and the experimental CPU \
+     frequency device, which ACPI does not describe yet.",
+];
 
 pub fn machine_index(machine: Machine) -> isize {
     match machine {
@@ -261,6 +291,11 @@ pub fn machine_from_index(index: isize) -> Machine {
 
 /// Popup titles for the camera-housing policy, in `NotchPolicy` order.
 pub const NOTCH_CHOICES: [&str; 2] = ["Avoid", "Use Full Screen"];
+/// What each notch policy does, shown when the pointer rests on it.
+pub const NOTCH_TIPS: [&str; 2] = [
+    "Keeps the guest below the camera housing and leaves that strip black.",
+    "Gives the guest the whole panel; the housing covers part of its top edge.",
+];
 
 pub fn notch_index(policy: NotchPolicy) -> isize {
     match policy {
@@ -283,6 +318,21 @@ pub fn hold_titles() -> Vec<String> {
     EdgeHold::ALL
         .iter()
         .map(|p| p.title().to_string())
+        .collect()
+}
+
+/// What each edge-hold preset does, shown when the pointer rests on it.
+pub fn hold_tips() -> Vec<String> {
+    EdgeHold::ALL
+        .iter()
+        .map(|p| match p {
+            EdgeHold::Off => "The pointer is free in full screen, exactly as in a window.".into(),
+            p => format!(
+                "Press against the top edge for {:.2} s to let the pointer out and bring back \
+                 the menu bar; the sides let go sooner.",
+                p.seconds()
+            ),
+        })
         .collect()
 }
 
@@ -320,6 +370,23 @@ impl NicChoice {
             NicChoice::Nat => "NAT".into(),
             NicChoice::Bridged { label, .. } => format!("Bridged: {label}"),
             NicChoice::BridgedUnset => "Bridged: no interface chosen".into(),
+        }
+    }
+
+    /// What this choice does, shown when the pointer rests on it.
+    pub fn tip(&self) -> String {
+        match self {
+            NicChoice::None => "No network device.".into(),
+            NicChoice::Nat => "Shares this Mac's connection; you reach the guest through the SSH \
+                               port. Moves to Limina's own NAT when a VPN takes macOS's."
+                .into(),
+            NicChoice::Bridged { .. } => "Joins this interface's network with an address from its \
+                 router, like another machine there; the control center shows that address. Goes \
+                 around this Mac's VPN. Over Wi-Fi, the access point must allow it."
+                .into(),
+            NicChoice::BridgedUnset => {
+                "No interface chosen: the VM cannot start until one is.".into()
+            }
         }
     }
 }
@@ -399,6 +466,13 @@ pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
 
 /// Popup titles for the display mode, in a fixed order the index helpers share.
 pub const DISPLAY_CHOICES: [&str; 3] = ["Match Host", "Dynamic", "Fixed Size"];
+/// What each display mode does, shown when the pointer rests on it.
+pub const DISPLAY_TIPS: [&str; 3] = [
+    "The resolution of the screen the window is on, letterboxed in a window; full screen fits \
+     exactly.",
+    "Follows the window as you resize it.",
+    "One resolution, set at boot, that never changes.",
+];
 /// The `DISPLAY_CHOICES` index of "Fixed Size" (gates the resolution popup).
 pub const DISPLAY_FIXED_INDEX: isize = 2;
 
@@ -775,5 +849,11 @@ mod tests {
     #[test]
     fn picking_off_turns_the_grab_off() {
         assert_eq!(hold_from_index(0, 0.30), 0.0);
+    }
+
+    #[test]
+    fn every_edge_hold_preset_has_a_tip() {
+        assert_eq!(hold_tips().len(), EdgeHold::ALL.len());
+        assert!(hold_tips()[2].contains("0.30 s"));
     }
 }

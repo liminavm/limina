@@ -744,6 +744,20 @@ impl SettingsWindow {
             } else {
                 "Reset TPM…"
             }));
+            // A closed popup explains the choice it shows.
+            for p in [
+                &c.cpu_reclaim,
+                &c.reclaim,
+                &c.granule,
+                &c.display,
+                &c.notch,
+                &c.hold,
+                &c.network,
+                &c.machine,
+            ] {
+                let tip = p.selectedItem().and_then(|i| i.toolTip());
+                p.setToolTip(tip.as_deref());
+            }
             c.granule_lock.setHidden(!suspended);
             c.machine_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
@@ -926,8 +940,7 @@ impl<'a> SectionBuilder<'a> {
             &pages[GENERAL],
             "Name",
             &[&name],
-            "Shown in the control center and the VM window. Leave it empty to use the name of \
-             the VM's folder.",
+            "Shown in the control center and the VM window.",
             None,
         );
         let location = small_label(mtm, &self.owner.ivars().bundle.path.display().to_string());
@@ -938,6 +951,7 @@ impl<'a> SectionBuilder<'a> {
         let cpu_titles: Vec<String> = cpu_values.iter().map(u8::to_string).collect();
         let cpus = self.popup(
             &cpu_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            &[],
             cpu_values.iter().position(|&n| n == form.cpus).unwrap_or(0) as isize,
         );
         let cpus_note = small_label(mtm, &format!("of {} on this Mac", s::host_cpus()));
@@ -950,21 +964,21 @@ impl<'a> SectionBuilder<'a> {
         );
         let cpu_reclaim = self.popup(
             &s::CPU_RECLAIM_CHOICES,
+            &s::CPU_RECLAIM_TIPS,
             s::cpu_reclaim_index(form.cpu_reclaim),
         );
         self.row(
             &pages[PROCESSORS],
             "CPU reclaim",
             &[&cpu_reclaim],
-            "Whether idle virtual CPUs are handed back to the Mac while the guest has nothing to \
-             run, and taken up again as soon as it has work. Off keeps every vCPU running, and \
-             is the safe choice: while CPUs are handed back the guest reports fewer of them, so \
-             a build started at that moment can size itself to the smaller number and stay there \
-             for its whole run. Light gives back at most half of them; Moderate goes down to \
-             two; Aggressive to one.",
+            "Hands idle virtual CPUs back to the Mac.",
             None,
         );
         let memory = self.field(&form.memory, 90.0);
+        memory.setToolTip(Some(&NSString::from_str(
+            "\"8G\", \"8GiB\", or a number of MiB. The guest starts smaller and grows as Linux \
+             needs it.",
+        )));
         let memory_note = small_label(
             mtm,
             &s::host_memory_bytes()
@@ -975,49 +989,46 @@ impl<'a> SectionBuilder<'a> {
             &pages[PROCESSORS],
             "Memory",
             &[&memory, &memory_note],
-            "The most RAM the guest can have: \"8G\", \"8GiB\", or a number of MiB. It starts \
-             smaller and grows as Linux needs it; idle memory goes back to the Mac as Reclaim \
-             below says.",
+            "The most RAM the guest can have.",
             None,
         );
-        let reclaim = self.popup(&s::RECLAIM_CHOICES, s::reclaim_index(form.reclaim));
+        let reclaim = self.popup(
+            &s::RECLAIM_CHOICES,
+            &s::RECLAIM_TIPS,
+            s::reclaim_index(form.reclaim),
+        );
         self.row(
             &pages[PROCESSORS],
             "Reclaim",
             &[&reclaim],
-            "How hard idle guest memory is returned to the Mac. Moderate keeps some guest disk \
-             cache unless the Mac is under memory pressure; Light engages only when the Mac is; \
-             Aggressive always squeezes; Disabled never reclaims.",
+            "How readily idle guest memory goes back to the Mac.",
             None,
         );
-        let granule = self.popup(&s::GRANULE_CHOICES, s::granule_index(form.granule));
-        let granule_lock = lock_note(
-            mtm,
-            "Locked while the VM is suspended: resume it and shut it down, or discard the \
-             suspended session, to change the memory page size.",
+        let granule = self.popup(
+            &s::GRANULE_CHOICES,
+            &s::GRANULE_TIPS,
+            s::granule_index(form.granule),
         );
+        let granule_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[PROCESSORS],
             "Memory pages",
             &[&granule],
-            "How finely the Mac maps this VM's memory. 4 KB suits any guest, including a stock \
-             Linux distro whose own pages are 4 KB — such a guest gets no hardware Vulkan \
-             without it, though OpenGL stays accelerated either way. Choose 16 KB only if this \
-             guest runs a kernel with 16 KB pages: it then matches the Mac's own page size and \
-             runs a few percent faster.",
+            "Must suit the page size of the guest's kernel.",
             Some(&granule_lock),
         );
 
         // Display.
-        let display = self.popup(&s::DISPLAY_CHOICES, s::display_index(form.resolution));
+        let display = self.popup(
+            &s::DISPLAY_CHOICES,
+            &s::DISPLAY_TIPS,
+            s::display_index(form.resolution),
+        );
         self.row(
             &pages[DISPLAY],
             "Resolution",
             &[&display],
-            "Match Host drives the guest to the resolution of the screen the window is on, \
-             letterboxing the window as needed (full screen fits exactly). Dynamic makes the \
-             guest follow the window as you resize it. Fixed Size drives one resolution at boot \
-             and never changes it.",
+            "How the guest's resolution follows the window.",
             None,
         );
         let res_titles: Vec<String> = resolutions
@@ -1026,58 +1037,60 @@ impl<'a> SectionBuilder<'a> {
             .collect();
         let resolution = self.popup(
             &res_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            &[],
             s::resolution_index(form.resolution, resolutions),
         );
         self.row(
             &pages[DISPLAY],
             "Fixed size",
             &[&resolution],
-            "The guest's resolution with Fixed Size: the sizes this Mac offers for its display.",
+            "Used with Fixed Size.",
             None,
         );
-        let notch = self.popup(&s::NOTCH_CHOICES, s::notch_index(form.notch));
+        let notch = self.popup(
+            &s::NOTCH_CHOICES,
+            &s::NOTCH_TIPS,
+            s::notch_index(form.notch),
+        );
         self.row(
             &pages[DISPLAY],
             "Notch",
             &[&notch],
-            "What a full-screen guest does with the camera housing on a MacBook's built-in \
-             display. Avoid keeps the guest below it and leaves that strip black; Use Full \
-             Screen gives the guest the whole panel, with the housing covering part of its top \
-             edge. No effect on an external display.",
+            "Full screen on a MacBook's built-in display.",
             None,
         );
         let hold_titles = s::hold_titles();
+        let hold_tips = s::hold_tips();
         let hold = self.popup(
             &hold_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            &hold_tips.iter().map(String::as_str).collect::<Vec<_>>(),
             s::hold_index(form.edge_hold),
         );
         self.row(
             &pages[DISPLAY],
             "Edge hold",
             &[&hold],
-            "In full screen the pointer is held inside the guest, so a stray flick can't reveal \
-             the Mac's menu bar or land on the next display. Press it against an edge and hold \
-             to let it out — this is how long that press has to last at the top edge, where it \
-             also brings the Mac's menu bar back; the sides let go sooner. Off leaves the \
-             pointer free, exactly as in a window. Needs Accessibility permission, like pointer \
-             capture; without it the pointer stays free whatever this says.",
+            "How firmly the pointer stays in a full-screen guest. Needs Accessibility permission.",
             None,
         );
         let metal = self.checkbox("Metal transport", form.metal && s::metal_possible(cfg));
+        metal.setToolTip(Some(&NSString::from_str(
+            "Only a guest with Limina's GPU drivers uses it; any other keeps rendering as before, \
+             so turning it on is harmless.",
+        )));
         let metal_help = if s::metal_possible(cfg) {
-            "Experimental. Offers the guest Limina's own GPU transport, which hands its \
-             rendering to Metal with less translation than venus or virgl. Only a guest with \
-             Limina's GPU drivers installed uses it; any other keeps rendering as before, so \
-             turning it on is harmless."
+            "Experimental: Limina's own GPU transport to Metal."
         } else {
-            "Not available: this VM's GPU is software 2D only, which has no 3D device to extend."
+            "Not available: this VM's GPU is software 2D only."
         };
         self.row(&pages[DISPLAY], "GPU", &[&metal], metal_help, None);
 
         // Network.
         let nic_titles: Vec<String> = nic_choices.iter().map(NicChoice::title).collect();
+        let nic_tips: Vec<String> = nic_choices.iter().map(NicChoice::tip).collect();
         let network = self.popup(
             &nic_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            &nic_tips.iter().map(String::as_str).collect::<Vec<_>>(),
             s::nic_index(cfg.networks.first(), nic_choices),
         );
         for (i, choice) in nic_choices.iter().enumerate() {
@@ -1093,27 +1106,28 @@ impl<'a> SectionBuilder<'a> {
             &pages[NETWORK],
             "Network",
             &[&network],
-            "NAT shares this Mac's connection: the guest is reached through the SSH port below, \
-             and moves to Limina's own NAT on its own when a VPN takes macOS's. Bridged puts the \
-             guest on the network of the interface you pick, with an address from that \
-             network's router, as if it were another machine there; it goes around this Mac's \
-             VPN, and the control center shows its address once it has one. Bridging over Wi-Fi \
-             depends on the access point allowing it.",
+            "How the guest reaches the network.",
             None,
         );
         let ssh = self.field(&form.ssh_port, 70.0);
-        let ssh_note = small_label(mtm, "0 = pick a free port at each start");
+        ssh.setToolTip(Some(&NSString::from_str(
+            "A running VM's forward can also be moved from the control center until it stops.",
+        )));
+        let ssh_note = small_label(mtm, "0 = automatic");
         self.row(
             &pages[NETWORK],
             "SSH port",
             &[&ssh, &ssh_note],
-            "The port on this Mac forwarded to the guest's SSH, with NAT. A running VM's forward \
-             can also be moved from the control center until it stops.",
+            "The port on this Mac forwarded to the guest's SSH, with NAT.",
             None,
         );
 
         // Security.
         let tpm = self.checkbox("Enabled", form.tpm);
+        tpm.setToolTip(Some(&NSString::from_str(
+            "Stock Linux uses it through its built-in driver. Its state is kept in the VM's \
+             bundle, so a copy of the VM carries the same TPM and everything sealed to it.",
+        )));
         let tpm_reset = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str("Reset TPM…"),
@@ -1122,61 +1136,47 @@ impl<'a> SectionBuilder<'a> {
                 mtm,
             )
         };
-        let tpm_lock = lock_note(
-            mtm,
-            "Reset is locked while the VM is suspended: the TPM then lives in the saved \
-             session. Resume it and shut it down, or discard the session, to reset it.",
-        );
         let tpm_has_state = self.owner.ivars().bundle.tpm_state().exists();
-        let tpm_help = if tpm_has_state {
-            "A virtual TPM 2.0 the guest can seal secrets to — disk-encryption keys bound to boot \
-             measurements, keys, certificates. Stock Linux binds it with its built-in driver, no \
-             Limina guest components. Its state is kept inside this VM's bundle, so a copy of \
-             the VM carries the same TPM and everything sealed to it. Reset throws that away and \
-             makes a fresh one on the next start, which invalidates every sealed secret and \
-             cannot be undone."
+        tpm_reset.setToolTip(Some(&NSString::from_str(if tpm_has_state {
+            "Replaces the TPM with a fresh one at the next start. Every secret sealed to it \
+             becomes unrecoverable. Carried out when you save."
         } else {
-            "A virtual TPM 2.0 the guest can seal secrets to — disk-encryption keys bound to boot \
-             measurements, keys, certificates. Stock Linux binds it with its built-in driver, no \
-             Limina guest components. Its state is kept inside this VM's bundle; there is none \
-             yet to reset — it is created the first time the VM starts with the TPM on."
-        };
+            "Nothing to reset yet: the TPM is created the first time the VM starts with it on."
+        })));
+        let tpm_lock = lock_note(mtm, "Reset is locked while the VM is suspended.");
         self.row(
             &pages[SECURITY],
             "TPM 2.0",
             &[&tpm, &tpm_reset],
-            tpm_help,
+            "A virtual TPM the guest can seal secrets to, like disk-encryption keys.",
             Some(&tpm_lock),
         );
 
         // Advanced.
-        let machine = self.popup(&s::MACHINE_CHOICES, s::machine_index(form.machine));
-        let machine_lock = lock_note(
-            mtm,
-            "Locked while the VM is suspended: resume it and shut it down, or discard the \
-             suspended session, to change the machine type.",
+        let machine = self.popup(
+            &s::MACHINE_CHOICES,
+            &s::MACHINE_TIPS,
+            s::machine_index(form.machine),
         );
+        let machine_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[ADVANCED],
             "Machine",
             &[&machine],
-            "How the VM's hardware is described to the guest. ACPI, the default, is what PCs \
-             and Arm servers use: a stock guest gets its power and sleep buttons, the TPM and \
-             the battery through it. Device tree is the older Arm description: it keeps the \
-             guest's second clock (rtc1) and the experimental CPU frequency device, which the \
-             ACPI machine does not describe yet.",
+            "How the hardware is described to the guest.",
             Some(&machine_lock),
         );
         let nested_ok = self.owner.ivars().caps.nested_supported;
         let nested = self.checkbox("Allow VMs inside this VM", form.nested && nested_ok);
+        nested.setToolTip(Some(&NSString::from_str(
+            "KVM and everything built on it: QEMU, libvirt, Kata, Android emulators, Firecracker. \
+             Every context switch in the guest costs several times as much, even when no VM runs, and the guest's \
+             own VMs get at most 64 GB of address space.",
+        )));
         let nested_help = if nested_ok {
-            "Lets the guest run virtual machines of its own: KVM, and everything built on it — \
-             QEMU, libvirt, Kata containers, Android emulators, Firecracker. It has a price even \
-             when no VM runs: every context switch in the guest costs several times as much, so \
-             turn it on only where you need it. The guest's own VMs get at most 64 GB of address \
-             space, so a tool that asks for more by default has to be told to ask for less."
+            "Lets the guest run virtual machines of its own."
         } else {
-            "Not available on this Mac: running VMs inside a VM needs an M3 or later."
+            "Not available: needs a Mac with an M3 or later."
         };
         self.row(
             &pages[ADVANCED],
@@ -1218,7 +1218,7 @@ impl<'a> SectionBuilder<'a> {
     /// A section's page: its title, the line under it, then its rows.
     fn page(&self, title: &str, subtitle: &str) -> Retained<NSStackView> {
         let mtm = self.mtm;
-        let page = vstack(mtm, 18.0);
+        let page = vstack(mtm, 14.0);
         page.setEdgeInsets(NSEdgeInsets {
             top: 22.0,
             left: 24.0,
@@ -1279,14 +1279,19 @@ impl<'a> SectionBuilder<'a> {
         page.addView_inGravity(&row, NSStackViewGravity::Top);
     }
 
-    fn popup(&self, choices: &[&str], selected: isize) -> Retained<NSPopUpButton> {
+    /// A popup of `choices`; `tips[i]` (when given) explains choice `i` while the pointer rests
+    /// on it in the open menu, and on the closed popup while it is the one selected.
+    fn popup(&self, choices: &[&str], tips: &[&str], selected: isize) -> Retained<NSPopUpButton> {
         let p = NSPopUpButton::initWithFrame_pullsDown(
             NSPopUpButton::alloc(self.mtm),
             rect(0.0, 0.0, 200.0, 26.0),
             false,
         );
-        for title in choices {
+        for (i, title) in choices.iter().enumerate() {
             p.addItemWithTitle(&NSString::from_str(title));
+            if let (Some(tip), Some(item)) = (tips.get(i), p.lastItem()) {
+                item.setToolTip(Some(&NSString::from_str(tip)));
+            }
         }
         p.selectItemAtIndex(selected);
         // SAFETY: standard target/action wiring; the owner outlives its window's controls.
@@ -1415,6 +1420,10 @@ fn small_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
 /// Why a control is locked, under its explanation; hidden until it is.
 fn lock_note(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+    l.setToolTip(Some(&NSString::from_str(
+        "A suspended VM resumes the way it was saved. Resume it and shut it down, or discard \
+         the suspended session, to change this.",
+    )));
     l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
     l.setTextColor(Some(&NSColor::systemOrangeColor()));
     l.setPreferredMaxLayoutWidth(HELP_W);
