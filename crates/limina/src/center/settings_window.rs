@@ -302,10 +302,40 @@ impl SettingsWindow {
         }
         iv.running.set(running);
         iv.suspended.set(suspended);
+        // A pending TPM reset was confirmed for a stopped VM; once it runs or is suspended the
+        // TPM lives in the guest or its saved session, and deleting its state would leave a
+        // session the worker refuses to resume. It has to be asked for again.
+        if running || suspended {
+            iv.tpm_reset_armed.set(false);
+        }
+        // A suspended VM resumes with the page size and machine it was saved with: show those,
+        // rather than an edit Save would no longer write.
+        if suspended
+            && let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref())
+        {
+            c.granule
+                .selectItemAtIndex(s::granule_index(o.cfg.hardware.ipa_granule));
+            c.machine
+                .selectItemAtIndex(s::machine_index(o.cfg.hardware.machine));
+        }
         if self.is_dirty() {
             self.update();
         } else {
             self.reload();
+        }
+    }
+
+    /// Ask about unsaved edits before the app quits; `false` cancels the quit.
+    pub fn confirm_quit(&self) -> bool {
+        self.is_closed() || self.confirm_discard()
+    }
+
+    /// What this Mac allows, and what the VM's state locks.
+    fn caps_now(&self) -> Caps {
+        let iv = self.ivars();
+        Caps {
+            suspended: iv.suspended.get() && !iv.running.get(),
+            ..iv.caps
         }
     }
 
@@ -653,7 +683,7 @@ impl SettingsWindow {
         let form = self.read_form()?;
         let opened = self.ivars().opened.borrow();
         let o = opened.as_ref()?;
-        Some(form.apply(&o.cfg, self.ivars().caps))
+        Some(form.apply(&o.cfg, self.caps_now()))
     }
 
     fn is_dirty(&self) -> bool {
@@ -709,10 +739,11 @@ impl SettingsWindow {
                 .setEnabled(live && c.network.selectedItem().is_some_and(|i| i.tag() == NAT_TAG));
             c.tpm_reset
                 .setEnabled(live && !suspended && !armed && o.tpm_has_state);
-            if armed {
-                c.tpm_reset
-                    .setTitle(&NSString::from_str("Will Reset on Save"));
-            }
+            c.tpm_reset.setTitle(&NSString::from_str(if armed {
+                "Will Reset on Save"
+            } else {
+                "Reset TPM…"
+            }));
             c.granule_lock.setHidden(!suspended);
             c.machine_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
@@ -774,6 +805,12 @@ impl SettingsWindow {
         if !self.is_dirty() {
             return true;
         }
+        // The center's view of the VM can be a second old: look again now, so a VM started or
+        // suspended a moment ago is held to the rules for that state, not the one shown.
+        let bundle = &self.ivars().bundle;
+        let running = crate::vmlib::runtime::status(bundle).is_running();
+        let suspended = !running && bundle.snapshot_bin().exists();
+        self.set_state(running, suspended);
         if self.ivars().running.get() {
             alert(
                 mtm,
@@ -790,7 +827,6 @@ impl SettingsWindow {
             }
             None => return false,
         };
-        let bundle = &self.ivars().bundle;
         if let Err(e) = bundle.save(&cfg) {
             alert(mtm, "Could not save the settings", &format!("{e:#}"));
             return false;
@@ -817,8 +853,9 @@ impl SettingsWindow {
             .window()
             .map(|w| w.title().to_string())
             .unwrap_or_default();
+        let name = title.strip_suffix(" — Settings").unwrap_or(&title);
         alert.setMessageText(&NSString::from_str(&format!(
-            "Save your changes to {title}?"
+            "Save your changes to the settings of “{name}”?"
         )));
         alert.setInformativeText(&NSString::from_str(
             "If you don't save, your changes are lost.",

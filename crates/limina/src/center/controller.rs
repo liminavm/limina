@@ -30,10 +30,11 @@ use objc2::runtime::Sel;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
-    NSApplicationDelegate, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImage, NSLayoutAttribute,
-    NSLayoutConstraint, NSLayoutConstraintOrientation, NSModalResponseOK, NSOpenPanel,
-    NSPasteboard, NSPasteboardTypeString, NSScrollView, NSStackView, NSStackViewGravity,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSBox, NSBoxType, NSButton, NSColor,
+    NSFont, NSImage, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
+    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSScrollView,
+    NSStackView, NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -110,6 +111,19 @@ define_class!(
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn should_terminate_after_last_window_closed(&self, _app: &NSApplication) -> bool {
             false
+        }
+
+        // Quitting: each Settings window with unsaved edits asks Save / Don't Save / Cancel
+        // first, and Cancel in any of them keeps the app running.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            let open: Vec<Retained<SettingsWindow>> =
+                self.ivars().settings.borrow().values().cloned().collect();
+            if open.iter().all(|w| w.confirm_quit()) {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
         }
 
         // Dock-icon click (or app reopen) with the window closed: re-show it.

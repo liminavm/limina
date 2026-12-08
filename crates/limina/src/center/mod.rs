@@ -184,6 +184,36 @@ pub fn run() -> ! {
     };
     app_menu.addItem(&quit);
     app_item.setSubmenu(Some(&app_menu));
+
+    // Edit: text fields (a VM's name, its memory, the SSH port) only get ⌘X/⌘C/⌘V/⌘A and undo
+    // through the main menu's standard items, which send these actions down the responder chain.
+    let edit_item = NSMenuItem::new(mtm);
+    menubar.addItem(&edit_item);
+    let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+    for (title, action, key) in [
+        ("Undo", objc2::sel!(undo:), "z"),
+        ("Redo", objc2::sel!(redo:), "Z"),
+        ("", objc2::sel!(separator), ""),
+        ("Cut", objc2::sel!(cut:), "x"),
+        ("Copy", objc2::sel!(copy:), "c"),
+        ("Paste", objc2::sel!(paste:), "v"),
+        ("Select All", objc2::sel!(selectAll:), "a"),
+    ] {
+        if title.is_empty() {
+            edit_menu.addItem(&NSMenuItem::separatorItem(mtm));
+            continue;
+        }
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        };
+        edit_menu.addItem(&item);
+    }
+    edit_item.setSubmenu(Some(&edit_menu));
     app.setMainMenu(Some(&menubar));
 
     // Size the first-launch window to the library (≈116 pt per row + chrome) so a

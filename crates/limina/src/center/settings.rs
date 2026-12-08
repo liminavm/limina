@@ -39,17 +39,22 @@ pub struct Form {
     pub metal: bool,
 }
 
-/// What this Mac and this VM allow, which decides whether a control's value is written back.
+/// What this Mac and the VM's state allow, which decides whether a control's value is written
+/// back.
 #[derive(Debug, Clone, Copy)]
 pub struct Caps {
     /// The Mac can give a guest EL2 (M3 or later).
     pub nested_supported: bool,
+    /// The VM is suspended: it resumes with the memory layout and machine it was saved with, so
+    /// a page size or machine type chosen before it was suspended is not written.
+    pub suspended: bool,
 }
 
 impl Caps {
     pub fn of_this_mac() -> Self {
         Caps {
             nested_supported: crate::nested_virt::host_supports(),
+            suspended: false,
         }
     }
 }
@@ -115,8 +120,10 @@ impl Form {
         cfg.hardware.memory = memory;
         cfg.hardware.cpu_reclaim = self.cpu_reclaim;
         cfg.hardware.reclaim = self.reclaim;
-        cfg.hardware.ipa_granule = self.granule;
-        cfg.hardware.machine = self.machine;
+        if !caps.suspended {
+            cfg.hardware.ipa_granule = self.granule;
+            cfg.hardware.machine = self.machine;
+        }
         cfg.hardware.tpm = self.tpm;
         if caps.nested_supported {
             cfg.hardware.nested_virt = self.nested;
@@ -519,9 +526,11 @@ mod tests {
     const BOTH: [Caps; 2] = [
         Caps {
             nested_supported: false,
+            suspended: false,
         },
         Caps {
             nested_supported: true,
+            suspended: false,
         },
     ];
 
@@ -563,14 +572,7 @@ mod tests {
         form.nic = NicChoice::Nat;
         form.ssh_port = " 2301 ".into();
         form.resolution = DisplayResolution::Dynamic;
-        let saved = form
-            .apply(
-                &cfg,
-                Caps {
-                    nested_supported: true,
-                },
-            )
-            .unwrap();
+        let saved = form.apply(&cfg, BOTH[1]).unwrap();
         assert_eq!(saved.identity.name.as_deref(), Some("Build box"));
         assert_eq!(saved.hardware.cpus, 6);
         assert_eq!(saved.hardware.memory.0, "12G");
@@ -608,6 +610,34 @@ mod tests {
         let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
         form.metal = false;
         assert!(form.apply(&cfg, BOTH[1]).unwrap().display.metal_transport);
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_the_layout_it_resumes_with() {
+        // Edits made while the VM was stopped can still be pending when it is suspended; the
+        // resume would fail mid-replay under a coarser page size, so Save must not write one.
+        let cfg = created("Suspended");
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.granule = match cfg.hardware.ipa_granule {
+            IpaGranule::FourK => IpaGranule::SixteenK,
+            IpaGranule::SixteenK => IpaGranule::FourK,
+        };
+        form.machine = match cfg.hardware.machine {
+            Machine::Acpi => Machine::DeviceTree,
+            Machine::DeviceTree => Machine::Acpi,
+        };
+        form.cpus = 2;
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        let saved = form.apply(&cfg, suspended).unwrap();
+        assert_eq!(saved.hardware.ipa_granule, cfg.hardware.ipa_granule);
+        assert_eq!(saved.hardware.machine, cfg.hardware.machine);
+        assert_eq!(saved.hardware.cpus, 2, "everything else still saves");
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(saved.hardware.ipa_granule, form.granule);
+        assert_eq!(saved.hardware.machine, form.machine);
     }
 
     #[test]
