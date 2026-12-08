@@ -74,7 +74,8 @@ clang++ -std=c++17 -fblocks -O2 -Wno-ignored-attributes -I $T/prefix/include -I 
   $T/bench/metal-bench.cpp -L $T/lib -llimina_metal -Wl,-rpath,$T/lib -o $T/bench/metal-bench
 
 log "runtime libraries the image lacks"
-for f in $T/venv/lib/python3*/site-packages/mlx/lib/libmlx.so $T/llama.cpp/build/bin/llama-bench \
+# The extension is platform code, which Fedora 45's venv installs under lib64/.
+for f in $T/venv/lib*/python3*/site-packages/mlx/lib/libmlx.so $T/llama.cpp/build/bin/llama-bench \
          $T/llama.cpp/build/bin/*.so $T/bench/metal-bench; do
   LD_LIBRARY_PATH=$T/lib ldd "$f" | awk '/=> \//{print $3}'
 done | sort -u | while read -r lib; do
