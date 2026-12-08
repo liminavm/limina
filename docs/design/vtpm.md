@@ -39,7 +39,7 @@ touches the guest disk, and the host can gate it on Touch ID or refuse a clone.
 - **Plain per-VM state file in v1.** Wrapping it with a Secure Enclave key is a later option. It
   would make the state unusable on another Mac, so a Time Machine restore onto a new machine
   would lose every sealed secret; that has to be the user's choice.
-- **A clone keeps the TPM identity.** The control center's Configure sheet resets it (deleting
+- **A clone keeps the TPM identity.** The control center's Settings window resets it (deleting
   `tpm.state`, so a fresh seed is made on the next start), behind a confirmation that spells out
   that it invalidates every secret sealed in that guest. The deletion rides the sheet's Save, so
   Cancel discards it, and it is locked while the VM is suspended (the TPM then lives in the

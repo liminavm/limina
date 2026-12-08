@@ -1,0 +1,749 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+// Copyright © 2026 Gustavo Noronha Silva
+
+//! What the Settings window edits, apart from the window itself: the choices each popup offers,
+//! the [`Form`] the controls read into, and [`Form::apply`], which turns it into the `vm.toml`
+//! that Save writes. Kept free of AppKit so the round trip is unit-tested.
+
+use anyhow::Context;
+
+use crate::balloon_policy::ReclaimMode;
+use crate::uplinks::Uplink;
+use crate::vcpu_policy::CpuReclaim;
+use crate::vmlib::schema::{
+    self, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine, NetMode, NetworkEntry,
+    NotchPolicy, VmConfig,
+};
+
+/// Every value the Settings window lets someone change, as the controls hold it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    /// The display name; empty means the bundle's directory name.
+    pub name: String,
+    pub cpus: u8,
+    /// As typed: "8G", "8GiB" or a bare MiB count, checked by [`schema::Memory::parse`].
+    pub memory: String,
+    pub cpu_reclaim: CpuReclaim,
+    pub reclaim: ReclaimMode,
+    pub granule: IpaGranule,
+    pub machine: Machine,
+    pub nested: bool,
+    pub tpm: bool,
+    pub nic: NicChoice,
+    /// As typed; 0 picks a free port at each start.
+    pub ssh_port: String,
+    pub resolution: DisplayResolution,
+    pub notch: NotchPolicy,
+    /// Seconds, as [`EdgeHold::seconds`] gives them.
+    pub edge_hold: f64,
+    pub metal: bool,
+}
+
+/// What this Mac and this VM allow, which decides whether a control's value is written back.
+#[derive(Debug, Clone, Copy)]
+pub struct Caps {
+    /// The Mac can give a guest EL2 (M3 or later).
+    pub nested_supported: bool,
+}
+
+impl Caps {
+    pub fn of_this_mac() -> Self {
+        Caps {
+            nested_supported: crate::nested_virt::host_supports(),
+        }
+    }
+}
+
+/// Whether the VM has a 3D device the Metal transport can extend.
+pub fn metal_possible(cfg: &VmConfig) -> bool {
+    cfg.display.gpu != GpuMode::Software2d
+}
+
+impl Form {
+    /// The form a VM's configuration opens as. `nic_choices` is what the Network popup offers,
+    /// from [`nic_choices`].
+    pub fn from_config(cfg: &VmConfig, nic_choices: &[NicChoice]) -> Self {
+        let nic = nic_choices
+            .get(nic_index(cfg.networks.first(), nic_choices) as usize)
+            .cloned()
+            .unwrap_or(NicChoice::None);
+        Form {
+            name: cfg.identity.name.clone().unwrap_or_default(),
+            cpus: cfg.hardware.cpus,
+            memory: cfg.hardware.memory.0.clone(),
+            cpu_reclaim: cfg.hardware.cpu_reclaim,
+            reclaim: cfg.hardware.reclaim,
+            granule: cfg.hardware.ipa_granule,
+            machine: cfg.hardware.machine,
+            nested: cfg.hardware.nested_virt,
+            tpm: cfg.hardware.tpm,
+            nic,
+            ssh_port: cfg
+                .networks
+                .first()
+                .map(|n| n.ssh_port)
+                .unwrap_or(0)
+                .to_string(),
+            resolution: cfg.display.resolution,
+            notch: cfg.display.notch,
+            edge_hold: cfg.display.edge_resistance,
+            metal: cfg.display.metal_transport,
+        }
+    }
+
+    /// `base` with this form's values, checked the way the CLI checks them. A setting this Mac
+    /// or VM cannot use (nested VMs before M3, the Metal transport on a software-2D GPU) keeps
+    /// the value it had, rather than being switched off by a greyed-out control.
+    pub fn apply(&self, base: &VmConfig, caps: Caps) -> anyhow::Result<VmConfig> {
+        let mut cfg = base.clone();
+        anyhow::ensure!(self.cpus > 0, "A VM needs at least one virtual CPU.");
+        let memory = schema::Memory::parse(&self.memory).with_context(|| {
+            format!(
+                "Memory: {:?} is not a size. Use \"8G\", \"8GiB\" or a number of MiB.",
+                self.memory.trim()
+            )
+        })?;
+        let ssh_port: u16 = self.ssh_port.trim().parse().map_err(|_| {
+            anyhow::anyhow!(
+                "SSH port: {:?} is not a port. Use a number up to 65535, or 0 for automatic.",
+                self.ssh_port.trim()
+            )
+        })?;
+        let name = self.name.trim();
+        cfg.identity.name = (!name.is_empty()).then(|| name.to_string());
+        cfg.hardware.cpus = self.cpus;
+        cfg.hardware.memory = memory;
+        cfg.hardware.cpu_reclaim = self.cpu_reclaim;
+        cfg.hardware.reclaim = self.reclaim;
+        cfg.hardware.ipa_granule = self.granule;
+        cfg.hardware.machine = self.machine;
+        cfg.hardware.tpm = self.tpm;
+        if caps.nested_supported {
+            cfg.hardware.nested_virt = self.nested;
+        }
+        if metal_possible(base) {
+            cfg.display.metal_transport = self.metal;
+        }
+        cfg.display.resolution = self.resolution;
+        cfg.display.notch = self.notch;
+        cfg.display.edge_resistance = self.edge_hold;
+        apply_nic(&mut cfg, self.nic.clone(), ssh_port);
+        Ok(cfg)
+    }
+}
+
+/// A configuration's identity for "has anything changed": two configurations that would write
+/// the same `vm.toml` are the same.
+pub fn fingerprint(cfg: &VmConfig) -> String {
+    toml::to_string(cfg).unwrap_or_default()
+}
+
+/// The Mac's logical CPUs, the most vCPUs the popup offers (more is legal but only slower).
+pub fn host_cpus() -> u8 {
+    std::thread::available_parallelism()
+        .map(|n| u8::try_from(n.get()).unwrap_or(u8::MAX))
+        .unwrap_or(8)
+}
+
+/// The Mac's physical memory in bytes, for the "of N GB on this Mac" note.
+pub fn host_memory_bytes() -> Option<u64> {
+    let mut value: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: hw.memsize is a 64-bit integer; value/len describe a buffer of that size.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut value).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0 && value > 0).then_some(value)
+}
+
+/// A memory size in bytes as people read it: "32 GB", "1.5 GB".
+pub fn gb(bytes: u64) -> String {
+    let gb = bytes as f64 / (1u64 << 30) as f64;
+    if (gb - gb.round()).abs() < 0.05 {
+        format!("{} GB", gb.round() as u64)
+    } else {
+        format!("{gb:.1} GB")
+    }
+}
+
+/// Popup titles for the reclaim mode, in a fixed order the index helpers share.
+pub const RECLAIM_CHOICES: [&str; 4] = ["Disabled", "Light", "Moderate", "Aggressive"];
+
+pub fn reclaim_index(mode: ReclaimMode) -> isize {
+    match mode {
+        ReclaimMode::Disabled => 0,
+        ReclaimMode::Light => 1,
+        ReclaimMode::Moderate => 2,
+        ReclaimMode::Aggressive => 3,
+    }
+}
+
+pub fn reclaim_from_index(index: isize) -> ReclaimMode {
+    match index {
+        0 => ReclaimMode::Disabled,
+        1 => ReclaimMode::Light,
+        3 => ReclaimMode::Aggressive,
+        _ => ReclaimMode::Moderate,
+    }
+}
+
+/// Popup titles for the vCPU reclaim mode, in a fixed order the index helpers share. "Off"
+/// rather than "Disabled" because this one defaults to it, and a default reads better as a
+/// plain state than as something deliberately switched off.
+pub const CPU_RECLAIM_CHOICES: [&str; 4] = ["Off", "Light", "Moderate", "Aggressive"];
+
+pub fn cpu_reclaim_index(mode: CpuReclaim) -> isize {
+    match mode {
+        CpuReclaim::Disabled => 0,
+        CpuReclaim::Light => 1,
+        CpuReclaim::Moderate => 2,
+        CpuReclaim::Aggressive => 3,
+    }
+}
+
+pub fn cpu_reclaim_from_index(index: isize) -> CpuReclaim {
+    match index {
+        1 => CpuReclaim::Light,
+        2 => CpuReclaim::Moderate,
+        3 => CpuReclaim::Aggressive,
+        // Anything unexpected lands on the default, which for vCPUs is off.
+        _ => CpuReclaim::Disabled,
+    }
+}
+
+/// Popup titles for the stage-2 granule, in [`IpaGranule`] order. Named for the guest page size
+/// each one accommodates, which is the only thing the choice depends on.
+pub const GRANULE_CHOICES: [&str; 2] = ["4 KB", "16 KB"];
+
+pub fn granule_index(granule: IpaGranule) -> isize {
+    match granule {
+        IpaGranule::FourK => 0,
+        IpaGranule::SixteenK => 1,
+    }
+}
+
+pub fn granule_from_index(index: isize) -> IpaGranule {
+    match index {
+        1 => IpaGranule::SixteenK,
+        _ => IpaGranule::FourK,
+    }
+}
+
+/// Popup titles for the machine type, in [`Machine`] order.
+pub const MACHINE_CHOICES: [&str; 2] = ["ACPI", "Device tree"];
+
+pub fn machine_index(machine: Machine) -> isize {
+    match machine {
+        Machine::Acpi => 0,
+        Machine::DeviceTree => 1,
+    }
+}
+
+pub fn machine_from_index(index: isize) -> Machine {
+    match index {
+        1 => Machine::DeviceTree,
+        _ => Machine::Acpi,
+    }
+}
+
+/// Popup titles for the camera-housing policy, in `NotchPolicy` order.
+pub const NOTCH_CHOICES: [&str; 2] = ["Avoid", "Use Full Screen"];
+
+pub fn notch_index(policy: NotchPolicy) -> isize {
+    match policy {
+        NotchPolicy::Avoid => 0,
+        NotchPolicy::Extend => 1,
+    }
+}
+
+pub fn notch_from_index(index: isize) -> NotchPolicy {
+    match index {
+        1 => NotchPolicy::Extend,
+        _ => NotchPolicy::Avoid,
+    }
+}
+
+/// The edge-hold presets, in popup order — [`EdgeHold`] owns the durations. There is no
+/// "Custom" entry: `EdgeHold::from_toml` snaps any other value onto the nearest preset, so the
+/// popup can always show a real selection.
+pub fn hold_titles() -> Vec<String> {
+    EdgeHold::ALL
+        .iter()
+        .map(|p| p.title().to_string())
+        .collect()
+}
+
+pub fn hold_index(current: f64) -> isize {
+    let hold = EdgeHold::from_toml(current);
+    EdgeHold::ALL.iter().position(|p| *p == hold).unwrap_or(0) as isize
+}
+
+/// The chosen preset's duration, or `current` if the index is somehow out of range.
+pub fn hold_from_index(index: isize, current: f64) -> f64 {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| EdgeHold::ALL.get(i).copied())
+        .map_or(current, |p| p.seconds())
+}
+
+/// One item of the Network popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NicChoice {
+    None,
+    Nat,
+    /// Bridged onto this interface, shown with this label.
+    Bridged {
+        ifname: String,
+        label: String,
+    },
+    /// Bridged, with no interface named (a hand-edited vm.toml), which pre-flight refuses.
+    BridgedUnset,
+}
+
+impl NicChoice {
+    pub fn title(&self) -> String {
+        match self {
+            NicChoice::None => "None".into(),
+            NicChoice::Nat => "NAT".into(),
+            NicChoice::Bridged { label, .. } => format!("Bridged: {label}"),
+            NicChoice::BridgedUnset => "Bridged: no interface chosen".into(),
+        }
+    }
+}
+
+/// The Network popup's items: none, NAT, and bridged onto each interface macOS offers — plus the
+/// one the VM is bridged onto now when macOS does not offer it at the moment (an unplugged
+/// adapter), so opening the window never changes the choice by itself.
+pub fn nic_choices(current: Option<&NetworkEntry>, uplinks: &[Uplink]) -> Vec<NicChoice> {
+    let mut choices = vec![NicChoice::None, NicChoice::Nat];
+    choices.extend(uplinks.iter().map(|u| NicChoice::Bridged {
+        ifname: u.ifname.clone(),
+        label: u.label(),
+    }));
+    match current {
+        Some(NetworkEntry {
+            mode: NetMode::Bridged,
+            uplink: Some(ifname),
+            ..
+        }) if !uplinks.iter().any(|u| u.ifname == *ifname) => {
+            choices.push(NicChoice::Bridged {
+                ifname: ifname.clone(),
+                label: format!("{ifname} (not available now)"),
+            });
+        }
+        Some(NetworkEntry {
+            mode: NetMode::Bridged,
+            uplink: None,
+            ..
+        }) => choices.push(NicChoice::BridgedUnset),
+        _ => {}
+    }
+    choices
+}
+
+/// Which of `choices` the VM's NIC is now.
+pub fn nic_index(current: Option<&NetworkEntry>, choices: &[NicChoice]) -> isize {
+    let index = |want: &NicChoice| choices.iter().position(|c| c == want);
+    let found = match current {
+        None => index(&NicChoice::None),
+        Some(n) if n.mode == NetMode::Nat => index(&NicChoice::Nat),
+        Some(n) => choices.iter().position(|c| match c {
+            NicChoice::Bridged { ifname, .. } => Some(ifname) == n.uplink.as_ref(),
+            NicChoice::BridgedUnset => n.uplink.is_none(),
+            _ => false,
+        }),
+    };
+    found.unwrap_or(1) as isize
+}
+
+/// Set the VM's NIC to `choice`. The MAC stays the VM's own, so its DHCP leases follow it; a NAT
+/// SSH port is kept while bridged, for when the VM goes back to NAT.
+pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
+    let (mode, uplink) = match choice {
+        NicChoice::None => {
+            cfg.networks.clear();
+            return;
+        }
+        NicChoice::Nat => (NetMode::Nat, None),
+        NicChoice::Bridged { ifname, .. } => (NetMode::Bridged, Some(ifname)),
+        NicChoice::BridgedUnset => (NetMode::Bridged, None),
+    };
+    if cfg.networks.is_empty() {
+        cfg.networks.push(NetworkEntry {
+            mode,
+            mac: schema::mac_for_uuid(&cfg.identity.uuid),
+            ssh_port: 0,
+            uplink: None,
+        });
+    }
+    let net = &mut cfg.networks[0];
+    net.mode = mode;
+    net.uplink = uplink;
+    if mode == NetMode::Nat {
+        net.ssh_port = ssh_port;
+    }
+}
+
+/// Popup titles for the display mode, in a fixed order the index helpers share.
+pub const DISPLAY_CHOICES: [&str; 3] = ["Match Host", "Dynamic", "Fixed Size"];
+/// The `DISPLAY_CHOICES` index of "Fixed Size" (gates the resolution popup).
+pub const DISPLAY_FIXED_INDEX: isize = 2;
+
+pub fn display_index(resolution: DisplayResolution) -> isize {
+    match resolution {
+        DisplayResolution::Host => 0,
+        DisplayResolution::Dynamic => 1,
+        DisplayResolution::Fixed(..) => DISPLAY_FIXED_INDEX,
+    }
+}
+
+/// The resolutions the Resolution popup offers: what this Mac's display offers, plus the VM's
+/// own fixed size when the Mac does not offer it, so an existing choice never silently changes.
+pub fn resolution_choices(current: DisplayResolution) -> Vec<(u32, u32)> {
+    let mut resolutions = mac_display_points();
+    if let DisplayResolution::Fixed(w, h) = current
+        && !resolutions.contains(&(w, h))
+    {
+        resolutions.push((w, h));
+        resolutions.sort_by_key(|&(w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
+    }
+    resolutions
+}
+
+/// Which of `resolutions` the popup opens on: the fixed size, or else the size the guest gets
+/// today, the main screen's.
+pub fn resolution_index(current: DisplayResolution, resolutions: &[(u32, u32)]) -> isize {
+    let want = match current {
+        DisplayResolution::Fixed(w, h) => (w, h),
+        _ => main_screen_points(),
+    };
+    resolutions.iter().position(|&r| r == want).unwrap_or(0) as isize
+}
+
+/// The point resolutions this Mac's main display offers (the list System Settings
+/// shows), deduped and sorted large→small — candidates for a Fixed Size guest.
+/// Guest resolutions are point-sized just like Match Host's pushes, so the Mac's
+/// own mode list is the natural menu.
+fn mac_display_points() -> Vec<(u32, u32)> {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayCopyAllDisplayModes(display: u32, options: *const c_void) -> *mut c_void;
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
+        fn CGDisplayModeGetHeight(mode: *const c_void) -> usize;
+        fn CGDisplayModeIsUsableForDesktopGUI(mode: *const c_void) -> bool;
+        fn CFRelease(cf: *const c_void);
+    }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    // SAFETY: CFArray of CGDisplayModeRef per CGDisplayCopyAllDisplayModes' contract;
+    // the array is ours to release, its elements are borrowed from it.
+    unsafe {
+        let modes = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), std::ptr::null());
+        if !modes.is_null() {
+            for i in 0..CFArrayGetCount(modes) {
+                let mode = CFArrayGetValueAtIndex(modes, i);
+                if mode.is_null() || !CGDisplayModeIsUsableForDesktopGUI(mode) {
+                    continue;
+                }
+                let wh = (
+                    CGDisplayModeGetWidth(mode) as u32,
+                    CGDisplayModeGetHeight(mode) as u32,
+                );
+                if wh.0 >= 64 && wh.1 >= 64 && !out.contains(&wh) {
+                    out.push(wh);
+                }
+            }
+            CFRelease(modes);
+        }
+    }
+    if out.is_empty() {
+        // Headless or CG failure: still offer something sane.
+        out = vec![(1920, 1080), (1280, 800)];
+    }
+    out.sort_by_key(|&(w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
+    out
+}
+
+/// The main display's current point size (what Match Host would drive the guest to).
+fn main_screen_points() -> (u32, u32) {
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> objc2_foundation::NSRect;
+    }
+    // SAFETY: plain value-returning CG calls.
+    let b = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    (b.size.width as u32, b.size.height as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wifi() -> Vec<Uplink> {
+        vec![Uplink {
+            ifname: "en0".into(),
+            kind: Some("Wi-Fi".into()),
+        }]
+    }
+
+    fn entry(mode: NetMode, uplink: Option<&str>, ssh_port: u16) -> NetworkEntry {
+        NetworkEntry {
+            mode,
+            mac: "5a:94:ef:00:00:01".into(),
+            ssh_port,
+            uplink: uplink.map(str::to_string),
+        }
+    }
+
+    /// A freshly created VM's configuration.
+    fn created(name: &str) -> VmConfig {
+        let _guard = crate::vmlib::bundle::tests::env_lock();
+        let lib = crate::vmlib::bundle::tests::scratch_library(&format!("settings-{name}"));
+        let opts = crate::vmlib::bundle::tests::basic_opts(name);
+        let cfg = crate::vmlib::import::create(&opts, &lib)
+            .unwrap()
+            .load()
+            .unwrap();
+        std::fs::remove_dir_all(&lib).ok();
+        cfg
+    }
+
+    const BOTH: [Caps; 2] = [
+        Caps {
+            nested_supported: false,
+        },
+        Caps {
+            nested_supported: true,
+        },
+    ];
+
+    #[test]
+    fn opening_and_saving_untouched_changes_nothing() {
+        // The window decides "edited" by comparing what Save would write with what it opened
+        // on, so an untouched form must write back exactly the vm.toml it was read from.
+        let mut cfg = created("Untouched");
+        for nic in [
+            None,
+            Some(entry(NetMode::Nat, None, 2299)),
+            Some(entry(NetMode::Bridged, Some("en0"), 2299)),
+            Some(entry(NetMode::Bridged, Some("en7"), 0)),
+            Some(entry(NetMode::Bridged, None, 0)),
+        ] {
+            cfg.networks = nic.into_iter().collect();
+            cfg.display.resolution = DisplayResolution::Fixed(1512, 982);
+            cfg.hardware.nested_virt = true;
+            let choices = nic_choices(cfg.networks.first(), &wifi());
+            for caps in BOTH {
+                let form = Form::from_config(&cfg, &choices);
+                let saved = form.apply(&cfg, caps).unwrap();
+                assert_eq!(fingerprint(&saved), fingerprint(&cfg), "{:?}", cfg.networks);
+            }
+        }
+    }
+
+    #[test]
+    fn the_form_writes_what_was_chosen() {
+        let cfg = created("Chosen");
+        let choices = nic_choices(cfg.networks.first(), &wifi());
+        let mut form = Form::from_config(&cfg, &choices);
+        form.name = "  Build box ".into();
+        form.cpus = 6;
+        form.memory = "12G".into();
+        form.reclaim = ReclaimMode::Aggressive;
+        form.cpu_reclaim = CpuReclaim::Light;
+        form.tpm = !cfg.hardware.tpm;
+        form.nic = NicChoice::Nat;
+        form.ssh_port = " 2301 ".into();
+        form.resolution = DisplayResolution::Dynamic;
+        let saved = form
+            .apply(
+                &cfg,
+                Caps {
+                    nested_supported: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.identity.name.as_deref(), Some("Build box"));
+        assert_eq!(saved.hardware.cpus, 6);
+        assert_eq!(saved.hardware.memory.0, "12G");
+        assert_eq!(saved.hardware.reclaim, ReclaimMode::Aggressive);
+        assert_eq!(saved.hardware.cpu_reclaim, CpuReclaim::Light);
+        assert_eq!(saved.hardware.tpm, !cfg.hardware.tpm);
+        assert_eq!(saved.networks[0].mode, NetMode::Nat);
+        assert_eq!(saved.networks[0].ssh_port, 2301);
+        assert_eq!(saved.display.resolution, DisplayResolution::Dynamic);
+
+        form.name = "   ".into();
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(
+            saved.identity.name, None,
+            "a blank name falls back to the bundle's"
+        );
+    }
+
+    #[test]
+    fn a_setting_this_mac_cannot_use_keeps_its_value() {
+        let mut cfg = created("Caps");
+        cfg.hardware.nested_virt = true;
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.nested = false;
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert!(
+            saved.hardware.nested_virt,
+            "a greyed-out checkbox switches nothing off"
+        );
+        let saved = form.apply(&cfg, BOTH[1]).unwrap();
+        assert!(!saved.hardware.nested_virt);
+
+        cfg.display.gpu = GpuMode::Software2d;
+        cfg.display.metal_transport = true;
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.metal = false;
+        assert!(form.apply(&cfg, BOTH[1]).unwrap().display.metal_transport);
+    }
+
+    #[test]
+    fn bad_input_is_refused_with_the_setting_named() {
+        let cfg = created("Bad");
+        let base = Form::from_config(&cfg, &nic_choices(None, &[]));
+        let err = |form: Form| format!("{:#}", form.apply(&cfg, BOTH[0]).unwrap_err());
+        assert!(
+            err(Form {
+                memory: "lots".into(),
+                ..base.clone()
+            })
+            .starts_with("Memory:")
+        );
+        assert!(
+            err(Form {
+                ssh_port: "70000".into(),
+                ..base.clone()
+            })
+            .starts_with("SSH port:")
+        );
+        assert!(err(Form { cpus: 0, ..base }).contains("virtual CPU"));
+    }
+
+    #[test]
+    fn memory_reads_in_gigabytes() {
+        assert_eq!(gb(32 << 30), "32 GB");
+        assert_eq!(gb(3 << 29), "1.5 GB");
+    }
+
+    #[test]
+    fn the_network_popup_offers_none_nat_and_each_uplink() {
+        let titles: Vec<String> = nic_choices(None, &wifi())
+            .iter()
+            .map(NicChoice::title)
+            .collect();
+        assert_eq!(titles, ["None", "NAT", "Bridged: Wi-Fi (en0)"]);
+    }
+
+    #[test]
+    fn the_network_popup_opens_on_the_vms_nic_even_when_its_uplink_is_gone() {
+        let choices = nic_choices(None, &wifi());
+        assert_eq!(nic_index(None, &choices), 0);
+        let nat = entry(NetMode::Nat, None, 0);
+        assert_eq!(nic_index(Some(&nat), &choices), 1);
+        let on_wifi = entry(NetMode::Bridged, Some("en0"), 0);
+        assert_eq!(nic_index(Some(&on_wifi), &choices), 2);
+
+        let on_dock = entry(NetMode::Bridged, Some("en7"), 0);
+        let choices = nic_choices(Some(&on_dock), &wifi());
+        let i = nic_index(Some(&on_dock), &choices);
+        assert_eq!(
+            choices[i as usize].title(),
+            "Bridged: en7 (not available now)"
+        );
+
+        // Saving what the window opened on keeps it, even a bridged NIC naming no interface.
+        let unset = entry(NetMode::Bridged, None, 0);
+        let choices = nic_choices(Some(&unset), &wifi());
+        let i = nic_index(Some(&unset), &choices);
+        assert_eq!(choices[i as usize], NicChoice::BridgedUnset);
+    }
+
+    #[test]
+    fn bridging_keeps_the_mac_and_the_nat_port_for_later() {
+        let mut cfg = created("Nic");
+        cfg.networks = vec![entry(NetMode::Nat, None, 2299)];
+        let wifi = nic_choices(None, &wifi())[2].clone();
+        apply_nic(&mut cfg, wifi, 0);
+        assert_eq!(cfg.networks[0].mode, NetMode::Bridged);
+        assert_eq!(cfg.networks[0].uplink.as_deref(), Some("en0"));
+        assert_eq!(cfg.networks[0].mac, "5a:94:ef:00:00:01");
+        assert_eq!(cfg.networks[0].ssh_port, 2299);
+
+        apply_nic(&mut cfg, NicChoice::Nat, 2300);
+        assert_eq!(cfg.networks[0].mode, NetMode::Nat);
+        assert_eq!(cfg.networks[0].uplink, None);
+        assert_eq!(cfg.networks[0].ssh_port, 2300);
+
+        apply_nic(&mut cfg, NicChoice::None, 0);
+        assert!(cfg.networks.is_empty());
+        apply_nic(&mut cfg, NicChoice::Nat, 0);
+        assert_eq!(
+            cfg.networks[0].mac,
+            schema::mac_for_uuid(&cfg.identity.uuid)
+        );
+    }
+
+    #[test]
+    fn notch_popup_round_trips_both_policies() {
+        for policy in [NotchPolicy::Avoid, NotchPolicy::Extend] {
+            assert_eq!(notch_from_index(notch_index(policy)), policy);
+        }
+    }
+
+    #[test]
+    fn an_unknown_notch_index_falls_back_to_avoid() {
+        // Defensive: AppKit returns -1 for "no selection".
+        assert_eq!(
+            notch_from_index(-1),
+            NotchPolicy::Avoid,
+            "the safe default is the one that matches pre-notch-option behavior"
+        );
+    }
+
+    #[test]
+    fn the_hold_popup_round_trips_every_preset() {
+        for preset in EdgeHold::ALL {
+            let secs = preset.seconds();
+            assert_eq!(hold_from_index(hold_index(secs), secs), secs, "{preset:?}");
+        }
+        assert_eq!(hold_titles().len(), EdgeHold::ALL.len());
+    }
+
+    #[test]
+    fn a_pre_migration_points_value_opens_on_its_migrated_preset() {
+        // A vm.toml still carrying the old points encoding must show the preset it maps to, not
+        // fall back to Off — silently disabling a feature someone configured is the worse
+        // failure, and Off is index 0, which is where an unrecognised value would otherwise land.
+        assert_eq!(hold_index(100.0), 2, "old Standard (100 pt) is Standard");
+        assert_eq!(hold_index(50.0), 1);
+        assert_eq!(hold_index(200.0), 3);
+        assert_eq!(
+            hold_index(137.0),
+            2,
+            "an unrecognised old value lands on Standard"
+        );
+        // And saving writes the duration, retiring the points value for good.
+        assert_eq!(
+            hold_from_index(hold_index(137.0), 137.0),
+            EdgeHold::Standard.seconds()
+        );
+    }
+
+    #[test]
+    fn picking_off_turns_the_grab_off() {
+        assert_eq!(hold_from_index(0, 0.30), 0.0);
+    }
+}

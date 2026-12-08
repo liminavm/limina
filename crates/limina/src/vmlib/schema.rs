@@ -1017,7 +1017,7 @@ mod tests {
     /// host-visible GPU memory, so the default is the one that works for every guest —
     /// an unmodified distro gets Vulkan without being configured for it, and the faster
     /// 16 KiB granule is the informed opt-in. The spelling must survive a round-trip,
-    /// since it is what the Configure sheet writes.
+    /// since it is what the Settings window writes.
     #[test]
     fn ipa_granule_defaults_to_4k_and_round_trips() {
         let h: Hardware = toml::from_str("").unwrap();

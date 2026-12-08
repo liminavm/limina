@@ -19,6 +19,8 @@
 mod controller;
 mod live;
 mod model;
+mod settings;
+mod settings_window;
 mod spawn;
 
 use std::os::fd::AsRawFd;
@@ -138,8 +140,8 @@ pub fn run() -> ! {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
-    // The Configure sheet's "?" hovers use tooltips; the system's ~1.5 s initial
-    // delay makes them feel dead. Register (not set: transient, this app only) a
+    // The center's icon buttons explain themselves in tooltips; the system's ~1.5 s
+    // initial delay makes them feel dead. Register (not set: transient, this app only) a
     // short delay so help appears essentially on hover.
     unsafe {
         let defaults = NSUserDefaults::standardUserDefaults();

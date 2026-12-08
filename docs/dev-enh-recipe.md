@@ -30,7 +30,7 @@ divergences that remain candidate causes of the present failure.
   map venus host-visible blobs (`HV_BAD_ARGUMENT`) because the VM's stage-2 granule was pinned to
   the 16 KiB host page. `hv_vm_config_set_ipa_granule` sets it per VM and **4 KiB is now the
   default**, so venus accel no longer requires the 16K kernel — the 16K kernel is a perf choice
-  (`--ipa-granule 16k` / *Memory pages* in Configure). Everything below that reasons from the old
+  (`--ipa-granule 16k` / *Memory pages* in Settings). Everything below that reasons from the old
   rule is historical.
 - Source: `torvalds/linux` tag **`v6.12`** (shallow), `arm64 defconfig` +
   `limina.fragment` (`CONFIG_ARM64_16K_PAGES=y`, virtio stack, btrfs/virtio-net builtin,

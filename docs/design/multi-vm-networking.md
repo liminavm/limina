@@ -231,7 +231,7 @@ which Network, which mode, uplink tracking (§3.4), VPN detection and the switch
   (`vmnet_network_configuration_add_dhcp_reservation`) give each VM's MAC a stable address; a
   separate network per Network gives isolation. Cross-process serialization is not yet measured.
 - **Bridged:** `VMNET_BRIDGED_MODE` with `vmnet_shared_interface_name_key`, chosen per VM in
-  `vm.toml` (`mode = "bridged"`, `uplink = "en0"`) or the Configure sheet, whose Network popup
+  `vm.toml` (`mode = "bridged"`, `uplink = "en0"`) or the Settings window, whose Network popup
   lists `vmnet_copy_shared_interface_list` under System Settings' names. A bridged guest's traffic
   goes to the LAN without entering the host's routing, so a host VPN neither breaks it nor carries
   it; the sheet says so. Bridged is an explicit choice, never a fallback. It has no SSH forward:
@@ -382,7 +382,7 @@ Each phase ships on its own and is tested against the shipped binaries (`crates/
   object per Network with reservations; forwards per VM. *RED:* two VMs on two Networks, mutually
   invisible; two VMs on one Network ping each other.
 - **Phase 7 — bridged as a product feature (done).** `vm.toml`'s bridged mode and uplink, the
-  Configure sheet's Network popup, the worker learning the guest's address from its DHCP
+  Settings window's Network popup, the worker learning the guest's address from its DHCP
   acknowledgement and the supervisor reporting it (`limina address`, the control center row),
   pre-flight's uplink checks, and vmnet's start failures named by status. `net_bridged` covers a
   flat and a managed VM bridged onto the host's Wi-Fi and the two ways an uplink can be missing;

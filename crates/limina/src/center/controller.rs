@@ -19,7 +19,7 @@
 //! mark their bundle "busy" so the row shows a placeholder meanwhile.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
@@ -30,23 +30,19 @@ use objc2::runtime::Sel;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
-    NSApplicationDelegate, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSLayoutAttribute,
+    NSApplicationDelegate, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImage, NSLayoutAttribute,
     NSLayoutConstraint, NSLayoutConstraintOrientation, NSModalResponseOK, NSOpenPanel,
-    NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSPopover, NSPopoverBehavior,
-    NSScrollView, NSStackView, NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation,
-    NSView, NSViewController, NSWindow,
+    NSPasteboard, NSPasteboardTypeString, NSScrollView, NSStackView, NSStackViewGravity,
+    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSRectEdge, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
 };
 
+use super::settings_window::SettingsWindow;
 use super::{model, model::VmRow, spawn};
-use crate::balloon_policy::ReclaimMode;
-use crate::uplinks::Uplink;
 use crate::vmlib;
-use crate::vmlib::schema::{NetMode, NetworkEntry, VmConfig};
 
 /// Window-content margin, shared by the chrome layout and the fit-to-content math.
 const MARGIN: f64 = 16.0;
@@ -91,20 +87,9 @@ pub struct CenterIvars {
     /// closing the window hides it, Dock-click/reopen or the show-center
     /// notification brings it back). Set once by `new`.
     window: RefCell<Option<Retained<NSWindow>>>,
-    /// The Configure sheet's resolution popup, present only while the (modal)
-    /// sheet runs — the Display popup's action toggles its enabled state.
-    cfg_resolution_popup: RefCell<Option<Retained<NSPopUpButton>>>,
-    /// The Configure sheet's SSH port field, present only while the sheet runs — the Network
-    /// popup's action enables it for NAT, the one NIC with a forward.
-    cfg_ssh_field: RefCell<Option<Retained<NSTextField>>>,
-    /// The currently shown "?" help popover (kept alive while displayed).
-    cfg_help_popover: RefCell<Option<Retained<NSPopover>>>,
-    /// The bundle whose Configure sheet is running, so that sheet's modal Reset-TPM button
-    /// can find its `tpm.state`. Present only while the sheet runs.
-    cfg_tpm_bundle: RefCell<Option<vmlib::bundle::VmBundle>>,
-    /// Set while the Configure sheet runs once the user has confirmed a TPM reset. The state
-    /// file is deleted only if they then Save, so Cancel discards the reset like any other change.
-    cfg_tpm_reset_armed: std::cell::Cell<bool>,
+    /// Open Settings windows, one per VM. The center keeps them (AppKit's links to them are
+    /// weak), tells them when their VM starts or stops, and drops them once closed.
+    settings: RefCell<HashMap<PathBuf, Retained<SettingsWindow>>>,
 }
 
 define_class!(
@@ -230,69 +215,11 @@ define_class!(
             self.refresh(true);
         }
 
-        #[unsafe(method(configureClicked:))]
-        fn configure_clicked(&self, sender: &NSButton) {
+        #[unsafe(method(settingsClicked:))]
+        fn settings_clicked(&self, sender: &NSButton) {
             if let Some(row) = self.row_for(sender) {
-                self.run_configure_sheet(&row);
-                self.refresh(true);
+                self.open_settings(&row);
             }
-        }
-
-        // The Configure sheet's Network popup changed: only NAT has an SSH forward, so the
-        // port field is live exactly then.
-        #[unsafe(method(configureNetworkChanged:))]
-        fn configure_network_changed(&self, sender: &NSPopUpButton) {
-            let nat = sender.selectedItem().is_some_and(|i| i.tag() == NAT_TAG);
-            if let Some(field) = self.ivars().cfg_ssh_field.borrow().as_ref() {
-                field.setEnabled(nat);
-            }
-        }
-
-        // The Configure sheet's Display popup changed: the Resolution popup only
-        // applies to Fixed Size.
-        #[unsafe(method(configureDisplayModeChanged:))]
-        fn configure_display_mode_changed(&self, sender: &NSPopUpButton) {
-            let fixed = sender.indexOfSelectedItem() == DISPLAY_FIXED_INDEX;
-            if let Some(popup) = self.ivars().cfg_resolution_popup.borrow().as_ref() {
-                popup.setEnabled(fixed);
-            }
-        }
-
-        // A Configure-sheet "?" was clicked: show its row's explanation (the
-        // button's tooltip text) in a transient popover, immediately — the button
-        // looks clickable, so clicking must not be slower than hovering.
-        #[unsafe(method(configureHelpClicked:))]
-        fn configure_help_clicked(&self, sender: &NSButton) {
-            let Some(tip) = sender.toolTip() else { return };
-            let mtm = self.mtm();
-            let label = NSTextField::wrappingLabelWithString(&tip, mtm);
-            label.setPreferredMaxLayoutWidth(280.0);
-            let size = label.fittingSize();
-            label.setFrame(rect(12.0, 12.0, size.width, size.height));
-            let container = NSView::initWithFrame(
-                NSView::alloc(mtm),
-                rect(0.0, 0.0, size.width + 24.0, size.height + 24.0),
-            );
-            container.addSubview(&label);
-            let vc = NSViewController::new(mtm);
-            vc.setView(&container);
-            let popover = NSPopover::new(mtm);
-            popover.setContentViewController(Some(&vc));
-            popover.setBehavior(NSPopoverBehavior::Transient);
-            // Keep it alive while shown (replacing the previous one closes it).
-            *self.ivars().cfg_help_popover.borrow_mut() = Some(popover.clone());
-            popover.showRelativeToRect_ofView_preferredEdge(
-                sender.bounds(),
-                sender,
-                NSRectEdge::MaxX,
-            );
-        }
-
-        // The Configure sheet's "Reset TPM…" was clicked: confirm, then arm the reset (the
-        // state file is only deleted if the sheet is then Saved — see run_configure_sheet).
-        #[unsafe(method(configureResetTpmClicked:))]
-        fn configure_reset_tpm_clicked(&self, sender: &NSButton) {
-            self.arm_tpm_reset(sender);
         }
 
         #[unsafe(method(deleteClicked:))]
@@ -341,7 +268,7 @@ define_class!(
             let Some(text) = self.prompt_text(
                 "Move SSH",
                 "Host port for the guest's SSH from now until the VM stops. \
-                 Configure… sets the port it starts with.",
+                 Settings… sets the port it starts with.",
                 current,
             ) else {
                 return;
@@ -394,11 +321,7 @@ impl CenterController {
             last_stopping: RefCell::new(HashSet::new()),
             chrome_h: std::cell::Cell::new(0.0),
             window: RefCell::new(None),
-            cfg_resolution_popup: RefCell::new(None),
-            cfg_ssh_field: RefCell::new(None),
-            cfg_help_popover: RefCell::new(None),
-            cfg_tpm_bundle: RefCell::new(None),
-            cfg_tpm_reset_armed: std::cell::Cell::new(false),
+            settings: RefCell::new(HashMap::new()),
         });
         // SAFETY: NSObject's init signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -555,6 +478,9 @@ impl CenterController {
             iv.last_request.set(Some(std::time::Instant::now()));
         }
         let fresh = iv.snapshotter.take();
+        if let Some(rows) = &fresh {
+            self.sync_settings(rows);
+        }
         let force = fresh.is_some() && iv.force_next.take();
         let snap = fresh.unwrap_or_else(|| iv.rows.borrow().clone());
         // Prune transient per-bundle state that resolved itself: a bundle that is
@@ -747,7 +673,7 @@ impl CenterController {
             info_wide(&ssh_row);
         }
 
-        // The action row: lifecycle icons leading, Configure…/trash trailing.
+        // The action row: lifecycle icons leading, Settings…/trash trailing.
         let actions = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
         actions.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         actions.setAlignment(NSLayoutAttribute::CenterY);
@@ -797,6 +723,12 @@ impl CenterController {
                 );
                 actions.addView_inGravity(&ssh, NSStackViewGravity::Trailing);
             }
+            // Open while running too: the window shows the settings, and says they change once
+            // the VM is shut down.
+            actions.addView_inGravity(
+                &self.settings_button(mtm, index),
+                NSStackViewGravity::Trailing,
+            );
         } else {
             // A start that pre-flight already knows cannot work: leave the button visible so
             // the row still reads as a VM, but disabled and carrying the reason. Clicking a
@@ -833,16 +765,10 @@ impl CenterController {
                 );
                 actions.addView_inGravity(&discard, NSStackViewGravity::Leading);
             }
-            let configure = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str("Configure…"),
-                    Some(self.as_ref()),
-                    Some(sel!(configureClicked:)),
-                    mtm,
-                )
-            };
-            configure.setTag(index as isize);
-            actions.addView_inGravity(&configure, NSStackViewGravity::Trailing);
+            actions.addView_inGravity(
+                &self.settings_button(mtm, index),
+                NSStackViewGravity::Trailing,
+            );
             let trash =
                 self.icon_button(mtm, "trash", "Move to Trash", sel!(deleteClicked:), index);
             actions.addView_inGravity(&trash, NSStackViewGravity::Trailing);
@@ -899,6 +825,62 @@ impl CenterController {
         b.setTag(tag as isize);
         b.setToolTip(Some(&NSString::from_str(tooltip)));
         b
+    }
+
+    /// The Settings… button of row `index`.
+    fn settings_button(&self, mtm: MainThreadMarker, index: usize) -> Retained<NSButton> {
+        // SAFETY: standard target/action wiring; self outlives the center window.
+        let b = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Settings…"),
+                Some(self.as_ref()),
+                Some(sel!(settingsClicked:)),
+                mtm,
+            )
+        };
+        b.setTag(index as isize);
+        b
+    }
+
+    /// Show `row`'s Settings window, opening it if it is not open yet.
+    ///
+    /// The map is never borrowed across a call into a window: those can run a modal alert,
+    /// and the center's timer keeps firing (and syncing the windows) inside it.
+    fn open_settings(&self, row: &VmRow) {
+        let existing = {
+            let mut open = self.ivars().settings.borrow_mut();
+            open.retain(|_, w| !w.is_closed());
+            open.get(&row.bundle.path).cloned()
+        };
+        if let Some(w) = existing {
+            w.bring_forward();
+            return;
+        }
+        if let Some(w) = SettingsWindow::open(self.mtm(), row) {
+            self.ivars()
+                .settings
+                .borrow_mut()
+                .insert(row.bundle.path.clone(), w);
+        }
+    }
+
+    /// Tell the open Settings windows how their VMs stand, close those whose VM is gone, and
+    /// drop the ones the user closed.
+    fn sync_settings(&self, rows: &[VmRow]) {
+        let open: Vec<(PathBuf, Retained<SettingsWindow>)> = {
+            let mut open = self.ivars().settings.borrow_mut();
+            open.retain(|_, w| !w.is_closed());
+            open.iter().map(|(p, w)| (p.clone(), w.clone())).collect()
+        };
+        for (path, w) in open {
+            match rows.iter().find(|r| r.bundle.path == path) {
+                Some(r) => w.set_state(r.running, r.suspended),
+                None => {
+                    w.close();
+                    self.ivars().settings.borrow_mut().remove(&path);
+                }
+            }
+        }
     }
 
     /// The row a clicked button belongs to (its `tag` indexes the applied snapshot).
@@ -1194,567 +1176,6 @@ impl CenterController {
         });
     }
 
-    /// Configure…: display name / vCPUs / memory / reclaim / pages / SSH port / display in a
-    /// modal alert.
-    /// Only reachable for stopped VMs (the row offers no Configure while running).
-    /// Every row carries a “?” hover with its explanation instead of a wall of
-    /// informative text; Display is a popup, with a resolution popup (the sizes
-    /// this Mac's display offers) that lights up for Fixed Size.
-    fn run_configure_sheet(&self, row: &VmRow) {
-        let mtm = self.mtm();
-        let mut cfg = match row.bundle.load() {
-            Ok(c) => c,
-            Err(e) => {
-                self.alert("Cannot configure", &format!("{e:#}"));
-                return;
-            }
-        };
-
-        let mem_now = cfg.hardware.memory.0.clone();
-        let ssh_now = cfg.networks.first().map(|n| n.ssh_port).unwrap_or(0);
-
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(&format!("Configure “{}”", row.name)));
-        alert.setInformativeText(&NSString::from_str(
-            "Changes apply the next time the VM starts.",
-        ));
-        alert.addButtonWithTitle(&NSString::from_str("Save"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-
-        let accessory = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, 322.0, 482.0));
-        let name_field = labeled_field(
-            mtm,
-            &accessory,
-            452.0,
-            "Name:",
-            cfg.identity.name.as_deref().unwrap_or_default(),
-        );
-        name_field.setPlaceholderString(Some(&NSString::from_str(&row.bundle.dir_name())));
-        self.row_help(
-            &accessory,
-            452.0,
-            &name_field,
-            "Shown in the control center and the VM window. Leave empty to use the VM's name.",
-        );
-        let cpus_field = labeled_field(
-            mtm,
-            &accessory,
-            422.0,
-            "vCPUs:",
-            &cfg.hardware.cpus.to_string(),
-        );
-        self.row_help(
-            &accessory,
-            422.0,
-            &cpus_field,
-            "How many virtual CPUs the guest sees.",
-        );
-        let cpu_reclaim_popup = labeled_popup(
-            mtm,
-            &accessory,
-            392.0,
-            "CPU reclaim:",
-            &CPU_RECLAIM_CHOICES,
-            cpu_reclaim_index(cfg.hardware.cpu_reclaim),
-        );
-        self.row_help(
-            &accessory,
-            392.0,
-            &cpu_reclaim_popup,
-            "Whether idle virtual CPUs are handed back to the Mac while the guest has \
-             nothing to run, and taken up again as soon as it has work. Off keeps every \
-             vCPU running, and is the safe choice: while CPUs are handed back the guest \
-             reports fewer of them, so a build started at that moment can size itself to \
-             the smaller number and stay there for its whole run. Light gives back at most \
-             half of them; Moderate goes down to two; Aggressive to one.",
-        );
-        let mem_field = labeled_field(mtm, &accessory, 362.0, "Memory:", &mem_now);
-        self.row_help(
-            &accessory,
-            362.0,
-            &mem_field,
-            "The maximum guest RAM — \"4G\", \"8GiB\", or a bare MiB count. Idle guest \
-             memory is returned to the Mac according to Reclaim.",
-        );
-        let reclaim_popup = labeled_popup(
-            mtm,
-            &accessory,
-            332.0,
-            "Reclaim:",
-            &RECLAIM_CHOICES,
-            reclaim_index(cfg.hardware.reclaim),
-        );
-        self.row_help(
-            &accessory,
-            332.0,
-            &reclaim_popup,
-            "How hard idle guest memory is returned to the Mac. Moderate keeps some \
-             guest disk cache unless the Mac is under memory pressure; Light engages \
-             only when the Mac is; Aggressive always squeezes; Disabled never reclaims.",
-        );
-        let granule_popup = labeled_popup(
-            mtm,
-            &accessory,
-            302.0,
-            "Memory pages:",
-            &GRANULE_CHOICES,
-            granule_index(cfg.hardware.ipa_granule),
-        );
-        self.row_help(
-            &accessory,
-            302.0,
-            &granule_popup,
-            "How finely the Mac maps this VM's memory. 4 KB suits any guest, including a \
-             stock Linux distro whose own pages are 4 KB — such a guest gets no hardware \
-             Vulkan without it, though OpenGL stays accelerated either way. Choose 16 KB \
-             only if this guest runs a kernel with 16 KB pages: it then matches the Mac's \
-             own page size and runs a few percent faster. Shut the VM down fully before \
-             changing this — a suspended guest resumes with the memory layout it was \
-             saved with.",
-        );
-        // A suspended guest can only resume under the pages it was saved with (or finer), and a
-        // suspended VM has no supervisor, so nothing else stops the change. Locked until the
-        // session is resumed and shut down, or discarded.
-        if row.suspended {
-            granule_popup.setEnabled(false);
-            granule_popup.setToolTip(Some(&NSString::from_str(
-                "Locked while the VM is suspended: resume it and shut it down, or discard \
-                 the suspended session, to change the memory page size.",
-            )));
-        }
-
-        // Nested virtualization: a checkbox, greyed out (and left alone on Save) on a Mac whose
-        // Hypervisor.framework cannot give a guest EL2, where the setting does nothing.
-        let nested_supported = crate::nested_virt::host_supports();
-        let nested_label = NSTextField::labelWithString(&NSString::from_str("Nested VMs:"), mtm);
-        nested_label.setFrame(rect(0.0, 272.0 + 3.0, 84.0, 18.0));
-        accessory.addSubview(&nested_label);
-        // SAFETY: standard checkbox constructor; no target/action (its state is read on Save).
-        let nested_checkbox = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Enabled"),
-                None,
-                None,
-                mtm,
-            )
-        };
-        nested_checkbox.setFrame(rect(88.0, 272.0, 200.0, 24.0));
-        nested_checkbox.setState(if cfg.hardware.nested_virt && nested_supported {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-        if !nested_supported {
-            nested_checkbox.setEnabled(false);
-            nested_checkbox.setToolTip(Some(&NSString::from_str(
-                "This Mac cannot run VMs inside a VM: it needs an M3 or later.",
-            )));
-        }
-        accessory.addSubview(&nested_checkbox);
-        self.row_help(
-            &accessory,
-            272.0,
-            &nested_checkbox,
-            "Lets the guest run virtual machines of its own: KVM, and everything built on it — \
-             QEMU, libvirt, Kata containers, Android emulators, Firecracker. Needs a Mac with an \
-             M3 or later. It has a price even when no VM runs: every context switch in the \
-             guest costs several times as much, so turn it on only where you need it. The \
-             guest's own VMs get at most 64 GB of address space, so a tool that asks for more \
-             by default has to be told to ask for less. A suspended VM resumes the way it was \
-             saved; a change applies from the next full start.",
-        );
-
-        // The machine type, locked while suspended: the guest's kernel took ACPI or the device tree
-        // when it booted, and a resume follows the snapshot whatever this says.
-        let machine_popup = labeled_popup(
-            mtm,
-            &accessory,
-            242.0,
-            "Machine:",
-            &MACHINE_CHOICES,
-            machine_index(cfg.hardware.machine),
-        );
-        self.row_help(
-            &accessory,
-            242.0,
-            &machine_popup,
-            "How the VM's hardware is described to the guest. ACPI, the default, is what PCs \
-             and Arm servers use: a stock guest gets its power and sleep buttons, the TPM and \
-             the battery through it. Device tree is the older Arm description: it keeps the \
-             guest's second clock (rtc1) and the experimental CPU frequency device, which the \
-             ACPI machine does not describe yet. A suspended VM resumes on the machine it was \
-             saved on; a change applies from the next full start.",
-        );
-        if row.suspended {
-            machine_popup.setEnabled(false);
-            machine_popup.setToolTip(Some(&NSString::from_str(
-                "Locked while the VM is suspended: resume it and shut it down, or discard \
-                 the suspended session, to change the machine type.",
-            )));
-        }
-
-        // Security: the vTPM toggle plus a reset. Built inline rather than with labeled_popup so
-        // the one row can carry both the Enabled checkbox and the Reset button.
-        let tpm_label = NSTextField::labelWithString(&NSString::from_str("TPM 2.0:"), mtm);
-        tpm_label.setFrame(rect(0.0, 212.0 + 3.0, 84.0, 18.0));
-        accessory.addSubview(&tpm_label);
-        // SAFETY: standard checkbox constructor; no target/action (its state is read on Save).
-        let tpm_checkbox = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Enabled"),
-                None,
-                None,
-                mtm,
-            )
-        };
-        tpm_checkbox.setFrame(rect(88.0, 212.0, 92.0, 24.0));
-        tpm_checkbox.setState(if cfg.hardware.tpm {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-        accessory.addSubview(&tpm_checkbox);
-        // SAFETY: standard target/action wiring; self outlives the modal sheet.
-        let tpm_reset = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Reset TPM…"),
-                Some(self.as_ref()),
-                Some(sel!(configureResetTpmClicked:)),
-                mtm,
-            )
-        };
-        tpm_reset.setFrame(rect(184.0, 212.0 - 2.0, 108.0, 26.0));
-        // Reset only means something when there is saved state, and never while suspended (the
-        // TPM then lives in the snapshot, and the worker refuses to resume a VM without its TPM).
-        let tpm_has_state = row.bundle.tpm_state().exists();
-        tpm_reset.setEnabled(tpm_has_state && !row.suspended);
-        if row.suspended {
-            tpm_reset.setToolTip(Some(&NSString::from_str(
-                "Locked while the VM is suspended: resume it and shut it down, or discard \
-                 the suspended session, to reset the TPM.",
-            )));
-        } else if !tpm_has_state {
-            tpm_reset.setToolTip(Some(&NSString::from_str(
-                "No saved TPM state to reset yet — one is created the first time the VM \
-                 starts with the TPM on.",
-            )));
-        }
-        accessory.addSubview(&tpm_reset);
-        self.row_help(
-            &accessory,
-            212.0,
-            &tpm_checkbox,
-            "A virtual TPM 2.0 the guest can seal secrets to — disk-encryption keys bound to \
-             boot measurements, keys, certificates. Stock Linux binds it with its built-in \
-             driver, no Limina guest components. Its state is kept inside this VM's bundle, so a \
-             copy of the VM carries the same TPM and everything sealed to it. Reset throws that \
-             away and makes a fresh one on the next start, which invalidates every sealed secret \
-             and cannot be undone.",
-        );
-
-        let uplinks = crate::uplinks::bridgeable();
-        let nic_choices = nic_choices(cfg.networks.first(), &uplinks);
-        let nic_titles: Vec<String> = nic_choices.iter().map(NicChoice::title).collect();
-        let nic_title_refs: Vec<&str> = nic_titles.iter().map(String::as_str).collect();
-        let network_popup = labeled_popup(
-            mtm,
-            &accessory,
-            182.0,
-            "Network:",
-            &nic_title_refs,
-            nic_index(cfg.networks.first(), &nic_choices),
-        );
-        for (i, choice) in nic_choices.iter().enumerate() {
-            if let Some(item) = network_popup.itemAtIndex(i as isize) {
-                item.setTag(if *choice == NicChoice::Nat {
-                    NAT_TAG
-                } else {
-                    0
-                });
-            }
-        }
-        // SAFETY: standard target/action wiring; self outlives the modal sheet.
-        unsafe {
-            network_popup.setTarget(Some(self.as_ref()));
-            network_popup.setAction(Some(sel!(configureNetworkChanged:)));
-        }
-        self.row_help(
-            &accessory,
-            182.0,
-            &network_popup,
-            "NAT shares this Mac's connection: the guest is reached through the SSH port \
-             below, and moves to Limina's own NAT on its own when a VPN takes macOS's. Bridged \
-             puts the guest on the network of the interface you pick, with an address from \
-             that network's router, as if it were another machine there; it goes around this \
-             Mac's VPN, and the control center shows its address once it has one. Bridging \
-             over Wi-Fi depends on the access point allowing it.",
-        );
-
-        let ssh_field = labeled_field(mtm, &accessory, 152.0, "SSH port:", &ssh_now.to_string());
-        ssh_field.setEnabled(cfg.networks.first().is_none_or(|n| n.mode == NetMode::Nat));
-        self.row_help(
-            &accessory,
-            152.0,
-            &ssh_field,
-            "The host port forwarded to the guest's SSH, with NAT. 0 picks a free port \
-             automatically at each start.",
-        );
-
-        let display_popup = labeled_popup(
-            mtm,
-            &accessory,
-            122.0,
-            "Display:",
-            &DISPLAY_CHOICES,
-            display_index(cfg.display.resolution),
-        );
-        // SAFETY: standard target/action wiring; self outlives the modal sheet.
-        unsafe {
-            display_popup.setTarget(Some(self.as_ref()));
-            display_popup.setAction(Some(sel!(configureDisplayModeChanged:)));
-        }
-        self.row_help(
-            &accessory,
-            122.0,
-            &display_popup,
-            "Match Host drives the guest to the resolution of the screen the window is \
-             on, letterboxing the window as needed (fullscreen fits exactly). Dynamic \
-             makes the guest follow the window as you resize it. Fixed Size drives one \
-             resolution at boot and never changes it.",
-        );
-
-        // The resolution list: what this Mac's display offers (plus the currently
-        // configured size, so an existing choice never silently changes).
-        let mut resolutions = mac_display_points();
-        if let vmlib::schema::DisplayResolution::Fixed(w, h) = cfg.display.resolution
-            && !resolutions.contains(&(w, h))
-        {
-            resolutions.push((w, h));
-            resolutions.sort_by_key(|&(w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
-        }
-        let titles: Vec<String> = resolutions
-            .iter()
-            .map(|(w, h)| format!("{w} × {h}"))
-            .collect();
-        let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
-        let selected = match cfg.display.resolution {
-            vmlib::schema::DisplayResolution::Fixed(w, h) => {
-                resolutions.iter().position(|&r| r == (w, h)).unwrap_or(0) as isize
-            }
-            // Not fixed (yet): preselect what the guest gets today — the screen size.
-            _ => {
-                let (w, h) = main_screen_points();
-                resolutions.iter().position(|&r| r == (w, h)).unwrap_or(0) as isize
-            }
-        };
-        let resolution_popup =
-            labeled_popup(mtm, &accessory, 92.0, "Resolution:", &title_refs, selected);
-        resolution_popup.setEnabled(matches!(
-            cfg.display.resolution,
-            vmlib::schema::DisplayResolution::Fixed(..)
-        ));
-        self.row_help(
-            &accessory,
-            92.0,
-            &resolution_popup,
-            "The fixed guest resolution — the sizes this Mac offers for its display. \
-             Only used with Fixed Size.",
-        );
-
-        let notch_popup = labeled_popup(
-            mtm,
-            &accessory,
-            62.0,
-            "Notch:",
-            &NOTCH_CHOICES,
-            notch_index(cfg.display.notch),
-        );
-        self.row_help(
-            &accessory,
-            62.0,
-            &notch_popup,
-            "What a full-screen guest does with the camera housing on a MacBook's \
-             built-in display. Avoid keeps the guest below it and leaves that strip \
-             black; Use Full Screen gives the guest the whole panel, with the housing \
-             covering part of its top edge. No effect on an external display.",
-        );
-
-        // Presets, plus a "Custom" entry when the VM carries a hand-edited value — so
-        // opening this sheet and pressing Save can never silently round someone's
-        // vm.toml down to the nearest preset.
-        let resistance_titles = hold_titles();
-        let resistance_refs: Vec<&str> = resistance_titles.iter().map(String::as_str).collect();
-        let resistance_popup = labeled_popup(
-            mtm,
-            &accessory,
-            32.0,
-            "Edge hold:",
-            &resistance_refs,
-            hold_index(cfg.display.edge_resistance),
-        );
-        self.row_help(
-            &accessory,
-            32.0,
-            &resistance_popup,
-            "In full screen the pointer is held inside the guest, so a stray flick \
-             can't reveal the Mac's menu bar or land on the next display. Press it \
-             against an edge and hold to let it out — this is how long that press has \
-             to last at the top edge, where it also brings the Mac's menu bar back; \
-             the sides let go sooner. Off leaves the pointer free, exactly as in a \
-             window. Needs \
-             Accessibility permission, like pointer capture; without it the pointer \
-             stays free whatever this says.",
-        );
-
-        // The Metal transport: a checkbox, greyed out (and left alone on Save) on a VM whose GPU
-        // is software 2D only, which has no 3D device to extend.
-        let metal_possible = cfg.display.gpu != vmlib::schema::GpuMode::Software2d;
-        let metal_label = NSTextField::labelWithString(&NSString::from_str("GPU:"), mtm);
-        metal_label.setFrame(rect(0.0, 2.0 + 3.0, 84.0, 18.0));
-        accessory.addSubview(&metal_label);
-        // SAFETY: standard checkbox constructor; no target/action (its state is read on Save).
-        let metal_checkbox = unsafe {
-            NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Metal transport"),
-                None,
-                None,
-                mtm,
-            )
-        };
-        metal_checkbox.setFrame(rect(88.0, 2.0, 200.0, 24.0));
-        metal_checkbox.setState(if cfg.display.metal_transport && metal_possible {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-        if !metal_possible {
-            metal_checkbox.setEnabled(false);
-            metal_checkbox.setToolTip(Some(&NSString::from_str(
-                "This VM's GPU is software 2D only, which has no 3D device to extend.",
-            )));
-        }
-        accessory.addSubview(&metal_checkbox);
-        self.row_help(
-            &accessory,
-            2.0,
-            &metal_checkbox,
-            "Experimental. Offers the guest limina's own GPU transport, which hands its \
-             rendering to Metal with less translation than venus or virgl. Only a guest \
-             with limina's GPU drivers installed uses it; any other keeps rendering as \
-             before, so turning it on is harmless. A suspended VM resumes the way it was \
-             saved; a change applies from the next full start.",
-        );
-
-        alert.setAccessoryView(Some(&accessory));
-
-        // Published so configureDisplayModeChanged: and configureResetTpmClicked: can act while
-        // the sheet runs. The reset button records its intent here and only Save carries it out.
-        *self.ivars().cfg_resolution_popup.borrow_mut() = Some(resolution_popup.clone());
-        *self.ivars().cfg_ssh_field.borrow_mut() = Some(ssh_field.clone());
-        *self.ivars().cfg_tpm_bundle.borrow_mut() = Some(row.bundle.clone());
-        self.ivars().cfg_tpm_reset_armed.set(false);
-        let response = alert.runModal();
-        *self.ivars().cfg_resolution_popup.borrow_mut() = None;
-        *self.ivars().cfg_ssh_field.borrow_mut() = None;
-        *self.ivars().cfg_tpm_bundle.borrow_mut() = None;
-        let reset_tpm = self.ivars().cfg_tpm_reset_armed.replace(false);
-        if response != NSAlertFirstButtonReturn {
-            return;
-        }
-
-        // Validate with the same parsers the CLI uses; reject without saving.
-        let apply = || -> anyhow::Result<vmlib::schema::VmConfig> {
-            let name = name_field.stringValue().to_string().trim().to_string();
-            let cpus: u8 = cpus_field.stringValue().to_string().trim().parse()?;
-            anyhow::ensure!(cpus > 0, "vCPUs must be at least 1");
-            let memory = vmlib::schema::Memory::parse(&mem_field.stringValue().to_string())?;
-            let ssh_port: u16 = ssh_field.stringValue().to_string().trim().parse()?;
-            let resolution = match display_popup.indexOfSelectedItem() {
-                0 => vmlib::schema::DisplayResolution::Host,
-                1 => vmlib::schema::DisplayResolution::Dynamic,
-                _ => {
-                    let i = resolution_popup.indexOfSelectedItem().max(0) as usize;
-                    let (w, h) = resolutions
-                        .get(i)
-                        .copied()
-                        .ok_or_else(|| anyhow::anyhow!("no resolution selected"))?;
-                    vmlib::schema::DisplayResolution::Fixed(w, h)
-                }
-            };
-            cfg.identity.name = (!name.is_empty()).then_some(name);
-            cfg.hardware.cpus = cpus;
-            cfg.hardware.memory = memory;
-            cfg.hardware.reclaim = reclaim_from_index(reclaim_popup.indexOfSelectedItem());
-            cfg.hardware.cpu_reclaim =
-                cpu_reclaim_from_index(cpu_reclaim_popup.indexOfSelectedItem());
-            cfg.hardware.ipa_granule = granule_from_index(granule_popup.indexOfSelectedItem());
-            cfg.hardware.machine = machine_from_index(machine_popup.indexOfSelectedItem());
-            cfg.hardware.tpm = tpm_checkbox.state() == NSControlStateValueOn;
-            if nested_supported {
-                cfg.hardware.nested_virt = nested_checkbox.state() == NSControlStateValueOn;
-            }
-            if metal_possible {
-                cfg.display.metal_transport = metal_checkbox.state() == NSControlStateValueOn;
-            }
-            cfg.display.resolution = resolution;
-            cfg.display.notch = notch_from_index(notch_popup.indexOfSelectedItem());
-            cfg.display.edge_resistance = hold_from_index(
-                resistance_popup.indexOfSelectedItem(),
-                cfg.display.edge_resistance,
-            );
-            let choice = nic_choices
-                .get(network_popup.indexOfSelectedItem().max(0) as usize)
-                .cloned()
-                .unwrap_or(NicChoice::None);
-            apply_nic(&mut cfg, choice, ssh_port);
-            Ok(cfg)
-        };
-        match apply() {
-            Ok(cfg) => {
-                if let Err(e) = row.bundle.save(&cfg) {
-                    self.alert("Could not save the configuration", &format!("{e:#}"));
-                } else if reset_tpm {
-                    // Only now, once the config is on disk: delete tpm.state so the next start
-                    // makes a fresh TPM. Ok(false) (nothing to remove) is a no-op, not an error.
-                    if let Err(e) = row.bundle.reset_tpm() {
-                        self.alert("Could not reset the TPM", &format!("{e:#}"));
-                    }
-                }
-            }
-            Err(e) => self.alert("Invalid configuration", &format!("{e:#}")),
-        }
-    }
-
-    /// The Configure sheet's "Reset TPM…" button (dispatched while that sheet is modal): confirm
-    /// the destructive reset, and on OK only *arm* it — run_configure_sheet deletes `tpm.state`
-    /// if the sheet is then Saved, so Cancel still discards it. The button retitles itself and
-    /// disables, so the pending reset is visible and can't be armed twice.
-    fn arm_tpm_reset(&self, button: &NSButton) {
-        let name = self
-            .ivars()
-            .cfg_tpm_bundle
-            .borrow()
-            .as_ref()
-            .map(|b| b.dir_name())
-            .unwrap_or_default();
-        let mtm = self.mtm();
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(&format!("Reset the TPM for “{name}”?")));
-        alert.setInformativeText(&NSString::from_str(
-            "A fresh TPM is created the next time the VM starts. Every secret sealed to the \
-             current one — disk-encryption keys, keys, certificates — becomes unrecoverable, \
-             and this can't be undone. The reset is carried out when you click Save.",
-        ));
-        alert.addButtonWithTitle(&NSString::from_str("Reset TPM"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        if alert.runModal() != NSAlertFirstButtonReturn {
-            return;
-        }
-        self.ivars().cfg_tpm_reset_armed.set(true);
-        button.setTitle(&NSString::from_str("Will reset on Save"));
-        button.setEnabled(false);
-    }
-
     /// A modal alert with a single text field; `Some(text)` on OK.
     fn prompt_text(&self, title: &str, message: &str, initial: &str) -> Option<String> {
         let mtm = self.mtm();
@@ -1820,352 +1241,7 @@ fn unique_path(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 
-/// Popup titles for the reclaim mode, in a fixed order the index helpers share.
-const RECLAIM_CHOICES: [&str; 4] = ["Disabled", "Light", "Moderate", "Aggressive"];
-
-fn reclaim_index(mode: ReclaimMode) -> isize {
-    match mode {
-        ReclaimMode::Disabled => 0,
-        ReclaimMode::Light => 1,
-        ReclaimMode::Moderate => 2,
-        ReclaimMode::Aggressive => 3,
-    }
-}
-
-fn reclaim_from_index(index: isize) -> ReclaimMode {
-    match index {
-        0 => ReclaimMode::Disabled,
-        1 => ReclaimMode::Light,
-        3 => ReclaimMode::Aggressive,
-        _ => ReclaimMode::Moderate,
-    }
-}
-
-/// Popup titles for the vCPU reclaim mode, in a fixed order the index helpers share. "Off"
-/// rather than "Disabled" because this one defaults to it, and a default reads better as a
-/// plain state than as something deliberately switched off.
-const CPU_RECLAIM_CHOICES: [&str; 4] = ["Off", "Light", "Moderate", "Aggressive"];
-
-fn cpu_reclaim_index(mode: crate::vcpu_policy::CpuReclaim) -> isize {
-    use crate::vcpu_policy::CpuReclaim as M;
-    match mode {
-        M::Disabled => 0,
-        M::Light => 1,
-        M::Moderate => 2,
-        M::Aggressive => 3,
-    }
-}
-
-fn cpu_reclaim_from_index(index: isize) -> crate::vcpu_policy::CpuReclaim {
-    use crate::vcpu_policy::CpuReclaim as M;
-    match index {
-        1 => M::Light,
-        2 => M::Moderate,
-        3 => M::Aggressive,
-        // Anything unexpected lands on the default, which for vCPUs is off.
-        _ => M::Disabled,
-    }
-}
-
-/// Popup titles for the stage-2 granule, in [`vmlib::schema::IpaGranule`] order. Named for
-/// the guest page size each one accommodates, which is the only thing the choice depends on.
-const GRANULE_CHOICES: [&str; 2] = ["4 KB", "16 KB"];
-
-fn granule_index(granule: vmlib::schema::IpaGranule) -> isize {
-    match granule {
-        vmlib::schema::IpaGranule::FourK => 0,
-        vmlib::schema::IpaGranule::SixteenK => 1,
-    }
-}
-
-fn granule_from_index(index: isize) -> vmlib::schema::IpaGranule {
-    match index {
-        1 => vmlib::schema::IpaGranule::SixteenK,
-        _ => vmlib::schema::IpaGranule::FourK,
-    }
-}
-
-/// Popup titles for the machine type, in [`vmlib::schema::Machine`] order.
-const MACHINE_CHOICES: [&str; 2] = ["ACPI", "Device tree"];
-
-fn machine_index(machine: vmlib::schema::Machine) -> isize {
-    match machine {
-        vmlib::schema::Machine::Acpi => 0,
-        vmlib::schema::Machine::DeviceTree => 1,
-    }
-}
-
-fn machine_from_index(index: isize) -> vmlib::schema::Machine {
-    match index {
-        1 => vmlib::schema::Machine::DeviceTree,
-        _ => vmlib::schema::Machine::Acpi,
-    }
-}
-
-/// Popup titles for the camera-housing policy, in `NotchPolicy` order.
-const NOTCH_CHOICES: [&str; 2] = ["Avoid", "Use Full Screen"];
-
-fn notch_index(policy: vmlib::schema::NotchPolicy) -> isize {
-    match policy {
-        vmlib::schema::NotchPolicy::Avoid => 0,
-        vmlib::schema::NotchPolicy::Extend => 1,
-    }
-}
-
-fn notch_from_index(index: isize) -> vmlib::schema::NotchPolicy {
-    match index {
-        1 => vmlib::schema::NotchPolicy::Extend,
-        _ => vmlib::schema::NotchPolicy::Avoid,
-    }
-}
-
-/// The edge-hold presets, in popup order — [`vmlib::schema::EdgeHold`] owns the durations.
-///
-/// There is no "Custom" entry any more. There used to be, so that a hand-edited points value
-/// survived a Save; the unit is a duration now and `EdgeHold::from_toml` snaps anything else onto
-/// the nearest preset, so the popup can always show a real selection.
-fn hold_titles() -> Vec<String> {
-    vmlib::schema::EdgeHold::ALL
-        .iter()
-        .map(|p| p.title().to_string())
-        .collect()
-}
-
-fn hold_index(current: f64) -> isize {
-    let hold = vmlib::schema::EdgeHold::from_toml(current);
-    vmlib::schema::EdgeHold::ALL
-        .iter()
-        .position(|p| *p == hold)
-        .unwrap_or(0) as isize
-}
-
-/// The chosen preset's duration, or `current` if the index is somehow out of range.
-fn hold_from_index(index: isize, current: f64) -> f64 {
-    usize::try_from(index)
-        .ok()
-        .and_then(|i| vmlib::schema::EdgeHold::ALL.get(i).copied())
-        .map_or(current, |p| p.seconds())
-}
-
-/// The tag the Network popup's NAT item carries, so its action can tell it apart.
-const NAT_TAG: isize = 1;
-
-/// One item of the Configure sheet's Network popup.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NicChoice {
-    None,
-    Nat,
-    /// Bridged onto this interface, shown with this label.
-    Bridged {
-        ifname: String,
-        label: String,
-    },
-    /// Bridged, with no interface named (a hand-edited vm.toml), which pre-flight refuses.
-    BridgedUnset,
-}
-
-impl NicChoice {
-    fn title(&self) -> String {
-        match self {
-            NicChoice::None => "None".into(),
-            NicChoice::Nat => "NAT".into(),
-            NicChoice::Bridged { label, .. } => format!("Bridged: {label}"),
-            NicChoice::BridgedUnset => "Bridged: no interface chosen".into(),
-        }
-    }
-}
-
-/// The Network popup's items: none, NAT, and bridged onto each interface macOS offers — plus the
-/// one the VM is bridged onto now when macOS does not offer it at the moment (an unplugged
-/// adapter), so opening the sheet never changes the choice by itself.
-fn nic_choices(current: Option<&NetworkEntry>, uplinks: &[Uplink]) -> Vec<NicChoice> {
-    let mut choices = vec![NicChoice::None, NicChoice::Nat];
-    choices.extend(uplinks.iter().map(|u| NicChoice::Bridged {
-        ifname: u.ifname.clone(),
-        label: u.label(),
-    }));
-    match current {
-        Some(NetworkEntry {
-            mode: NetMode::Bridged,
-            uplink: Some(ifname),
-            ..
-        }) if !uplinks.iter().any(|u| u.ifname == *ifname) => {
-            choices.push(NicChoice::Bridged {
-                ifname: ifname.clone(),
-                label: format!("{ifname} (not available now)"),
-            });
-        }
-        Some(NetworkEntry {
-            mode: NetMode::Bridged,
-            uplink: None,
-            ..
-        }) => choices.push(NicChoice::BridgedUnset),
-        _ => {}
-    }
-    choices
-}
-
-/// Which of `choices` the VM's NIC is now.
-fn nic_index(current: Option<&NetworkEntry>, choices: &[NicChoice]) -> isize {
-    let index = |want: &NicChoice| choices.iter().position(|c| c == want);
-    let found = match current {
-        None => index(&NicChoice::None),
-        Some(n) if n.mode == NetMode::Nat => index(&NicChoice::Nat),
-        Some(n) => choices.iter().position(|c| match c {
-            NicChoice::Bridged { ifname, .. } => Some(ifname) == n.uplink.as_ref(),
-            NicChoice::BridgedUnset => n.uplink.is_none(),
-            _ => false,
-        }),
-    };
-    found.unwrap_or(1) as isize
-}
-
-/// Set the VM's NIC to `choice`. The MAC stays the VM's own, so its DHCP leases follow it; a NAT
-/// SSH port is kept while bridged, for when the VM goes back to NAT.
-fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
-    let (mode, uplink) = match choice {
-        NicChoice::None => {
-            cfg.networks.clear();
-            return;
-        }
-        NicChoice::Nat => (NetMode::Nat, None),
-        NicChoice::Bridged { ifname, .. } => (NetMode::Bridged, Some(ifname)),
-        NicChoice::BridgedUnset => (NetMode::Bridged, None),
-    };
-    if cfg.networks.is_empty() {
-        cfg.networks.push(NetworkEntry {
-            mode,
-            mac: vmlib::schema::mac_for_uuid(&cfg.identity.uuid),
-            ssh_port: 0,
-            uplink: None,
-        });
-    }
-    let net = &mut cfg.networks[0];
-    net.mode = mode;
-    net.uplink = uplink;
-    if mode == NetMode::Nat {
-        net.ssh_port = ssh_port;
-    }
-}
-
-/// Popup titles for the display mode, in a fixed order the index helpers share.
-const DISPLAY_CHOICES: [&str; 3] = ["Match Host", "Dynamic", "Fixed Size"];
-/// The `DISPLAY_CHOICES` index of "Fixed Size" (gates the resolution popup).
-const DISPLAY_FIXED_INDEX: isize = 2;
-
-fn display_index(resolution: vmlib::schema::DisplayResolution) -> isize {
-    match resolution {
-        vmlib::schema::DisplayResolution::Host => 0,
-        vmlib::schema::DisplayResolution::Dynamic => 1,
-        vmlib::schema::DisplayResolution::Fixed(..) => DISPLAY_FIXED_INDEX,
-    }
-}
-
-/// The point resolutions this Mac's main display offers (the list System Settings
-/// shows), deduped and sorted large→small — candidates for a Fixed Size guest.
-/// Guest resolutions are point-sized just like Match Host's pushes, so the Mac's
-/// own mode list is the natural menu.
-fn mac_display_points() -> Vec<(u32, u32)> {
-    use std::ffi::c_void;
-    unsafe extern "C" {
-        fn CGMainDisplayID() -> u32;
-        fn CGDisplayCopyAllDisplayModes(display: u32, options: *const c_void) -> *mut c_void;
-        fn CFArrayGetCount(array: *const c_void) -> isize;
-        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
-        fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
-        fn CGDisplayModeGetHeight(mode: *const c_void) -> usize;
-        fn CGDisplayModeIsUsableForDesktopGUI(mode: *const c_void) -> bool;
-        fn CFRelease(cf: *const c_void);
-    }
-    let mut out: Vec<(u32, u32)> = Vec::new();
-    // SAFETY: CFArray of CGDisplayModeRef per CGDisplayCopyAllDisplayModes' contract;
-    // the array is ours to release, its elements are borrowed from it.
-    unsafe {
-        let modes = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), std::ptr::null());
-        if !modes.is_null() {
-            for i in 0..CFArrayGetCount(modes) {
-                let mode = CFArrayGetValueAtIndex(modes, i);
-                if mode.is_null() || !CGDisplayModeIsUsableForDesktopGUI(mode) {
-                    continue;
-                }
-                let wh = (
-                    CGDisplayModeGetWidth(mode) as u32,
-                    CGDisplayModeGetHeight(mode) as u32,
-                );
-                if wh.0 >= 64 && wh.1 >= 64 && !out.contains(&wh) {
-                    out.push(wh);
-                }
-            }
-            CFRelease(modes);
-        }
-    }
-    if out.is_empty() {
-        // Headless or CG failure: still offer something sane.
-        out = vec![(1920, 1080), (1280, 800)];
-    }
-    out.sort_by_key(|&(w, h)| std::cmp::Reverse(u64::from(w) * u64::from(h)));
-    out
-}
-
-/// The main display's current point size (what Match Host would drive the guest to).
-fn main_screen_points() -> (u32, u32) {
-    unsafe extern "C" {
-        fn CGMainDisplayID() -> u32;
-        fn CGDisplayBounds(display: u32) -> NSRect;
-    }
-    // SAFETY: plain value-returning CG calls.
-    let b = unsafe { CGDisplayBounds(CGMainDisplayID()) };
-    (b.size.width as u32, b.size.height as u32)
-}
-
-impl CenterController {
-    /// A "?" at the end of the row at `y`: hovering shows the explanation as a
-    /// (fast — see the `NSInitialToolTipDelay` registration) tooltip on either the
-    /// button or the control, and clicking shows the same text immediately in a
-    /// popover (`configureHelpClicked:`).
-    fn row_help(&self, parent: &NSView, y: f64, control: &NSView, text: &str) {
-        let mtm = self.mtm();
-        let tip = NSString::from_str(text);
-        control.setToolTip(Some(&tip));
-        let b = NSButton::initWithFrame(NSButton::alloc(mtm), rect(298.0, y - 1.0, 23.0, 25.0));
-        b.setTitle(&NSString::from_str(""));
-        b.setBezelStyle(NSBezelStyle::HelpButton);
-        b.setToolTip(Some(&tip));
-        // SAFETY: standard target/action wiring; self outlives the modal sheet.
-        unsafe {
-            b.setTarget(Some(self.as_ref()));
-            b.setAction(Some(sel!(configureHelpClicked:)));
-        }
-        parent.addSubview(&b);
-    }
-}
-
-/// A `Label:` + popup pair placed at `y` inside the accessory view.
-fn labeled_popup(
-    mtm: MainThreadMarker,
-    parent: &NSView,
-    y: f64,
-    label: &str,
-    choices: &[&str],
-    selected: isize,
-) -> Retained<NSPopUpButton> {
-    let l = NSTextField::labelWithString(&NSString::from_str(label), mtm);
-    l.setFrame(rect(0.0, y + 3.0, 84.0, 18.0));
-    parent.addSubview(&l);
-    let p = NSPopUpButton::initWithFrame_pullsDown(
-        NSPopUpButton::alloc(mtm),
-        rect(88.0, y - 2.0, 204.0, 26.0),
-        false,
-    );
-    for title in choices {
-        p.addItemWithTitle(&NSString::from_str(title));
-    }
-    p.selectItemAtIndex(selected);
-    parent.addSubview(&p);
-    p
-}
-
-/// A `Label:` + editable field pair placed at `y` inside the accessory view.
+/// A `Label:` + editable field pair placed at `y` inside an alert's accessory view.
 fn labeled_field(
     mtm: MainThreadMarker,
     parent: &NSView,
@@ -2180,144 +1256,4 @@ fn labeled_field(
     f.setFrame(rect(90.0, y, 200.0, 24.0));
     parent.addSubview(&f);
     f
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn wifi() -> Vec<Uplink> {
-        vec![Uplink {
-            ifname: "en0".into(),
-            kind: Some("Wi-Fi".into()),
-        }]
-    }
-
-    fn entry(mode: NetMode, uplink: Option<&str>, ssh_port: u16) -> NetworkEntry {
-        NetworkEntry {
-            mode,
-            mac: "5a:94:ef:00:00:01".into(),
-            ssh_port,
-            uplink: uplink.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn the_network_popup_offers_none_nat_and_each_uplink() {
-        let titles: Vec<String> = nic_choices(None, &wifi())
-            .iter()
-            .map(NicChoice::title)
-            .collect();
-        assert_eq!(titles, ["None", "NAT", "Bridged: Wi-Fi (en0)"]);
-    }
-
-    #[test]
-    fn the_network_popup_opens_on_the_vms_nic_even_when_its_uplink_is_gone() {
-        let choices = nic_choices(None, &wifi());
-        assert_eq!(nic_index(None, &choices), 0);
-        let nat = entry(NetMode::Nat, None, 0);
-        assert_eq!(nic_index(Some(&nat), &choices), 1);
-        let on_wifi = entry(NetMode::Bridged, Some("en0"), 0);
-        assert_eq!(nic_index(Some(&on_wifi), &choices), 2);
-
-        let on_dock = entry(NetMode::Bridged, Some("en7"), 0);
-        let choices = nic_choices(Some(&on_dock), &wifi());
-        let i = nic_index(Some(&on_dock), &choices);
-        assert_eq!(
-            choices[i as usize].title(),
-            "Bridged: en7 (not available now)"
-        );
-
-        // Saving what the sheet opened on keeps it, even a bridged NIC naming no interface.
-        let unset = entry(NetMode::Bridged, None, 0);
-        let choices = nic_choices(Some(&unset), &wifi());
-        let i = nic_index(Some(&unset), &choices);
-        assert_eq!(choices[i as usize], NicChoice::BridgedUnset);
-    }
-
-    #[test]
-    fn bridging_keeps_the_mac_and_the_nat_port_for_later() {
-        let _guard = crate::vmlib::bundle::tests::env_lock();
-        let lib = crate::vmlib::bundle::tests::scratch_library("nicchoice");
-        let opts = crate::vmlib::bundle::tests::basic_opts("Nic");
-        let mut cfg = crate::vmlib::import::create(&opts, &lib)
-            .unwrap()
-            .load()
-            .unwrap();
-        std::fs::remove_dir_all(&lib).ok();
-        cfg.networks = vec![entry(NetMode::Nat, None, 2299)];
-        let wifi = nic_choices(None, &wifi())[2].clone();
-        apply_nic(&mut cfg, wifi, 0);
-        assert_eq!(cfg.networks[0].mode, NetMode::Bridged);
-        assert_eq!(cfg.networks[0].uplink.as_deref(), Some("en0"));
-        assert_eq!(cfg.networks[0].mac, "5a:94:ef:00:00:01");
-        assert_eq!(cfg.networks[0].ssh_port, 2299);
-
-        apply_nic(&mut cfg, NicChoice::Nat, 2300);
-        assert_eq!(cfg.networks[0].mode, NetMode::Nat);
-        assert_eq!(cfg.networks[0].uplink, None);
-        assert_eq!(cfg.networks[0].ssh_port, 2300);
-
-        apply_nic(&mut cfg, NicChoice::None, 0);
-        assert!(cfg.networks.is_empty());
-        apply_nic(&mut cfg, NicChoice::Nat, 0);
-        assert_eq!(
-            cfg.networks[0].mac,
-            vmlib::schema::mac_for_uuid(&cfg.identity.uuid)
-        );
-    }
-
-    #[test]
-    fn notch_popup_round_trips_both_policies() {
-        for policy in [
-            vmlib::schema::NotchPolicy::Avoid,
-            vmlib::schema::NotchPolicy::Extend,
-        ] {
-            assert_eq!(notch_from_index(notch_index(policy)), policy);
-        }
-    }
-
-    #[test]
-    fn an_unknown_notch_index_falls_back_to_avoid() {
-        // Defensive: AppKit returns -1 for "no selection".
-        assert_eq!(
-            notch_from_index(-1),
-            vmlib::schema::NotchPolicy::Avoid,
-            "the safe default is the one that matches pre-notch-option behavior"
-        );
-    }
-
-    #[test]
-    fn the_hold_popup_round_trips_every_preset() {
-        for preset in vmlib::schema::EdgeHold::ALL {
-            let secs = preset.seconds();
-            assert_eq!(hold_from_index(hold_index(secs), secs), secs, "{preset:?}");
-        }
-        assert_eq!(hold_titles().len(), vmlib::schema::EdgeHold::ALL.len());
-    }
-
-    #[test]
-    fn a_pre_migration_points_value_opens_on_its_migrated_preset() {
-        // A vm.toml still carrying the old points encoding must show the preset it maps to, not
-        // fall back to Off — silently disabling a feature someone configured is the worse
-        // failure, and Off is index 0, which is where an unrecognised value would otherwise land.
-        assert_eq!(hold_index(100.0), 2, "old Standard (100 pt) is Standard");
-        assert_eq!(hold_index(50.0), 1);
-        assert_eq!(hold_index(200.0), 3);
-        assert_eq!(
-            hold_index(137.0),
-            2,
-            "an unrecognised old value lands on Standard"
-        );
-        // And saving that sheet writes the duration, retiring the points value for good.
-        assert_eq!(
-            hold_from_index(hold_index(137.0), 137.0),
-            vmlib::schema::EdgeHold::Standard.seconds()
-        );
-    }
-
-    #[test]
-    fn picking_off_turns_the_grab_off() {
-        assert_eq!(hold_from_index(0, 0.30), 0.0);
-    }
 }

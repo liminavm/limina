@@ -484,7 +484,7 @@ fn check_uplink(net: &NetworkEntry, depth: Depth, out: &mut Vec<Finding>) {
                 "network.uplink",
                 "a bridged network needs the host interface to join",
             )
-            .with_remedy("pick one in Configure…, or set network.uplink (e.g. \"en0\")"),
+            .with_remedy("pick one in Settings…, or set network.uplink (e.g. \"en0\")"),
         );
         return;
     };
@@ -495,7 +495,7 @@ fn check_uplink(net: &NetworkEntry, depth: Depth, out: &mut Vec<Finding>) {
                 "network.uplink",
                 format!("this Mac has no network interface {ifname} to bridge onto"),
             )
-            .with_remedy("connect it, or pick another interface in Configure…"),
+            .with_remedy("connect it, or pick another interface in Settings…"),
         );
         return;
     }
@@ -510,7 +510,7 @@ fn check_uplink(net: &NetworkEntry, depth: Depth, out: &mut Vec<Finding>) {
                 "network.uplink",
                 format!("macOS does not offer {ifname} for bridging"),
             )
-            .with_remedy("pick another interface in Configure…"),
+            .with_remedy("pick another interface in Settings…"),
         );
     }
 }
@@ -583,7 +583,7 @@ mod tests {
             .collect()
     }
 
-    /// Configure can change the page size of a suspended VM (it shows as stopped). Resuming under
+    /// A hand edit of vm.toml can change the page size of a suspended VM. Resuming under
     /// a coarser one would fail mid-replay, so the start is refused up front; a finer one is fine,
     /// and an old record that never noted its granule refuses nothing.
     #[test]

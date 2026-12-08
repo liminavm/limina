@@ -188,7 +188,7 @@ ResourceMapBlob -> ErrUnspec
 
 macOS pins the granule to the host page size — 16 KiB on Apple silicon — **unless asked otherwise**.
 `hv_vm_config_set_ipa_granule` (macOS 26+) asks otherwise, and limina creates every VM at 4 KiB by
-default (`[hardware] ipa_granule`, *Memory pages* in the Configure sheet). That is the whole of the
+default (`[hardware] ipa_granule`, *Memory pages* in the Settings window). That is the whole of the
 fix: measured on a stock Fedora 44 guest — stock kernel, stock Mesa, no limina components — venus
 enumerates and `vkcube` runs (`spikes/hv-ipa-granule/RESULTS.md`).
 

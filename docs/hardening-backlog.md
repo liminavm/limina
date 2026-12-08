@@ -295,7 +295,7 @@ that boot on a RAM store (`open_window` in `third_party/cardea/firmware/src/vars
 would turn one bad byte into a lost BootOrder). Nothing ever repairs it, so every later boot is
 RAM-only too, with a shim fallback boot each time (with a TPM, fallback's reset makes that a loop:
 `docs/design/efi-vars.md`), and the only trace is a line on the serial console. There is no lever
-to reset the store: the Configure sheet resets the TPM (`crates/limina/src/center/controller.rs`,
+to reset the store: the Settings window resets the TPM (`crates/limina/src/center/settings_window.rs`,
 `reset_tpm`) and nothing touches `efi.vars`. Owed: say so where the user will see it, and a reset
 beside the TPM's (move the file aside; the next boot formats a fresh store).
 

@@ -216,7 +216,7 @@ DHCP, so net tests boot a writable COW clone. **Inbound SSH needs no forwarding 
 worker binds `127.0.0.1:<port>` and netd carries it to the guest's port 22 on either side; the
 host port auto-allocates from 2222 (or `--ssh-port`) and the supervisor logs the command.
 `--net-netd` and `--net-vmnet shared|host|bridged:<if>` pin one side. A managed VM can instead be
-bridged onto a host interface (`vm.toml` or the Configure sheet); it has no forward, and
+bridged onto a host interface (`vm.toml` or the Settings window); it has no forward, and
 `limina address` and the control center name the address the LAN leased it. Runbook:
 `docs/images.md` §SSH access.
 

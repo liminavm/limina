@@ -471,7 +471,7 @@ USB passthrough, fine-grained dynamic memory, and custom guest agents.
 8. **Exit-path hardening** — enumerate which ECs/PSCI fns a real Fedora desktop
    actually triggers, so we know which `panic!`s (`lib.rs:549,728`) are reachable.
 9. **Nested virt** — works on M3+ (`spikes/nested-virt-probe/`), unavailable on M1/M2: a per-VM
-   setting (`hardware.nested_virt`, the Configure sheet's *Nested VMs*), off by default because
+   setting (`hardware.nested_virt`, the Settings window's *Nested VMs*), off by default because
    EL2 costs every guest ~5x per context switch; snapshots carry the EL2 state. Owed: the L2
    interrupt hang (`docs/hardening-backlog.md`, *Nested virtualization*).
 

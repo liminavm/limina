@@ -16,7 +16,7 @@
 //! way, as the reason, instead of a guest that silently has no network. (A managed VM never gets
 //! that far: its pre-flight refuses an uplink the host does not have.)
 //!
-//! A managed VM is bridged the way the control center's Configure sheet does it, through
+//! A managed VM is bridged the way the control center's Settings window does it, through
 //! `vm.toml`'s `[[network]]` (`mode = "bridged"`, `uplink`), and reached the same way; one whose
 //! uplink the host does not have is refused at start, before anything boots.
 //!
@@ -289,7 +289,7 @@ impl Managed {
             .join("vm.toml")
     }
 
-    /// Bridge the VM's NIC onto `ifname`, as the Configure sheet does, with this test's own
+    /// Bridge the VM's NIC onto `ifname`, as the Settings window does, with this test's own
     /// MAC so the LAN's DHCP server keeps one lease for it from run to run.
     fn bridge(&self, ifname: &str) {
         let path = self.vm_toml();
