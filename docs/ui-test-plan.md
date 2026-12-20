@@ -135,8 +135,8 @@ the user decides which.
 Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:
 `echo m-$(date +%s) > /tmp/marker` (`/tmp` is tmpfs, so only a real resume keeps it).
 
-**B1. Start from the card.** Click Start. The card goes Running (a cold start may show "Working…" first, or nothing between) with a running
-time; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
+**B1. Start from the card.** Click Start. The card goes from Stopped straight to Running (only Reset shows "Working…"),
+with a running time; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
 bar gains a segment in the machine's colour with its name in the legend. The guest answers SSH.
 
 **B2. The live picture.** With a machine running and the center frontmost and unobscured, the
