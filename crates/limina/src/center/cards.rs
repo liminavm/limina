@@ -78,6 +78,15 @@ fn ago(secs: i64) -> Option<String> {
     })
 }
 
+/// Why a machine that can be read cannot start, said where its configuration's second line
+/// would be (and under its name in the list), not only in the greyed-out Start's tooltip.
+pub fn blocked_line(row: &VmRow) -> Option<String> {
+    (!row.broken)
+        .then_some(row.blocked.as_deref())
+        .flatten()
+        .map(|why| format!("Cannot start: {why}"))
+}
+
 /// The card's configuration, in two lines so a card two abreast need not cut it short:
 /// "4 vCPU · up to 12 GB", then "64 GB disk · shared network". A broken bundle says why, once.
 pub fn config_lines(row: &VmRow) -> [String; 2] {
@@ -104,6 +113,10 @@ fn configuration(
     if mem_max_mib > 0 {
         compute.push(format!("up to {}", mib(mem_max_mib)));
     }
+    // On the shorter line: the second is the one a card two abreast cuts.
+    if !windowed {
+        compute.push("headless".into());
+    }
     let mut rest = Vec::new();
     if disk_capacity > 0 {
         rest.push(format!("{} disk", bytes(disk_capacity)));
@@ -114,9 +127,6 @@ fn configuration(
         Network::Bridged(on) if on.is_empty() => "bridged".into(),
         Network::Bridged(on) => format!("bridged {on}"),
     });
-    if !windowed {
-        rest.push("no window".into());
-    }
     [compute.join(" · "), rest.join(" · ")]
 }
 
@@ -350,8 +360,8 @@ mod tests {
         assert_eq!(
             configuration(4, 8192, 40 << 30, &Network::Shared, false),
             [
-                "4 vCPU · up to 8.0 GB".to_string(),
-                "40 GB disk · shared network · no window".to_string()
+                "4 vCPU · up to 8.0 GB · headless".to_string(),
+                "40 GB disk · shared network".to_string()
             ]
         );
         assert_eq!(

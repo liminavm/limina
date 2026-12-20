@@ -45,10 +45,10 @@ use objc2::{
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationOptions, NSApplicationDelegate, NSApplicationTerminateReply, NSBox,
-    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags,
-    NSImage, NSImageView, NSLayoutAttribute, NSMenu, NSMenuDelegate, NSMenuItem,
-    NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
-    NSRunningApplication, NSScrollView, NSSearchField, NSSearchToolbarItem,
+    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
+    NSEventModifierFlags, NSImage, NSImageView, NSLayoutAttribute, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard,
+    NSPasteboardTypeString, NSRunningApplication, NSScrollView, NSSearchField, NSSearchToolbarItem,
     NSSegmentSwitchTracking, NSSegmentedControl, NSSplitViewController, NSSplitViewItem,
     NSStackView, NSStackViewGravity, NSStatusBar, NSStatusItem, NSTextField, NSToolbar,
     NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
@@ -140,6 +140,12 @@ pub struct CenterIvars {
     grid: RefCell<Option<Retained<NSStackView>>>,
     scroll: RefCell<Option<Retained<NSScrollView>>>,
     empty_label: RefCell<Option<Retained<NSTextField>>>,
+    /// What an empty library shows instead of cards: what to do first, and the buttons for it.
+    welcome: RefCell<Option<Retained<NSView>>>,
+    /// The "Double-click a machine…" line, and the sidebar's Machines heading: both say nothing
+    /// with no machine to point at.
+    hint: RefCell<Option<Retained<NSTextField>>>,
+    machines_heading: RefCell<Option<Retained<NSView>>>,
     /// The library's size beside the sidebar's Machines item.
     count_label: RefCell<Option<Retained<NSTextField>>>,
     /// The cards on screen, in row order, and the shape they were built for.
@@ -341,6 +347,9 @@ define_class!(
         #[unsafe(method(resetClicked:))]
         fn reset_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
+            if !self.confirm_reset(&row) {
+                return;
+            }
             let ivars = self.ivars();
             ivars.busy.lock().unwrap().insert(row.bundle.path.clone());
             let busy = ivars.busy.clone();
@@ -665,7 +674,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Suspend", "suspendClicked:", ""),
     ("Shut Down", "stopClicked:", ""),
     ("Force Stop", "forceStopClicked:", ""),
-    ("Reset", "resetClicked:", ""),
+    ("Reset…", "resetClicked:", ""),
     ("Discard Suspended Session…", "discardSuspendClicked:", ""),
     ("", "", ""),
     ("Copy SSH Command", "copySshClicked:", "c"),
@@ -689,6 +698,9 @@ impl CenterController {
             grid: RefCell::new(None),
             scroll: RefCell::new(None),
             empty_label: RefCell::new(None),
+            welcome: RefCell::new(None),
+            hint: RefCell::new(None),
+            machines_heading: RefCell::new(None),
             count_label: RefCell::new(None),
             cards: RefCell::new(Vec::new()),
             shape: RefCell::new(None),
@@ -1153,10 +1165,11 @@ impl CenterController {
             });
             s
         };
+        let machines_heading = header("Machines");
         let wide: Vec<Retained<NSView>> = vec![
             Retained::into_super(Retained::into_super(all.clone())),
             Retained::into_super(resources_box),
-            Retained::into_super(header("Machines")),
+            Retained::into_super(machines_heading.clone()),
             Retained::into_super(vms.clone()),
             Retained::into_super(header("New")),
         ];
@@ -1195,6 +1208,7 @@ impl CenterController {
 
         let iv = self.ivars();
         *iv.sidebar_vms.borrow_mut() = Some(vms);
+        *iv.machines_heading.borrow_mut() = Some(Retained::into_super(machines_heading));
         *iv.machines_item.borrow_mut() = Some(all);
         *iv.library_note.borrow_mut() = Some(note);
         *iv.count_label.borrow_mut() = Some(count);
@@ -1211,11 +1225,9 @@ impl CenterController {
 
         let memory_slot = view::stack(mtm, true, 0.0, &[]);
         let grid = view::stack(mtm, true, GAP, &[]);
-        let empty = view::secondary(
-            mtm,
-            "No machines yet. Click + to import a disk image or make an empty machine.",
-            13.0,
-        );
+        // Only for a Find that matches nothing; an empty library has the welcome.
+        let empty = view::secondary(mtm, "", 13.0);
+        let welcome = self.welcome(mtm);
         let hint = view::secondary(
             mtm,
             "Double-click a machine to open it. Right-click, or click …, for everything else.",
@@ -1232,8 +1244,9 @@ impl CenterController {
         for v in [
             Retained::into_super(memory_slot.clone()),
             Retained::into_super(Retained::into_super(empty.clone())),
+            welcome.clone(),
             Retained::into_super(grid.clone()),
-            Retained::into_super(Retained::into_super(hint)),
+            Retained::into_super(Retained::into_super(hint.clone())),
         ] {
             doc.addView_inGravity(&v, NSStackViewGravity::Top);
             view::same_width(&v, &doc, 2.0 * MARGIN);
@@ -1277,7 +1290,28 @@ impl CenterController {
         *iv.grid.borrow_mut() = Some(grid);
         *iv.scroll.borrow_mut() = Some(scroll);
         *iv.empty_label.borrow_mut() = Some(empty);
+        *iv.welcome.borrow_mut() = Some(welcome);
+        *iv.hint.borrow_mut() = Some(hint);
         content
+    }
+
+    /// An empty library's first screen: what a machine is made from, and a button for each way.
+    fn welcome(&self, mtm: MainThreadMarker) -> Retained<NSView> {
+        let target: &AnyObject = self.as_ref();
+        let title = view::label(mtm, "No machines yet", 15.0, true);
+        let text = view::secondary(
+            mtm,
+            "Make a new machine, or import a disk image you already have.",
+            13.0,
+        );
+        let new = view::button(mtm, target, "New Machine…", sel!(newVmClicked:), -1);
+        new.setKeyEquivalent(&NSString::from_str("\r"));
+        let import = view::button(mtm, target, "Import Disk Image…", sel!(importClicked:), -1);
+        let buttons = view::stack(mtm, false, 8.0, &[&new, &import]);
+        let s = view::stack(mtm, true, 8.0, &[&title, &text, &buttons]);
+        s.setAlignment(NSLayoutAttribute::Leading);
+        s.setHidden(true);
+        Retained::into_super(s)
     }
 
     /// Refresh the model and bring the window up to date: rebuild the cards and the sidebar if
@@ -1443,17 +1477,18 @@ impl CenterController {
             self.build_cards(mtm, &grid, &shown, columns)
         };
         *iv.cards.borrow_mut() = built;
+        if let Some(w) = iv.welcome.borrow().as_ref() {
+            w.setHidden(!rows.is_empty());
+        }
+        if let Some(h) = iv.hint.borrow().as_ref() {
+            h.setHidden(shown.is_empty());
+        }
+        if let Some(h) = iv.machines_heading.borrow().as_ref() {
+            h.setHidden(rows.is_empty());
+        }
         if let Some(empty) = iv.empty_label.borrow().as_ref() {
-            let note = if rows.is_empty() {
-                Some(
-                    "No machines yet. Click + to import a disk image or make an empty machine."
-                        .to_string(),
-                )
-            } else if shown.is_empty() {
-                Some(format!("No machines match “{}”.", find.trim()))
-            } else {
-                None
-            };
+            let note = (!rows.is_empty() && shown.is_empty())
+                .then(|| format!("No machines match “{}”.", find.trim()));
             empty.setHidden(note.is_none());
             if let Some(note) = note {
                 set_text(empty, &note);
@@ -1522,7 +1557,14 @@ impl CenterController {
                 mtm,
                 &view::ListRow {
                     name: &row.name,
-                    note: row.broken.then_some(row.summary.as_str()),
+                    key: &row.bundle.dir_name(),
+                    note: if row.broken {
+                        Some(row.summary.clone())
+                    } else {
+                        cards::blocked_line(row)
+                    }
+                    .as_deref(),
+                    note_alert: !row.broken && row.blocked.is_some(),
                     dot: &phase_colour(phase),
                     // A bundle that cannot be read has no vCPUs or network to speak of.
                     cpus: &if row.broken {
@@ -1573,7 +1615,8 @@ impl CenterController {
         let tag = index as isize;
         let phase = self.phase(row);
         let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
-        let (picture, shown) = view::thumbnail(mtm, &row.name, frame.as_deref(), row.windowed);
+        let (picture, shown) =
+            view::thumbnail(mtm, &row.bundle.dir_name(), frame.as_deref(), row.windowed);
         let live = shown
             .filter(|_| row.running && !row.parked)
             .zip(row.thumbnail.clone());
@@ -1582,15 +1625,22 @@ impl CenterController {
         let state = view::secondary(mtm, "", 12.0);
         let title = view::stack(mtm, false, 8.0, &[&name, &state]);
         let [compute, rest] = cards::config_lines(row);
-        let rest_label = view::secondary(mtm, &rest, 11.5);
+        let blocked = cards::blocked_line(row);
+        let rest_label = view::secondary(mtm, blocked.as_deref().unwrap_or(&rest), 11.5);
+        if blocked.is_some() {
+            rest_label.setTextColor(Some(&NSColor::systemRedColor()));
+        }
         // A stack gives a hidden view's space back: a broken bundle's one line stands alone.
-        rest_label.setHidden(rest.is_empty());
-        let config = view::stack(
-            mtm,
-            true,
-            2.0,
-            &[&view::secondary(mtm, &compute, 11.5), &rest_label],
-        );
+        rest_label.setHidden(rest.is_empty() && blocked.is_none());
+        let compute_label = view::secondary(mtm, &compute, 11.5);
+        // A narrow card cuts these lines short; the whole of each is a hover away.
+        for (l, text) in [
+            (&compute_label, compute.as_str()),
+            (&rest_label, blocked.as_deref().unwrap_or(&rest)),
+        ] {
+            l.setToolTip(Some(&NSString::from_str(text)));
+        }
+        let config = view::stack(mtm, true, 2.0, &[&compute_label, &rest_label]);
         config.setAlignment(NSLayoutAttribute::Leading);
         let [held, cpu, disk] = cards::figures(row);
         let (held_view, held_value) = view::figure(mtm, &held, "memory held");
@@ -1794,7 +1844,7 @@ impl CenterController {
         *iv.memory_shown.borrow_mut() = shown;
         clear(&slot);
         let mtm = self.mtm();
-        let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+        let keys: Vec<String> = rows.iter().map(|r| r.bundle.dir_name()).collect();
         let title = view::label(mtm, "Your Mac's memory", 13.0, true);
         let about = view::secondary(
             mtm,
@@ -1805,7 +1855,7 @@ impl CenterController {
             12.0,
         );
         let head = view::stack(mtm, false, 10.0, &[&title, &about]);
-        let bar = view::memory_bar(mtm, &labels, &names);
+        let bar = view::memory_bar(mtm, &labels, &keys);
         let inner = view::stack(mtm, true, 10.0, &[&head, &bar]);
         if let Some(note) = note {
             let n = view::secondary(mtm, &note, 11.5);
@@ -1901,6 +1951,23 @@ impl CenterController {
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(text));
         alert.runModal();
+    }
+
+    /// Whether to reset `row`: it asks, as Discard does, since a reset loses the guest's running
+    /// state too. Holding ⌥ as the item is chosen skips the question.
+    fn confirm_reset(&self, row: &VmRow) -> bool {
+        if NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option) {
+            return true;
+        }
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(&format!("Reset “{}”?", row.name)));
+        alert.setInformativeText(&NSString::from_str(
+            "It restarts at once, like pressing a reset button: anything not saved in it is lost. \
+             Hold ⌥ to reset without asking.",
+        ));
+        alert.addButtonWithTitle(&NSString::from_str("Reset"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        alert.runModal() == NSAlertFirstButtonReturn
     }
 
     /// Discard a suspended session after a confirmation: it is the guest's whole running state

@@ -93,11 +93,13 @@ Each check names the state it starts from. Record a pass, or the capture and log
 ### A. Window and library
 
 **A1. Empty library.** A center on an empty library.
-The summary says "No machines yet", the Machines row counts 0, the body says how to make one, and
-every Machine menu item is disabled while File ▸ New Machine… and Import Disk Image… are enabled.
-New Machine… opens the alert (`modal.png`) with Import a Disk Image…, New Empty VM… and Cancel.
-**Undecided:** whether the empty library still shows the "Double-click a machine to open it…" hint
-and an empty "Machines" heading in the sidebar.
+The summary says "No machines yet", the Machines row counts 0, and every Machine menu item is
+disabled while File ▸ New Machine… and Import Disk Image… are enabled. The body is a welcome:
+"No machines yet", a line on what to do, and New Machine… (the default button) and Import Disk
+Image… buttons; there is no "Double-click a machine…" hint and no Machines heading in the sidebar.
+The welcome's New Machine… opens the alert (`modal.png`) with Import a Disk Image…, New Empty VM…
+and Cancel; its Import Disk Image… opens the file panel. Creating a machine replaces the welcome
+with its card, and the hint and heading come back.
 
 **A2. A machine made outside the center.** With a center open on a library, `limina create` a
 machine into it. Its card and sidebar row appear within two seconds, Stopped, with a tinted tile;
@@ -114,9 +116,9 @@ captures and diff them). Clicking the sidebar row selects the card the same way.
 the machine (Show Window when running, Start when stopped).
 
 **A5. Narrow and wide.** Ask for a 620-point-wide window: it stops at its minimum width, the cards
-fall to one column, and nothing overlaps or clips. At 1000 points they go back to two.
-**Undecided:** at 1000 points a headless machine's second line is cut to "… no wind…"; whether the
-card should wrap it, shorten it or let it be.
+fall to one column, and nothing overlaps or clips. At 1000 points they go back to two, and a
+headless machine's lines are whole. Wherever a card cuts a configuration line short, hovering over
+it shows the whole line.
 
 **A6. Menus follow the selection.** For a selected machine in each state, the enabled items of the
 Machine menu, File ▸ Open Machine, Show in Finder and Move to Trash…, and Edit ▸ Copy SSH Command
@@ -125,7 +127,7 @@ are:
 | State | Enabled |
 |---|---|
 | Stopped | Open Machine, Start, Settings…, Show in Finder, Move to Trash… |
-| Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
+| Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset…, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
 | Suspended from the window (supervisor still up) | as Running, less Suspend |
 | Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
 | Cannot start (a disk is missing) | as Stopped, less Open Machine and Start |
@@ -205,10 +207,12 @@ Discard removes `snapshot.bin` and `splash.png`, the card goes Stopped with the 
 next start is a cold boot.
 
 **B10. Reset.** Machine ▸ Reset on a running machine force-stops it and starts it again
-(`spawn::reset_vm`): a new supervisor pid, a cold boot (`/proc/uptime` small, the marker gone), the
-SSH port back to the one in `vm.toml` (a Move SSH… does not outlive it), and the card Running again.
-This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
-**Undecided:** Reset asks no confirmation before discarding everything running in the guest.
+(`spawn::reset_vm`) after asking: the item reads "Reset…", and an alert "Reset “<name>”?" offers
+Reset and Cancel. Cancel changes nothing (same supervisor pid, marker still there). Reset gives a
+new supervisor pid, a cold boot (`/proc/uptime` small, the marker gone), the SSH port back to the
+one in `vm.toml` (a Move SSH… does not outlive it), and the card Running again. Holding ⌥ while
+choosing the item (`key down option` before the click, `key up option` after) resets without the
+alert. This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
 
 **B11. The center is not the VM.** With a machine running, quit the center (`kill <center pid>`).
 The machine keeps running (SSH still answers). Open the center again: the card is Running with its
@@ -248,16 +252,16 @@ Save writes nothing to `vm.toml`. ⌘Q on the center with an edit pending asks t
 keeps the center open.
 
 **C5. Rename.** General ▸ Name. The card, the sidebar row, the Settings window's title and
-`limina ls` all show the new name; the bundle directory keeps its name.
-**Undecided:** the tile's colour follows the name, so a rename recolours the machine on its card and
-in the memory bar.
+`limina ls` all show the new name; the bundle directory keeps its name, and so does the machine's
+colour (the swatch, the tile and its share of the memory bar), which comes from the directory's
+name.
 
 **C6. A machine without a window.** Create one with `limina create --no-window` and add `[boot]
 firmware` naming `target/firmware/efi.fd` to its `vm.toml` (Settings has no
-switch for it). Its card offers Shut Down where a windowed one offers Show Window, its second config
-line says "no window", and it starts with no window, no tile picture and answers SSH.
-**Undecided:** such a machine cannot start until `[boot] firmware` names an image in `vm.toml`
-(`limina check` says "a headless VM needs an explicit boot.firmware"); its card shows Start disabled.
+switch for it). Its card offers Shut Down where a windowed one offers Show Window, its first config
+line ends "headless", and it starts with no window, no tile picture and answers SSH. Before the
+firmware is added it cannot start: Start is disabled and the card's second line, in red, says
+"Cannot start: a headless VM needs an explicit boot.firmware…", as `limina check` does.
 
 **C7. Network.** Network ▸ None and Save: the `[[network]]` section leaves `vm.toml`, the SSH port
 field is disabled, and the card says "no network". Started, the supervisor log has no `virtio-net`
@@ -271,14 +275,11 @@ a field) to another port: `limina ssh-port "<name>"` prints it, the copied comma
 old port refuses connections.
 
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
-suspended machine Virtual CPUs, Memory, Memory pages and Machine are disabled, each with "Locked
-while the VM is suspended", and show the saved values; the name and the reclaim settings can
-still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
+suspended machine Virtual CPUs, Memory, Memory pages, Machine, Network and the TPM (Enabled and
+Reset TPM…) are disabled, each with "Locked while the VM is suspended", and show the saved values;
+the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).
-**Undecided:** the TPM's Enabled box and the Network popup stay editable while suspended. Turning
-the TPM off makes the next Resume refused ("suspended with a TPM and has none now"), with the
-session kept; whether they should lock like the vCPUs.
 
 ### D. Broken machines
 
@@ -301,9 +302,9 @@ and Show in Finder in the menu.
 caret diagram included, for Bad Toml, and a path cut short before the reason for No Toml.
 
 **D3. Cannot start.** No Disk is Stopped with Start disabled, Start's tooltip says why ("Cannot
-start: …not found"), and `limina check "No Disk"` exits 1 with the same reason.
-**Undecided:** whether the card itself should say it. Today its config line drops the disk and
-nothing else on the card mentions it.
+start: …not found"), and `limina check "No Disk"` exits 1 with the same reason. The card says it
+too: its second config line, in red, reads "Cannot start: …", and in the list the same line sits
+under the name.
 
 **D4. A saved frame that is not an image.** Bad Frame is Suspended with the tinted tile in place of
 a picture.

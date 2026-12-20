@@ -103,6 +103,7 @@ struct Controls {
     memory_lock: Retained<NSTextField>,
     granule_lock: Retained<NSTextField>,
     machine_lock: Retained<NSTextField>,
+    network_lock: Retained<NSTextField>,
     tpm_lock: Retained<NSTextField>,
 }
 
@@ -310,9 +311,8 @@ impl SettingsWindow {
         if running || suspended {
             iv.tpm_reset_armed.set(false);
         }
-        // A suspended VM resumes with the vCPUs, memory, page size and machine it was saved with:
-        // show those,
-        // rather than an edit Save would no longer write.
+        // A suspended VM resumes with the devices it was saved with (vCPUs, memory, page size,
+        // machine, network, TPM): show those, rather than an edit Save would no longer write.
         if suspended
             && let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref())
         {
@@ -328,6 +328,13 @@ impl SettingsWindow {
             );
             c.memory
                 .setStringValue(&NSString::from_str(&o.cfg.hardware.memory.0));
+            c.network
+                .selectItemAtIndex(s::nic_index(o.cfg.networks.first(), &o.nic_choices));
+            c.tpm.setState(if o.cfg.hardware.tpm {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
         }
         if self.is_dirty() {
             self.update();
@@ -725,15 +732,13 @@ impl SettingsWindow {
 
         if let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref()) {
             let live = !running;
-            let always: [&NSControl; 8] = [
+            let always: [&NSControl; 6] = [
                 &c.name,
                 &c.cpu_reclaim,
                 &c.reclaim,
                 &c.display,
                 &c.notch,
                 &c.hold,
-                &c.network,
-                &c.tpm,
             ];
             for control in always {
                 control.setEnabled(live);
@@ -742,6 +747,10 @@ impl SettingsWindow {
             c.memory.setEnabled(live && !suspended);
             c.granule.setEnabled(live && !suspended);
             c.machine.setEnabled(live && !suspended);
+            // A suspended session holds the guest's network device and TPM: a different one, or
+            // none, would make the session one the worker refuses to resume.
+            c.network.setEnabled(live && !suspended);
+            c.tpm.setEnabled(live && !suspended);
             c.nested.setEnabled(live && iv.caps.nested_supported);
             c.metal.setEnabled(live && s::metal_possible(&o.cfg));
             c.resolution
@@ -776,6 +785,7 @@ impl SettingsWindow {
             c.memory_lock.setHidden(!suspended);
             c.granule_lock.setHidden(!suspended);
             c.machine_lock.setHidden(!suspended);
+            c.network_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
         }
 
@@ -1120,12 +1130,13 @@ impl<'a> SectionBuilder<'a> {
                 });
             }
         }
+        let network_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[NETWORK],
             "Network",
             &[&network],
             "How the guest reaches the network.",
-            None,
+            Some(&network_lock),
         );
         let ssh = self.field(&form.ssh_port, 70.0);
         ssh.setToolTip(Some(&NSString::from_str(
@@ -1161,7 +1172,7 @@ impl<'a> SectionBuilder<'a> {
         } else {
             "Nothing to reset yet: the TPM is created the first time the VM starts with it on."
         })));
-        let tpm_lock = lock_note(mtm, "Reset is locked while the VM is suspended.");
+        let tpm_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[SECURITY],
             "TPM 2.0",
@@ -1230,6 +1241,7 @@ impl<'a> SectionBuilder<'a> {
             memory_lock,
             granule_lock,
             machine_lock,
+            network_lock,
             tpm_lock,
         };
         (views, controls)

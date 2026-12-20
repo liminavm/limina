@@ -239,8 +239,12 @@ pub fn list_level(width: f64, margins: f64) -> usize {
 /// What one list row says.
 pub struct ListRow<'a> {
     pub name: &'a str,
-    /// A second line under the name: why a broken bundle cannot be read.
+    /// What its colour is worked out from ([`tint`]).
+    pub key: &'a str,
+    /// A second line under the name: why a broken bundle cannot be read, or why a machine
+    /// cannot start (`note_alert`, drawn in red as on its card).
     pub note: Option<&'a str>,
+    pub note_alert: bool,
     pub dot: &'a NSColor,
     pub cpus: &'a str,
     pub held: &'a str,
@@ -309,12 +313,15 @@ fn line(
 /// One machine's row of the list, with the columns `level` fits.
 pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSButton) -> ListCells {
     let swatch = label(mtm, "■", 11.0, false);
-    swatch.setTextColor(Some(&tint(row.name)));
+    swatch.setTextColor(Some(&tint(row.key)));
     let name = label(mtm, row.name, 13.0, true);
     let lines = stack(mtm, true, 1.0, &[&name]);
     if let Some(note) = row.note {
         let n = secondary(mtm, note.lines().next().unwrap_or(note), 11.0);
         n.setToolTip(Some(&NSString::from_str(note)));
+        if row.note_alert {
+            n.setTextColor(Some(&NSColor::systemRedColor()));
+        }
         lines.addView_inGravity(&n, NSStackViewGravity::Leading);
     }
     let dot = label(mtm, "●", 10.0, false);
@@ -373,9 +380,10 @@ pub fn list_header(mtm: MainThreadMarker, level: usize) -> Retained<NSView> {
     Retained::into_super(b)
 }
 
-/// The colour a VM is drawn in (its thumbnail tint, its share of the memory bar), steady for its
-/// name.
-pub fn tint(name: &str) -> Retained<NSColor> {
+/// The colour a VM is drawn in (its swatch, thumbnail tint, share of the memory bar), steady for
+/// `key`: its bundle folder's name, which a rename leaves alone, so the colour stays with the
+/// machine. (A machine never renamed has the same name and folder name.)
+pub fn tint(key: &str) -> Retained<NSColor> {
     let palette = [
         NSColor::systemBlueColor,
         NSColor::systemOrangeColor,
@@ -386,7 +394,7 @@ pub fn tint(name: &str) -> Retained<NSColor> {
         NSColor::systemIndigoColor,
         NSColor::systemYellowColor,
     ];
-    let h = name
+    let h = key
         .bytes()
         .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize));
     palette[h % palette.len()]()
@@ -529,7 +537,7 @@ pub fn icon_button(
 /// server symbol. Returns the tile and, with a frame, the image view to renew it in.
 pub fn thumbnail(
     mtm: MainThreadMarker,
-    name: &str,
+    key: &str,
     frame: Option<&NSImage>,
     windowed: bool,
 ) -> (Retained<NSView>, Option<Retained<NSImageView>>) {
@@ -550,7 +558,7 @@ pub fn thumbnail(
             v
         }
         None => {
-            tile.setFillColor(&tint(name).colorWithAlphaComponent(0.28));
+            tile.setFillColor(&tint(key).colorWithAlphaComponent(0.28));
             let img =
                 symbol(if windowed { "display" } else { "server.rack" }, 30.0).unwrap_or_default();
             let v = NSImageView::imageViewWithImage(&img, mtm);
@@ -580,11 +588,11 @@ pub fn figure(
 pub fn memory_bar(
     mtm: MainThreadMarker,
     segments: &[Segment],
-    names: &[String],
+    keys: &[String],
 ) -> Retained<NSView> {
     let colour = |s: &Segment, last: bool| -> Retained<NSColor> {
         match s.vm {
-            Some(i) => tint(names.get(i).map_or("", String::as_str)),
+            Some(i) => tint(keys.get(i).map_or("", String::as_str)),
             None if last => NSColor::quaternarySystemFillColor(),
             None => NSColor::systemGrayColor(),
         }

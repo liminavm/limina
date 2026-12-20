@@ -102,7 +102,7 @@ pub const MACHINE: &[Item] = &[
     c("Suspend", "suspendClicked:", ""),
     c("Shut Down", "stopClicked:", ""),
     c("Force Stop", "forceStopClicked:", ""),
-    c("Reset", "resetClicked:", ""),
+    c("Reset…", "resetClicked:", ""),
     c("Discard Suspended Session…", "discardSuspendClicked:", ""),
     SEP,
     c("Move SSH…", "sshPortClicked:", ""),
