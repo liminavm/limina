@@ -60,6 +60,7 @@ mod gesture_tap;
 mod grab_fixture;
 mod grab_policy;
 mod guestwindow;
+mod headerbar;
 pub(crate) mod headless;
 mod hidmouse;
 mod host_observe;
@@ -171,6 +172,8 @@ pub struct WindowOptions {
     /// at boot — `num_scanouts` is device-config state read once at probe — so it bounds how
     /// many host panels this VM can ever show.
     pub display_pool: u32,
+    /// The most RAM the guest can have, in MiB: the "of N GB" in the window's subtitle.
+    pub mem_max_mib: u64,
 }
 
 /// The point-to-guest-pixel scale for the screen a window is currently on. Recomputed per use
@@ -825,13 +828,7 @@ define_class!(
         // "Resume" (validateMenuItem:) and routes to the play action.
         #[unsafe(method(suspendVm:))]
         fn suspend_vm(&self, _sender: &NSMenuItem) {
-            if parked() {
-                log::info!("menu: Resume");
-                RESUME_REQUESTED.with(|r| r.set(true));
-            } else {
-                log::info!("menu: Suspend");
-                crate::supervisor::request_suspend();
-            }
+            request_suspend_or_resume("menu");
         }
 
         // Keep the VM verbs honest across the parked lifecycle (task #18): while parked,
@@ -2089,6 +2086,20 @@ define_class!(
             false
         }
 
+        // In fullscreen the header bar hides with the menu bar. Left visible it would take its
+        // height off the content view, which the fullscreen code reads as the camera housing's
+        // inset (`learn_native_inset`), and push the guest's top below the screen's, where the
+        // top-edge reveal never fires.
+        #[unsafe(method(window:willUseFullScreenPresentationOptions:))]
+        fn window_will_use_full_screen_presentation_options(
+            &self,
+            _window: &NSWindow,
+            proposed: objc2_app_kit::NSApplicationPresentationOptions,
+        ) -> objc2_app_kit::NSApplicationPresentationOptions {
+            use objc2_app_kit::NSApplicationPresentationOptions as P;
+            proposed | P::FullScreen | P::AutoHideMenuBar | P::AutoHideToolbar
+        }
+
         // The one fullscreen moment the style mask cannot tell: the exit animation is over.
         #[unsafe(method(windowDidExitFullScreen:))]
         fn window_did_exit_full_screen(&self, _notification: &objc2_foundation::NSNotification) {
@@ -2097,11 +2108,27 @@ define_class!(
     }
 );
 
+/// Suspend the VM, or resume it while the window is parked: the menu item, the header bar's
+/// button and its pill all come here. Nothing while a resume is in flight (mid-respawn).
+pub(super) fn request_suspend_or_resume(from: &str) {
+    match PARK_STATE.with(|p| p.get()) {
+        ParkPhase::Parked => {
+            log::info!("{from}: Resume");
+            RESUME_REQUESTED.with(|r| r.set(true));
+        }
+        ParkPhase::Resuming => {}
+        ParkPhase::Live => {
+            log::info!("{from}: Suspend");
+            crate::supervisor::request_suspend();
+        }
+    }
+}
+
 /// The VM window's minimal main menu: Control Center… (Cmd-Shift-C) and Close
 /// Window (Cmd-W — routes to `performClose:`, i.e. the normal VM-shutdown path).
 /// The actions object also becomes the app delegate so quit Apple events go
 /// through the graceful stop instead of exiting the supervisor under the worker.
-fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication) {
+fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication) -> Retained<VmMenuActions> {
     let actions: Retained<VmMenuActions> = unsafe { msg_send![VmMenuActions::alloc(mtm), init] };
     app.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*actions)));
     let menubar = NSMenu::new(mtm);
@@ -2149,7 +2176,8 @@ fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication) {
     debug_item.setSubmenu(Some(&debug_menu::build(mtm, &actions)));
     app.setMainMenu(Some(&menubar));
     // NSMenuItem targets are weak; the actions object must live as long as the menu.
-    std::mem::forget(actions);
+    std::mem::forget(actions.clone());
+    actions
 }
 
 /// Run the AppKit window on the main thread. The render timer polls `shared`, updates the
@@ -2189,6 +2217,7 @@ pub fn run(
         notch: cfg_notch,
         edge_resistance,
         display_pool,
+        mem_max_mib,
     } = opts;
 
     // The VM menu reads this when install_main_menu (below) builds it — set it first.
@@ -2196,7 +2225,7 @@ pub fn run(
 
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    install_main_menu(mtm, &app);
+    let menu_actions = install_main_menu(mtm, &app);
 
     // First-appearance content size: half the display's area at the guest aspect (a
     // remembered frame overrides this below). In dynamic mode the guest boots at exactly
@@ -2248,6 +2277,21 @@ pub fn run(
     // The runtime resize path never asks the guest for less than 64 pt; don't let the
     // window shrink below what the guest can be driven to.
     window.setContentMinSize(NSSize::new(64.0, 64.0));
+    // The header bar goes on before the window is placed, so the restored frame and centering
+    // already have the taller title area in them. Kept for the life of the process, as the
+    // toolbar holds its delegate weakly.
+    let header = headerbar::HeaderBar::install(mtm, &window, menu_actions);
+    let title_area =
+        window.frame().size.height - window.contentView().map_or(0.0, |v| v.frame().size.height);
+    if (title_area - fit::TITLE_AREA).abs() > 0.5 {
+        // The first window is sized assuming `fit::TITLE_AREA`; a macOS that draws the bar at
+        // another height opens it a little off that size, and dynamic mode re-modesets once.
+        log::warn!(
+            "window: the title area with the header bar is {title_area:.0} pt, not the {:.0} \
+             pt fit::TITLE_AREA assumes",
+            fit::TITLE_AREA
+        );
+    }
     // Restore the remembered placement: the panel the VM was fullscreen on wins over the
     // remembered frame (see `restore_placement` — this MUST agree with the screen
     // `screen_info_for_restore` already sized the guest for), a frame from a since-unplugged
@@ -3444,6 +3488,23 @@ pub fn run(
             }
         }
         timer_windows.borrow().capture_trailing();
+        // The header bar, before anything below can return early: parked, suspending and
+        // resuming are states it has to show.
+        {
+            let status = headerbar::status_of(
+                PARK_STATE.with(|p| p.get()),
+                crate::supervisor::suspend_requested(),
+                timer_captured.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            let used = control
+                .as_ref()
+                .and_then(crate::control::ControlPlane::guest_mem_in_use_kib);
+            header.update(
+                &window,
+                status,
+                headerbar::subtitle(status, used, mem_max_mib),
+            );
+        }
         host_sampler
             .borrow_mut()
             .tick(&window, timer_primary_slot.get() as usize, &timer_app);
@@ -3625,7 +3686,6 @@ pub fn run(
                     if !FULLSCREEN_ALL_DISPLAYS.with(|f| f.get()) {
                         timer_windows.borrow_mut().close_secondaries();
                     }
-                    window.setTitle(&NSString::from_str(&format!("{title} — Suspended")));
                     log::info!("VM suspended; window parked (click to resume)");
                     return;
                 }
@@ -3672,7 +3732,6 @@ pub fn run(
                                 splash_save_path.as_deref(),
                             ));
                         }
-                        window.setTitle(&NSString::from_str(&title));
                     } else {
                         // The monitor thread is gone — resuming is impossible; quit like a
                         // plain suspend exit would have (the snapshot stays pending, the

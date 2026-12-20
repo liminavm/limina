@@ -301,6 +301,8 @@ pub struct WindowedSession {
     notch: crate::vmlib::schema::NotchPolicy,
     edge_resistance: f64,
     display_pool: u32,
+    /// The most RAM the guest can have, for the window's subtitle.
+    mem_max_mib: u64,
     state_path: Option<PathBuf>,
     restore_frame: Option<[f64; 4]>,
     fullscreen_display: Option<u64>,
@@ -370,6 +372,7 @@ impl WindowedSession {
             machine,
             mem,
         };
+        let mem_max_mib = base.mem.ram_mib;
 
         // Close-to-suspend needs somewhere to persist the suspend and a snapshot path for the
         // worker; without both (flat-CLI runs) the policy degrades to the power-off ladder.
@@ -600,6 +603,7 @@ impl WindowedSession {
             notch,
             edge_resistance,
             display_pool,
+            mem_max_mib,
             conn,
             shared,
             surface_map,
@@ -644,6 +648,7 @@ impl WindowedSession {
                 notch: self.notch,
                 edge_resistance: self.edge_resistance,
                 display_pool: self.display_pool,
+                mem_max_mib: self.mem_max_mib,
                 resize_socket: self.resize_socket,
                 remap: self.remap,
                 soft_kbd_grab: self.soft_kbd_grab,

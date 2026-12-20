@@ -532,6 +532,13 @@ that channel open — but it is worth doing for the ungranted first run regardle
   a secondary that took key focus would swallow every keystroke while still showing pixels. That
   makes a **tracking area mandatory** for it to see motion at all — `setAcceptsMouseMovedEvents` is
   necessary and not sufficient, because AppKit delivers `mouseMoved` to the key window.
+- The primary carries a **header bar** (`window/headerbar.rs`: a unified toolbar with the status
+  pill and Suspend/Resume), 52 pt of title area that `fit::TITLE_AREA` sizes first windows with.
+  In fullscreen it **must auto-hide** with the menu bar (`AutoHideToolbar` from the window
+  delegate): a visible bar shrinks the content view, which `learn_native_inset` would store as the
+  panel's housing inset, and pushes the guest's top below the screen's, where the top-edge reveal
+  never fires. The pill opens a **menu, never a popover**: the input monitor forwards every event
+  over the guest's picture to the guest, and a menu's tracking loop is the one thing it never sees.
 
 ## 6b. The modifier row
 

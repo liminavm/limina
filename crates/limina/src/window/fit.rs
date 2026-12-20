@@ -241,15 +241,18 @@ pub(crate) fn fullscreen_inset_measurement(screen: (f64, f64), view: (f64, f64))
     (0.0..=200.0).contains(&inset).then_some(inset)
 }
 
+/// The height of the VM window's title area: the title bar with its header bar (a unified
+/// toolbar), which the window logs as `the title area with the header bar is … pt` at startup.
+pub(crate) const TITLE_AREA: f64 = 52.0;
+
 /// A content size of the given `area` (pt²) at `aspect` (w/h), clamped into the visible
 /// frame with the aspect preserved so the window never spills off-screen and AppKit never
 /// has to constrain it.
 fn content_for_area(area: f64, aspect: f64, visible: (f64, f64)) -> (u32, u32) {
-    const TITLE_BAR: f64 = 28.0;
     let aspect = if aspect > 0.0 { aspect } else { 1.0 };
     let mut h = (area / aspect).sqrt();
     let mut w = h * aspect;
-    let (vw, vh) = (visible.0, (visible.1 - TITLE_BAR).max(64.0));
+    let (vw, vh) = (visible.0, (visible.1 - TITLE_AREA).max(64.0));
     if vw > 0.0 && w > vw {
         h *= vw / w;
         w = vw;
@@ -1784,7 +1787,7 @@ mod tests {
 
         // A guest much wider than the screen clamps into the visible frame.
         let (w, h) = default_window_content((10000, 1000), (1440.0, 900.0), (1440.0, 875.0));
-        assert!(f64::from(w) <= 1440.0 && f64::from(h) <= 875.0 - 28.0);
+        assert!(f64::from(w) <= 1440.0 && f64::from(h) <= 875.0 - TITLE_AREA);
         assert!(
             (f64::from(w) / f64::from(h) - 10.0).abs() < 0.1,
             "aspect kept"
@@ -1809,7 +1812,7 @@ mod tests {
 
         // Migrating onto a small display clamps into its visible frame (aspect kept).
         let (w, h) = reshape_to_aspect((3000.0, 2000.0), (1512, 982), (1512.0, 950.0));
-        assert!(f64::from(w) <= 1512.0 && f64::from(h) <= 950.0 - 28.0);
+        assert!(f64::from(w) <= 1512.0 && f64::from(h) <= 950.0 - TITLE_AREA);
         assert!((f64::from(w) / f64::from(h) - 1512.0 / 982.0).abs() < 0.02);
 
         // Degenerate inputs floor at 64 and never panic.
