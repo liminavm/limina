@@ -45,8 +45,8 @@ pub struct Form {
 pub struct Caps {
     /// The Mac can give a guest EL2 (M3 or later).
     pub nested_supported: bool,
-    /// The VM is suspended: it resumes with the memory layout and machine it was saved with, so
-    /// a page size or machine type chosen before it was suspended is not written.
+    /// The VM is suspended: it resumes with the vCPUs, memory, memory layout and machine it was
+    /// saved with, so none of those chosen before it was suspended is written.
     pub suspended: bool,
 }
 
@@ -116,11 +116,11 @@ impl Form {
         })?;
         let name = self.name.trim();
         cfg.identity.name = (!name.is_empty()).then(|| name.to_string());
-        cfg.hardware.cpus = self.cpus;
-        cfg.hardware.memory = memory;
         cfg.hardware.cpu_reclaim = self.cpu_reclaim;
         cfg.hardware.reclaim = self.reclaim;
         if !caps.suspended {
+            cfg.hardware.cpus = self.cpus;
+            cfg.hardware.memory = memory;
             cfg.hardware.ipa_granule = self.granule;
             cfg.hardware.machine = self.machine;
         }
@@ -723,7 +723,12 @@ mod tests {
             Machine::Acpi => Machine::DeviceTree,
             Machine::DeviceTree => Machine::Acpi,
         };
-        form.cpus = 2;
+        // The vCPU count and the memory are in the saved session too: a resume with others makes
+        // the worker refuse the snapshot.
+        form.cpus = cfg.hardware.cpus + 1;
+        form.memory = "3G".into();
+        assert_ne!(cfg.hardware.memory.0, form.memory);
+        form.name = "Renamed".into();
         let suspended = Caps {
             suspended: true,
             ..BOTH[0]
@@ -731,10 +736,18 @@ mod tests {
         let saved = form.apply(&cfg, suspended).unwrap();
         assert_eq!(saved.hardware.ipa_granule, cfg.hardware.ipa_granule);
         assert_eq!(saved.hardware.machine, cfg.hardware.machine);
-        assert_eq!(saved.hardware.cpus, 2, "everything else still saves");
+        assert_eq!(saved.hardware.cpus, cfg.hardware.cpus);
+        assert_eq!(saved.hardware.memory, cfg.hardware.memory);
+        assert_eq!(
+            saved.identity.name.as_deref(),
+            Some("Renamed"),
+            "everything else still saves"
+        );
         let saved = form.apply(&cfg, BOTH[0]).unwrap();
         assert_eq!(saved.hardware.ipa_granule, form.granule);
         assert_eq!(saved.hardware.machine, form.machine);
+        assert_eq!(saved.hardware.cpus, form.cpus);
+        assert_eq!(saved.hardware.memory.0, "3G");
     }
 
     #[test]

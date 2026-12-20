@@ -99,6 +99,8 @@ struct Controls {
     machine: Retained<NSPopUpButton>,
     nested: Retained<NSButton>,
     /// The notes that say why a control is locked, shown only while it is.
+    cpus_lock: Retained<NSTextField>,
+    memory_lock: Retained<NSTextField>,
     granule_lock: Retained<NSTextField>,
     machine_lock: Retained<NSTextField>,
     tpm_lock: Retained<NSTextField>,
@@ -308,7 +310,8 @@ impl SettingsWindow {
         if running || suspended {
             iv.tpm_reset_armed.set(false);
         }
-        // A suspended VM resumes with the page size and machine it was saved with: show those,
+        // A suspended VM resumes with the vCPUs, memory, page size and machine it was saved with:
+        // show those,
         // rather than an edit Save would no longer write.
         if suspended
             && let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref())
@@ -317,6 +320,14 @@ impl SettingsWindow {
                 .selectItemAtIndex(s::granule_index(o.cfg.hardware.ipa_granule));
             c.machine
                 .selectItemAtIndex(s::machine_index(o.cfg.hardware.machine));
+            c.cpus.selectItemAtIndex(
+                o.cpu_values
+                    .iter()
+                    .position(|&n| n == o.cfg.hardware.cpus)
+                    .unwrap_or(0) as isize,
+            );
+            c.memory
+                .setStringValue(&NSString::from_str(&o.cfg.hardware.memory.0));
         }
         if self.is_dirty() {
             self.update();
@@ -714,10 +725,8 @@ impl SettingsWindow {
 
         if let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref()) {
             let live = !running;
-            let always: [&NSControl; 10] = [
+            let always: [&NSControl; 8] = [
                 &c.name,
-                &c.cpus,
-                &c.memory,
                 &c.cpu_reclaim,
                 &c.reclaim,
                 &c.display,
@@ -729,6 +738,8 @@ impl SettingsWindow {
             for control in always {
                 control.setEnabled(live);
             }
+            c.cpus.setEnabled(live && !suspended);
+            c.memory.setEnabled(live && !suspended);
             c.granule.setEnabled(live && !suspended);
             c.machine.setEnabled(live && !suspended);
             c.nested.setEnabled(live && iv.caps.nested_supported);
@@ -761,6 +772,8 @@ impl SettingsWindow {
                 };
                 p.setToolTip(Some(&NSString::from_str(&tip)));
             }
+            c.cpus_lock.setHidden(!suspended);
+            c.memory_lock.setHidden(!suspended);
             c.granule_lock.setHidden(!suspended);
             c.machine_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
@@ -958,12 +971,13 @@ impl<'a> SectionBuilder<'a> {
             cpu_values.iter().position(|&n| n == form.cpus).unwrap_or(0) as isize,
         );
         let cpus_note = small_label(mtm, &format!("of {} on this Mac", s::host_cpus()));
+        let cpus_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[PROCESSORS],
             "Virtual CPUs",
             &[&cpus, &cpus_note],
             "How many CPUs the guest sees.",
-            None,
+            Some(&cpus_lock),
         );
         let cpu_reclaim = self.popup(
             &s::CPU_RECLAIM_CHOICES,
@@ -988,12 +1002,13 @@ impl<'a> SectionBuilder<'a> {
                 .map(|b| format!("of {} on this Mac", s::gb(b)))
                 .unwrap_or_default(),
         );
+        let memory_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[PROCESSORS],
             "Memory",
             &[&memory, &memory_note],
             "The most RAM the guest can have.",
-            None,
+            Some(&memory_lock),
         );
         let reclaim = self.popup(
             &s::RECLAIM_CHOICES,
@@ -1211,6 +1226,8 @@ impl<'a> SectionBuilder<'a> {
             tpm_reset,
             machine,
             nested,
+            cpus_lock,
+            memory_lock,
             granule_lock,
             machine_lock,
             tpm_lock,
