@@ -82,6 +82,7 @@ const NAT_TAG: isize = 1;
 /// the other controls change.
 struct Controls {
     name: Retained<NSTextField>,
+    colour: Retained<NSPopUpButton>,
     cpus: Retained<NSPopUpButton>,
     memory: Retained<NSTextField>,
     cpu_reclaim: Retained<NSPopUpButton>,
@@ -105,6 +106,7 @@ struct Controls {
     machine_lock: Retained<NSTextField>,
     network_lock: Retained<NSTextField>,
     tpm_lock: Retained<NSTextField>,
+    display_lock: Retained<NSTextField>,
 }
 
 /// What the controls were built from, needed to read them back.
@@ -312,7 +314,8 @@ impl SettingsWindow {
             iv.tpm_reset_armed.set(false);
         }
         // A suspended VM resumes with the devices it was saved with (vCPUs, memory, page size,
-        // machine, network, TPM): show those, rather than an edit Save would no longer write.
+        // machine, network, TPM, display): show those, rather than an edit Save would no longer
+        // write.
         if suspended
             && let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref())
         {
@@ -335,6 +338,18 @@ impl SettingsWindow {
             } else {
                 NSControlStateValueOff
             });
+            let d = &o.cfg.display;
+            c.display.selectItemAtIndex(s::display_index(d.resolution));
+            c.resolution
+                .selectItemAtIndex(s::resolution_index(d.resolution, &o.resolutions));
+            c.notch.selectItemAtIndex(s::notch_index(d.notch));
+            c.hold.selectItemAtIndex(s::hold_index(d.edge_resistance));
+            c.metal
+                .setState(if d.metal_transport && s::metal_possible(&o.cfg) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
         }
         if self.is_dirty() {
             self.update();
@@ -679,6 +694,8 @@ impl SettingsWindow {
         let current_hold = o.cfg.display.edge_resistance;
         Some(Form {
             name: c.name.stringValue().to_string(),
+            // The first item is Automatic; the palette follows in order.
+            colour: usize::try_from(c.colour.indexOfSelectedItem() - 1).ok(),
             cpus,
             memory: c.memory.stringValue().to_string(),
             cpu_reclaim: s::cpu_reclaim_from_index(c.cpu_reclaim.indexOfSelectedItem()),
@@ -732,14 +749,7 @@ impl SettingsWindow {
 
         if let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref()) {
             let live = !running;
-            let always: [&NSControl; 6] = [
-                &c.name,
-                &c.cpu_reclaim,
-                &c.reclaim,
-                &c.display,
-                &c.notch,
-                &c.hold,
-            ];
+            let always: [&NSControl; 4] = [&c.name, &c.colour, &c.cpu_reclaim, &c.reclaim];
             for control in always {
                 control.setEnabled(live);
             }
@@ -751,10 +761,16 @@ impl SettingsWindow {
             // none, would make the session one the worker refuses to resume.
             c.network.setEnabled(live && !suspended);
             c.tpm.setEnabled(live && !suspended);
+            // So does its display: the guest resumes on the screen it was saved with.
+            for control in [&*c.display, &*c.notch, &*c.hold] {
+                control.setEnabled(live && !suspended);
+            }
             c.nested.setEnabled(live && iv.caps.nested_supported);
-            c.metal.setEnabled(live && s::metal_possible(&o.cfg));
-            c.resolution
-                .setEnabled(live && c.display.indexOfSelectedItem() == s::DISPLAY_FIXED_INDEX);
+            c.metal
+                .setEnabled(live && !suspended && s::metal_possible(&o.cfg));
+            c.resolution.setEnabled(
+                live && !suspended && c.display.indexOfSelectedItem() == s::DISPLAY_FIXED_INDEX,
+            );
             c.ssh
                 .setEnabled(live && c.network.selectedItem().is_some_and(|i| i.tag() == NAT_TAG));
             c.tpm_reset
@@ -787,6 +803,7 @@ impl SettingsWindow {
             c.machine_lock.setHidden(!suspended);
             c.network_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
+            c.display_lock.setHidden(!suspended);
         }
 
         let name = self
@@ -969,6 +986,29 @@ impl<'a> SectionBuilder<'a> {
             "Shown in the control center and the VM window.",
             None,
         );
+        let mut colour_titles = vec!["Automatic".to_string()];
+        colour_titles.extend(crate::vmlib::colour::PALETTE.iter().map(|c| {
+            let mut t = c.to_string();
+            t[..1].make_ascii_uppercase();
+            t
+        }));
+        let colour = self.popup(
+            &colour_titles.iter().map(String::as_str).collect::<Vec<_>>(),
+            &[],
+            form.colour.map_or(0, |c| c as isize + 1),
+        );
+        for i in 0..crate::vmlib::colour::PALETTE.len() {
+            if let Some(item) = colour.itemAtIndex(i as isize + 1) {
+                item.setImage(swatch(i).as_deref());
+            }
+        }
+        self.row(
+            &pages[GENERAL],
+            "Colour",
+            &[&colour],
+            "Its swatch and tile in the control center. Automatic gives it one no other machine has.",
+            None,
+        );
         let location = small_label(mtm, &self.owner.ivars().bundle.path.display().to_string());
         location.setSelectable(true);
         self.row(&pages[GENERAL], "Location", &[&location], "", None);
@@ -1052,12 +1092,13 @@ impl<'a> SectionBuilder<'a> {
             &s::DISPLAY_TIPS,
             s::display_index(form.resolution),
         );
+        let display_lock = lock_note(mtm, "Locked while the VM is suspended.");
         self.row(
             &pages[DISPLAY],
             "Resolution",
             &[&display],
             "How the guest's resolution follows the window.",
-            None,
+            Some(&display_lock),
         );
         let res_titles: Vec<String> = resolutions
             .iter()
@@ -1221,6 +1262,7 @@ impl<'a> SectionBuilder<'a> {
             .collect();
         let controls = Controls {
             name,
+            colour,
             cpus,
             memory,
             cpu_reclaim,
@@ -1243,6 +1285,7 @@ impl<'a> SectionBuilder<'a> {
             machine_lock,
             network_lock,
             tpm_lock,
+            display_lock,
         };
         (views, controls)
     }
@@ -1440,6 +1483,18 @@ fn symbol_view(mtm: MainThreadMarker, symbol: &str) -> Retained<NSImageView> {
     )
     .unwrap_or_default();
     NSImageView::imageViewWithImage(&image, mtm)
+}
+
+/// A filled circle in palette colour `i`, for the Colour popup's items.
+fn swatch(i: usize) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let img = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str("circle.fill"),
+        None,
+    )?;
+    let colours = objc2_foundation::NSArray::from_retained_slice(&[super::view::tint(i)]);
+    img.imageWithSymbolConfiguration(
+        &objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colours),
+    )
 }
 
 fn small_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {

@@ -72,6 +72,10 @@ pub fn create(opts: &CreateOpts, dest_dir: &Path) -> Result<VmBundle> {
         bundle.path.display()
     );
 
+    // One no other machine in its library has, chosen before this one's folder exists.
+    let colour = super::colour::PALETTE
+        [super::colour::pick(&bundle.dir_name(), &super::colour::taken_in(dest_dir))];
+
     let built = (|| -> Result<VmBundle> {
         std::fs::create_dir_all(bundle.disks_dir())
             .with_context(|| format!("creating {}", bundle.disks_dir().display()))?;
@@ -114,6 +118,7 @@ pub fn create(opts: &CreateOpts, dest_dir: &Path) -> Result<VmBundle> {
                 name: None,
                 uuid: uuid.clone(),
                 created: rfc3339_utc_now(),
+                colour: Some(colour.to_string()),
             },
             hardware: Hardware {
                 cpus: opts.cpus,

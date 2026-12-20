@@ -186,14 +186,14 @@ pub fn build(
     row: &VmRow,
     parts: Parts<'_>,
 ) -> (Retained<NSView>, OverviewRefs) {
-    let key = row.bundle.dir_name();
     // Header: picture, name, state, what is wrong, the buttons.
-    let (picture, shown) = view::thumbnail(mtm, &key, parts.frame, row.windowed, 176.0, 110.0);
+    let (picture, shown) =
+        view::thumbnail(mtm, row.colour, parts.frame, row.windowed, 176.0, 110.0);
     let live = shown
         .filter(|_| row.running && !row.parked)
         .zip(row.thumbnail.clone());
     let swatch = view::label(mtm, "■", 16.0, false);
-    swatch.setTextColor(Some(&view::tint(&key)));
+    swatch.setTextColor(Some(&view::tint(row.colour)));
     let name = view::label(mtm, &row.name, 20.0, true);
     let title = view::stack(mtm, false, 8.0, &[&swatch, &name]);
     let state = view::secondary(mtm, "", 13.0);
@@ -444,6 +444,7 @@ mod tests {
                 cpu_permille: 70,
             }),
             thumbnail: None,
+            colour: 1,
         }
     }
 

@@ -20,6 +20,9 @@ use crate::vmlib::schema::{
 pub struct Form {
     /// The display name; empty means the bundle's directory name.
     pub name: String,
+    /// The colour chosen for it, an index into [`crate::vmlib::colour::PALETTE`]; `None` leaves
+    /// it to the library, which gives it one no other machine has.
+    pub colour: Option<usize>,
     pub cpus: u8,
     /// As typed: "8G", "8GiB" or a bare MiB count, checked by [`schema::Memory::parse`].
     pub memory: String,
@@ -45,8 +48,8 @@ pub struct Form {
 pub struct Caps {
     /// The Mac can give a guest EL2 (M3 or later).
     pub nested_supported: bool,
-    /// The VM is suspended: it resumes with the vCPUs, memory, memory layout and machine it was
-    /// saved with, so none of those chosen before it was suspended is written.
+    /// The VM is suspended: it resumes with the vCPUs, memory, memory layout, machine and display
+    /// it was saved with, so none of those chosen before it was suspended is written.
     pub suspended: bool,
 }
 
@@ -74,6 +77,11 @@ impl Form {
             .unwrap_or(NicChoice::None);
         Form {
             name: cfg.identity.name.clone().unwrap_or_default(),
+            colour: cfg
+                .identity
+                .colour
+                .as_deref()
+                .and_then(crate::vmlib::colour::index_of),
             cpus: cfg.hardware.cpus,
             memory: cfg.hardware.memory.0.clone(),
             cpu_reclaim: cfg.hardware.cpu_reclaim,
@@ -116,6 +124,15 @@ impl Form {
         })?;
         let name = self.name.trim();
         cfg.identity.name = (!name.is_empty()).then(|| name.to_string());
+        // A colour someone picks is theirs, even one another machine has. An unknown name in a
+        // hand-edited definition is left as it was rather than dropped.
+        let kept = base.identity.colour.as_deref();
+        if kept.and_then(crate::vmlib::colour::index_of) != self.colour {
+            cfg.identity.colour = self
+                .colour
+                .and_then(|c| crate::vmlib::colour::PALETTE.get(c))
+                .map(|c| c.to_string());
+        }
         cfg.hardware.cpu_reclaim = self.cpu_reclaim;
         cfg.hardware.reclaim = self.reclaim;
         if !caps.suspended {
@@ -128,12 +145,14 @@ impl Form {
         if caps.nested_supported {
             cfg.hardware.nested_virt = self.nested;
         }
-        if metal_possible(base) {
-            cfg.display.metal_transport = self.metal;
+        if !caps.suspended {
+            if metal_possible(base) {
+                cfg.display.metal_transport = self.metal;
+            }
+            cfg.display.resolution = self.resolution;
+            cfg.display.notch = self.notch;
+            cfg.display.edge_resistance = self.edge_hold;
         }
-        cfg.display.resolution = self.resolution;
-        cfg.display.notch = self.notch;
-        cfg.display.edge_resistance = self.edge_hold;
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
         Ok(cfg)
     }
@@ -656,6 +675,36 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_is_kept_chosen_or_left_to_the_library() {
+        let cfg = created("Coloured");
+        // A new machine has a colour from the start.
+        let made = cfg.identity.colour.clone().expect("create picks a colour");
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        assert_eq!(form.colour, crate::vmlib::colour::index_of(&made));
+        form.colour = Some(3);
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(
+            saved.identity.colour.as_deref(),
+            Some(crate::vmlib::colour::PALETTE[3])
+        );
+        form.colour = None;
+        assert_eq!(form.apply(&cfg, BOTH[0]).unwrap().identity.colour, None);
+        // A name this limina does not know is left alone while the choice is untouched.
+        let mut odd = cfg.clone();
+        odd.identity.colour = Some("chartreuse".into());
+        let form = Form::from_config(&odd, &nic_choices(None, &[]));
+        assert_eq!(form.colour, None);
+        assert_eq!(
+            form.apply(&odd, BOTH[0])
+                .unwrap()
+                .identity
+                .colour
+                .as_deref(),
+            Some("chartreuse")
+        );
+    }
+
+    #[test]
     fn the_form_writes_what_was_chosen() {
         let cfg = created("Chosen");
         let choices = nic_choices(cfg.networks.first(), &wifi());
@@ -728,6 +777,14 @@ mod tests {
         form.cpus = cfg.hardware.cpus + 1;
         form.memory = "3G".into();
         assert_ne!(cfg.hardware.memory.0, form.memory);
+        // So is the display the guest was showing.
+        form.resolution = DisplayResolution::Fixed(1280, 800);
+        assert_ne!(cfg.display.resolution, form.resolution);
+        form.notch = match cfg.display.notch {
+            NotchPolicy::Avoid => NotchPolicy::Extend,
+            _ => NotchPolicy::Avoid,
+        };
+        form.edge_hold = cfg.display.edge_resistance + 1.0;
         form.name = "Renamed".into();
         let suspended = Caps {
             suspended: true,
@@ -738,6 +795,9 @@ mod tests {
         assert_eq!(saved.hardware.machine, cfg.hardware.machine);
         assert_eq!(saved.hardware.cpus, cfg.hardware.cpus);
         assert_eq!(saved.hardware.memory, cfg.hardware.memory);
+        assert_eq!(saved.display.resolution, cfg.display.resolution);
+        assert_eq!(saved.display.notch, cfg.display.notch);
+        assert_eq!(saved.display.edge_resistance, cfg.display.edge_resistance);
         assert_eq!(
             saved.identity.name.as_deref(),
             Some("Renamed"),
@@ -748,6 +808,8 @@ mod tests {
         assert_eq!(saved.hardware.machine, form.machine);
         assert_eq!(saved.hardware.cpus, form.cpus);
         assert_eq!(saved.hardware.memory.0, "3G");
+        assert_eq!(saved.display.resolution, form.resolution);
+        assert_eq!(saved.display.notch, form.notch);
     }
 
     #[test]

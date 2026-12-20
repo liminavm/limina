@@ -102,8 +102,9 @@ and Cancel; its Import Disk Image… opens the file panel. Creating a machine re
 with its card, and the hint and heading come back.
 
 **A2. A machine made outside the center.** With a center open on a library, `limina create` a
-machine into it. Its card and sidebar row appear within two seconds, Stopped, with a tinted tile;
-`limina rm` it and both go.
+machine into it. Its card and sidebar row appear within two seconds, Stopped, with a tinted tile
+in a colour no other machine in the library has (its `vm.toml` names it under `[identity]
+colour`); `limina rm` it and both go.
 
 **A3. Light and dark.** Run the same library under `light` and under `dark`. In both: all text
 readable, the memory bar's segments and legend swatches visible against the box (including the
@@ -164,7 +165,8 @@ back after ⌘W. Show Icon in Menu Bar removes the icon; View ▸ Show Icon in M
 Without the variable a test center shows no icon.
 
 **A10. Machine details.** Click a machine in the sidebar. The body becomes its Overview, and the
-sidebar marks that machine instead of Machines: its picture (176×110: the last frame, or the tinted
+sidebar marks that machine instead of Machines, and the window's title becomes the machine's name
+(so its capture is `<name>.png`, and the window is found by that name): its picture (176×110: the last frame, or the tinted
 tile), a swatch in its colour and its name, its state line, and buttons: the card's main one, then
 Suspend and Settings… where they apply and differ from it, and the "…" menu. Under them,
 boxes for Memory (held on the Mac, in use by Linux, the most it can take, and a line for its
@@ -179,8 +181,10 @@ columns; at the narrowest window, one. The buttons act on that machine, and the 
 state (Resume → Running with Show Window and Suspend). Opening it from a list at the 740-point
 minimum leaves the window at that width. Machine ▸ Show Details (or the card's
 "…" menu) shows the selected machine's details. The sidebar's Machines item, ⌘1, the Cards/List
-switch, View ▸ As Cards or As List, and typing in Find each go back to the Machines view, with the
-memory bar. Moving the machine to the Trash from its details goes back too.
+switch, View ▸ As Cards or As List, typing in Find, and Escape (wherever the focus is, the Find field
+included) each go back to the Machines view, with the memory bar and the title "Machines"; Escape
+keeps Find's text, and the view stays narrowed to it. Opening details keeps Find's text too. Moving
+the machine to the Trash from its details goes back too.
 
 ### B. Lifecycle
 
@@ -273,9 +277,10 @@ Save writes nothing to `vm.toml`. ⌘Q on the center with an edit pending asks t
 keeps the center open.
 
 **C5. Rename.** General ▸ Name. The card, the sidebar row, the Settings window's title and
-`limina ls` all show the new name; the bundle directory keeps its name, and so does the machine's
-colour (the swatch, the tile and its share of the memory bar), which comes from the directory's
-name.
+`limina ls` all show the new name; the bundle directory keeps its name, and the machine keeps its
+colour (the swatch, the tile and its share of the memory bar). General ▸ Colour lists Automatic and
+the palette, each with its swatch: picking another machine's colour is allowed and both then show
+it; Automatic gives the machine back one no other machine has.
 
 **C6. A machine without a window.** Create one with `limina create --no-window` and add `[boot]
 firmware` naming `target/firmware/efi.fd` to its `vm.toml` (Settings has no
@@ -296,8 +301,9 @@ a field) to another port: `limina ssh-port "<name>"` prints it, the copied comma
 old port refuses connections.
 
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
-suspended machine Virtual CPUs, Memory, Memory pages, Machine, Network and the TPM (Enabled and
-Reset TPM…) are disabled, each with "Locked while the VM is suspended", and show the saved values;
+suspended machine Virtual CPUs, Memory, Memory pages, Machine, Network, the TPM (Enabled and
+Reset TPM…) and the whole Display page (Resolution, Fixed size, Notch, Edge hold, Metal transport)
+are disabled, each page with "Locked while the VM is suspended", and show the saved values;
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).

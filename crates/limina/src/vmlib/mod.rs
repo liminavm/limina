@@ -20,6 +20,7 @@
 //! would make a running VM look stopped.
 
 pub mod bundle;
+pub mod colour;
 pub mod import;
 pub mod logrot;
 pub mod preflight;

@@ -3726,6 +3726,7 @@ mod tests {
                 name: Some("Workstation".into()),
                 uuid: "3f2c1e9a-0000-4000-8000-000000000001".into(),
                 created: "t".into(),
+                colour: None,
             },
             hardware: Hardware {
                 cpus: 6,
@@ -3879,6 +3880,7 @@ mod tests {
                 name: None,
                 uuid: "u".into(),
                 created: "t".into(),
+                colour: None,
             },
             hardware: Hardware::default(),
             disks: vec![],
@@ -3960,6 +3962,7 @@ mod tests {
                 name: None,
                 uuid: "u".into(),
                 created: "t".into(),
+                colour: None,
             },
             hardware: Hardware::default(), // cpus 4, 4G max
             disks: vec![],
@@ -4025,6 +4028,7 @@ mod tests {
                 name: None,
                 uuid: "u".into(),
                 created: "t".into(),
+                colour: None,
             },
             hardware: Hardware::default(),
             disks: vec![],

@@ -161,6 +161,20 @@ pub fn menu(
     (holder, menu)
 }
 
+/// Escape on a machine's details goes back to the Machines view: a hidden View item, so the key
+/// works wherever the focus is (the Find field too) without a menu line that only says "Esc".
+fn back_item(mtm: MainThreadMarker, target: &AnyObject) -> Retained<NSMenuItem> {
+    let back = item(
+        mtm,
+        &c("Back to Machines", "backClicked:", "\u{1b}"),
+        target,
+    );
+    back.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
+    back.setHidden(true);
+    back.setAllowsKeyEquivalentWhenHidden(true);
+    back
+}
+
 /// The whole menu bar: Limina, File, Edit, View, Machine, Window.
 pub fn install(mtm: MainThreadMarker, app: &NSApplication, target: &AnyObject) {
     let bar = NSMenu::new(mtm);
@@ -193,7 +207,11 @@ pub fn install(mtm: MainThreadMarker, app: &NSApplication, target: &AnyObject) {
         ("View", VIEW),
         ("Machine", MACHINE),
     ] {
-        bar.addItem(&menu(mtm, title, items, target).0);
+        let (holder, menu) = menu(mtm, title, items, target);
+        if title == "View" {
+            menu.addItem(&back_item(mtm, target));
+        }
+        bar.addItem(&holder);
     }
     let (window_item, window_menu) = menu(mtm, "Window", WINDOW, target);
     bar.addItem(&window_item);

@@ -553,6 +553,13 @@ define_class!(
             self.picked(Target::All, false);
         }
 
+        // Escape (a hidden View item): from a machine's details back to the Machines view, Find's
+        // text kept.
+        #[unsafe(method(backClicked:))]
+        fn back_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_details(false);
+        }
+
         // Machine ▸ Show Details, and the card's menu: the machine's details page.
         #[unsafe(method(showDetailsClicked:))]
         fn show_details_clicked(&self, sender: &AnyObject) {
@@ -980,6 +987,9 @@ impl CenterController {
         if action == sel!(showCardsClicked:) || action == sel!(showListClicked:) {
             on(self.ivars().list.get() == (action == sel!(showListClicked:)));
             return true;
+        }
+        if action == sel!(backClicked:) {
+            return self.detail_path().is_some();
         }
         if action == sel!(toggleMenuBarIconClicked:) {
             on(self.ivars().status_item.borrow().is_some());
@@ -1535,6 +1545,13 @@ impl CenterController {
             .detail_path()
             .and_then(|p| rows.iter().position(|r| r.bundle.path == p));
         self.build_details(rows, detail, columns);
+        // The window is named for what it shows: the machine whose details are open, or Machines.
+        if let Some(w) = iv.window.borrow().as_ref() {
+            let title = detail.map_or("Machines", |i| rows[i].name.as_str());
+            if w.title().to_string() != title {
+                w.setTitle(&NSString::from_str(title));
+            }
+        }
         if detail.is_some() {
             // The details stand alone: none of the Machines view's notes apply to them.
             *iv.cards.borrow_mut() = Vec::new();
@@ -1723,7 +1740,7 @@ impl CenterController {
                 mtm,
                 &view::ListRow {
                     name: &row.name,
-                    key: &row.bundle.dir_name(),
+                    colour: row.colour,
                     note: if row.broken {
                         Some(row.summary.clone())
                     } else {
@@ -1781,14 +1798,8 @@ impl CenterController {
         let tag = index as isize;
         let phase = self.phase(row);
         let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
-        let (picture, shown) = view::thumbnail(
-            mtm,
-            &row.bundle.dir_name(),
-            frame.as_deref(),
-            row.windowed,
-            128.0,
-            80.0,
-        );
+        let (picture, shown) =
+            view::thumbnail(mtm, row.colour, frame.as_deref(), row.windowed, 128.0, 80.0);
         let live = shown
             .filter(|_| row.running && !row.parked)
             .zip(row.thumbnail.clone());
@@ -2033,7 +2044,7 @@ impl CenterController {
         *iv.memory_shown.borrow_mut() = shown;
         clear(&slot);
         let mtm = self.mtm();
-        let keys: Vec<String> = rows.iter().map(|r| r.bundle.dir_name()).collect();
+        let colours: Vec<usize> = rows.iter().map(|r| r.colour).collect();
         let title = view::label(mtm, "Your Mac's memory", 13.0, true);
         let about = view::secondary(
             mtm,
@@ -2044,7 +2055,7 @@ impl CenterController {
             12.0,
         );
         let head = view::stack(mtm, false, 10.0, &[&title, &about]);
-        let bar = view::memory_bar(mtm, &labels, &keys);
+        let bar = view::memory_bar(mtm, &labels, &colours);
         let inner = view::stack(mtm, true, 10.0, &[&head, &bar]);
         if let Some(note) = note {
             let n = view::secondary(mtm, &note, 11.5);

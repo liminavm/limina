@@ -57,6 +57,9 @@ pub struct VmRow {
     pub usage: Option<crate::runtime_ctl::Usage>,
     /// The picture its card shows: the last frame it presented, saved at suspend.
     pub thumbnail: Option<std::path::PathBuf>,
+    /// Its colour, an index into [`crate::vmlib::colour::PALETTE`]: the one its definition keeps,
+    /// or one no other machine has ([`crate::vmlib::colour::assign`]).
+    pub colour: usize,
 }
 
 /// How a VM is networked, as its card says it.
@@ -77,7 +80,9 @@ pub fn snapshot() -> Vec<VmRow> {
             return Vec::new();
         }
     };
-    let rows: Vec<VmRow> = bundles
+    // Each row with what its colour is worked out from: when it was made, and the colour its
+    // definition keeps.
+    let mut rows: Vec<(VmRow, String, Option<usize>)> = bundles
         .into_iter()
         .map(|b| {
             let (running, pid) = match runtime::status(&b) {
@@ -107,58 +112,92 @@ pub fn snapshot() -> Vec<VmRow> {
             };
             let usage = live.as_ref().and_then(|i| i.usage);
             match b.load() {
-                Ok(cfg) => VmRow {
-                    cpus: u32::from(cfg.hardware.cpus),
-                    mem_max_mib: cfg.hardware.memory.max_mib().map_or(0, |m| m as u64),
-                    windowed: cfg.display.window,
-                    network: network_of(&cfg),
-                    disk_capacity: disk_bytes(&b, &cfg).0,
-                    disk_used: disk_bytes(&b, &cfg).1,
-                    parked,
-                    since,
-                    usage,
-                    thumbnail: thumbnail.clone(),
-                    name: b.display_name(&cfg),
-                    summary: summarize(&cfg),
-                    disks: disks_line(&b, &cfg),
-                    ssh: ssh_line(&cfg, running, live.as_ref()),
-                    forward: cfg
-                        .networks
-                        .first()
-                        .is_some_and(|n| n.mode == schema::NetMode::Nat),
-                    blocked: (!running).then(|| blocking_reason(&b, &cfg)).flatten(),
-                    running,
-                    pid,
-                    broken: false,
-                    suspended,
-                    bundle: b,
-                },
-                Err(e) => VmRow {
-                    cpus: 0,
-                    mem_max_mib: 0,
-                    windowed: false,
-                    network: Network::None,
-                    disk_capacity: 0,
-                    disk_used: 0,
-                    parked,
-                    since,
-                    usage,
-                    thumbnail,
-                    name: b.dir_name(),
-                    summary: format!("broken: {e:#}"),
-                    disks: String::new(),
-                    ssh: None,
-                    forward: false,
-                    blocked: Some(format!("{e:#}")),
-                    running,
-                    pid,
-                    broken: true,
-                    suspended,
-                    bundle: b,
-                },
+                Ok(cfg) => {
+                    let created = cfg.identity.created.clone();
+                    let kept = cfg
+                        .identity
+                        .colour
+                        .as_deref()
+                        .and_then(crate::vmlib::colour::index_of);
+                    (
+                        VmRow {
+                            cpus: u32::from(cfg.hardware.cpus),
+                            mem_max_mib: cfg.hardware.memory.max_mib().map_or(0, |m| m as u64),
+                            windowed: cfg.display.window,
+                            network: network_of(&cfg),
+                            disk_capacity: disk_bytes(&b, &cfg).0,
+                            disk_used: disk_bytes(&b, &cfg).1,
+                            parked,
+                            since,
+                            usage,
+                            thumbnail: thumbnail.clone(),
+                            name: b.display_name(&cfg),
+                            summary: summarize(&cfg),
+                            disks: disks_line(&b, &cfg),
+                            ssh: ssh_line(&cfg, running, live.as_ref()),
+                            forward: cfg
+                                .networks
+                                .first()
+                                .is_some_and(|n| n.mode == schema::NetMode::Nat),
+                            blocked: (!running).then(|| blocking_reason(&b, &cfg)).flatten(),
+                            running,
+                            pid,
+                            broken: false,
+                            suspended,
+                            bundle: b,
+                            colour: 0,
+                        },
+                        created,
+                        kept,
+                    )
+                }
+                Err(e) => (
+                    VmRow {
+                        cpus: 0,
+                        mem_max_mib: 0,
+                        windowed: false,
+                        network: Network::None,
+                        disk_capacity: 0,
+                        disk_used: 0,
+                        parked,
+                        since,
+                        usage,
+                        thumbnail,
+                        name: b.dir_name(),
+                        summary: format!("broken: {e:#}"),
+                        disks: String::new(),
+                        ssh: None,
+                        forward: false,
+                        blocked: Some(format!("{e:#}")),
+                        running,
+                        pid,
+                        broken: true,
+                        suspended,
+                        bundle: b,
+                        colour: 0,
+                    },
+                    String::new(),
+                    None,
+                ),
             }
         })
         .collect();
+    let keys: Vec<String> = rows.iter().map(|(r, _, _)| r.bundle.dir_name()).collect();
+    let colours = crate::vmlib::colour::assign(
+        &rows
+            .iter()
+            .zip(&keys)
+            .map(|((_, created, kept), key)| crate::vmlib::colour::Machine {
+                key,
+                created,
+                kept: *kept,
+            })
+            .collect::<Vec<_>>(),
+    );
+    for ((row, _, _), colour) in rows.iter_mut().zip(colours) {
+        row.colour = colour;
+    }
+    let rows: Vec<VmRow> = rows.into_iter().map(|(r, _, _)| r).collect();
     let running: Vec<i32> = rows.iter().filter(|r| r.running).map(|r| r.pid).collect();
     live::retain(&running);
     rows

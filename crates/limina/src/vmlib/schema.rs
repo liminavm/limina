@@ -81,6 +81,11 @@ pub struct Identity {
     pub uuid: String,
     /// RFC 3339 UTC creation timestamp.
     pub created: String,
+    /// The machine's colour in the control center, by its name in
+    /// [`crate::vmlib::colour::PALETTE`]. Picked at creation so no two machines share one; absent
+    /// in a definition made before colours were kept, and given out when the library is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -937,6 +942,7 @@ mod tests {
                 name: Some("Fedora".into()),
                 uuid: uuid_v4(),
                 created: rfc3339_utc_now(),
+                colour: None,
             },
             hardware: Hardware::default(),
             disks: vec![DiskEntry {
