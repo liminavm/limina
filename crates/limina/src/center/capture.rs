@@ -94,7 +94,8 @@ pub fn tick(mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     let mut shown = Vec::new();
     for window in app.windows().iter() {
-        if !window.isVisible() {
+        // The menu-bar icon is a window too ("Item-0"), and not one a test looks at.
+        if !window.isVisible() || window.level() != objc2_app_kit::NSNormalWindowLevel {
             continue;
         }
         let title = window.title().to_string();

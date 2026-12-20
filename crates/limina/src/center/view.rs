@@ -148,6 +148,231 @@ pub fn style_sidebar_row(row: &NSBox, selected: bool) {
     row.setFillColor(&fill);
 }
 
+/// A list row: a tint of the accent when selected, as a selected row in a source list.
+pub fn style_list_row(row: &NSBox, selected: bool) {
+    row.setCornerRadius(6.0);
+    row.setBorderWidth(0.0);
+    let fill = if selected {
+        NSColor::controlAccentColor().colorWithAlphaComponent(0.18)
+    } else {
+        NSColor::clearColor()
+    };
+    row.setFillColor(&fill);
+}
+
+/// The inset of a list row's cells inside its box, the header's included so they line up.
+pub const LIST_INSET: f64 = 6.0;
+
+/// The list's columns after the machine's name, which takes what they leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Col {
+    State,
+    Cpus,
+    Memory,
+    Cpu,
+    Disk,
+    Network,
+}
+
+impl Col {
+    fn title(self) -> &'static str {
+        match self {
+            Col::State => "State",
+            Col::Cpus => "vCPU",
+            Col::Memory => "Memory held",
+            Col::Cpu => "CPU",
+            Col::Disk => "Disk",
+            Col::Network => "Network",
+        }
+    }
+
+    /// Its width, in points.
+    fn width(self) -> f64 {
+        match self {
+            Col::State => 120.0,
+            Col::Cpus => 44.0,
+            Col::Memory => 130.0,
+            Col::Cpu => 52.0,
+            Col::Disk => 110.0,
+            Col::Network => 90.0,
+        }
+    }
+}
+
+/// The columns at each of the list's widths ([`list_level`]): a narrow window keeps what says
+/// most, the state and the memory.
+fn columns(level: usize) -> &'static [Col] {
+    match level {
+        0 | 1 => &[Col::State, Col::Memory],
+        2 => &[Col::State, Col::Cpus, Col::Memory, Col::Cpu],
+        _ => &[
+            Col::State,
+            Col::Cpus,
+            Col::Memory,
+            Col::Cpu,
+            Col::Disk,
+            Col::Network,
+        ],
+    }
+}
+
+/// The "…" column, the gap between columns, and the least the name is given.
+const MORE_W: f64 = 22.0;
+const COLUMN_GAP: f64 = 8.0;
+const NAME_MIN: f64 = 130.0;
+
+/// How many of the list's columns fit `width` points of the Machines view (its margins, the box
+/// and the rows' inset included): 3 for all of them, down to 1.
+pub fn list_level(width: f64, margins: f64) -> usize {
+    let chrome = margins + 2.0 * 6.0 + 2.0 * LIST_INSET;
+    (2..=3)
+        .rev()
+        .find(|&level| {
+            let cols = columns(level);
+            let fixed: f64 = cols.iter().map(|c| c.width()).sum::<f64>() + MORE_W;
+            let gaps = COLUMN_GAP * (cols.len() + 1) as f64;
+            chrome + NAME_MIN + fixed + gaps <= width
+        })
+        .unwrap_or(1)
+}
+
+/// What one list row says.
+pub struct ListRow<'a> {
+    pub name: &'a str,
+    /// A second line under the name: why a broken bundle cannot be read.
+    pub note: Option<&'a str>,
+    pub dot: &'a NSColor,
+    pub cpus: &'a str,
+    pub held: &'a str,
+    pub cpu: &'a str,
+    pub disk: &'a str,
+    pub network: &'a str,
+}
+
+/// A list row's views, and the ones the controller updates in place. A figure whose column is
+/// not shown is still made, just not placed.
+pub struct ListCells {
+    pub view: Retained<NSView>,
+    pub state: Retained<NSTextField>,
+    /// The Memory cell (for its tooltip) and its value.
+    pub held: Retained<NSView>,
+    pub held_value: Retained<NSTextField>,
+    pub cpu: Retained<NSTextField>,
+    pub disk: Retained<NSTextField>,
+}
+
+/// `views` in a cell `width` points wide; `None` takes what the fixed cells leave.
+fn cell(mtm: MainThreadMarker, views: &[&NSView], width: Option<f64>) -> Retained<NSView> {
+    let c = stack(mtm, false, 6.0, views);
+    c.setTranslatesAutoresizingMaskIntoConstraints(false);
+    match width {
+        Some(w) => {
+            // Below the window's own resize priorities: the columns never hold the window wider
+            // than the user drags it. The controller drops columns at the next tick instead.
+            let fixed = c.widthAnchor().constraintEqualToConstant(w);
+            fixed.setPriority(490.0);
+            fixed.setActive(true);
+        }
+        None => {
+            c.setContentHuggingPriority_forOrientation(
+                1.0,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            c.setContentCompressionResistancePriority_forOrientation(
+                250.0,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+        }
+    }
+    Retained::into_super(c)
+}
+
+/// The name's cell and the column cells, `make` filling each column, in one row.
+fn line(
+    mtm: MainThreadMarker,
+    name: Retained<NSView>,
+    level: usize,
+    mut make: impl FnMut(Col) -> Retained<NSView>,
+    more: Retained<NSView>,
+) -> Retained<NSStackView> {
+    let mut cells = vec![name];
+    cells.extend(columns(level).iter().map(|&c| make(c)));
+    cells.push(more);
+    let refs: Vec<&NSView> = cells.iter().map(|v| &**v).collect();
+    let line = stack(mtm, false, COLUMN_GAP, &refs);
+    // The name's cell, the one with no width of its own, takes the slack, so every row's columns
+    // line up with the header's.
+    line.setDistribution(NSStackViewDistribution::Fill);
+    line
+}
+
+/// One machine's row of the list, with the columns `level` fits.
+pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSButton) -> ListCells {
+    let swatch = label(mtm, "■", 11.0, false);
+    swatch.setTextColor(Some(&tint(row.name)));
+    let name = label(mtm, row.name, 13.0, true);
+    let lines = stack(mtm, true, 1.0, &[&name]);
+    if let Some(note) = row.note {
+        let n = secondary(mtm, note.lines().next().unwrap_or(note), 11.0);
+        n.setToolTip(Some(&NSString::from_str(note)));
+        lines.addView_inGravity(&n, NSStackViewGravity::Leading);
+    }
+    let dot = label(mtm, "●", 10.0, false);
+    dot.setTextColor(Some(row.dot));
+    let state = secondary(mtm, "", 12.0);
+    let held_value = label(mtm, row.held, 12.0, false);
+    let cpu = label(mtm, row.cpu, 12.0, false);
+    let disk = label(mtm, row.disk, 12.0, false);
+    let held = cell(mtm, &[&held_value], Some(Col::Memory.width()));
+    let view = line(
+        mtm,
+        cell(mtm, &[&swatch, &lines], None),
+        level,
+        |c| match c {
+            Col::State => cell(mtm, &[&dot, &state], Some(c.width())),
+            Col::Cpus => cell(mtm, &[&label(mtm, row.cpus, 12.0, false)], Some(c.width())),
+            Col::Memory => held.clone(),
+            Col::Cpu => cell(mtm, &[&cpu], Some(c.width())),
+            Col::Disk => cell(mtm, &[&disk], Some(c.width())),
+            Col::Network => cell(
+                mtm,
+                &[&label(mtm, row.network, 12.0, false)],
+                Some(c.width()),
+            ),
+        },
+        cell(mtm, &[more], Some(MORE_W)),
+    );
+    ListCells {
+        view: Retained::into_super(view),
+        state,
+        held,
+        held_value,
+        cpu,
+        disk,
+    }
+}
+
+/// The list's column titles, lined up with [`list_row`]'s cells.
+pub fn list_header(mtm: MainThreadMarker, level: usize) -> Retained<NSView> {
+    let title = |t: &str| {
+        let l = secondary(mtm, t, 11.0);
+        l.setFont(Some(&NSFont::boldSystemFontOfSize(11.0)));
+        l
+    };
+    let row = line(
+        mtm,
+        cell(mtm, &[&title("Machine")], None),
+        level,
+        |c| cell(mtm, &[&title(c.title())], Some(c.width())),
+        cell(mtm, &[], Some(MORE_W)),
+    );
+    let b = NSBox::new(mtm);
+    hold(&b, &row, LIST_INSET, 4.0);
+    b.setBorderWidth(0.0);
+    b.setFillColor(&NSColor::clearColor());
+    Retained::into_super(b)
+}
+
 /// The colour a VM is drawn in (its thumbnail tint, its share of the memory bar), steady for its
 /// name.
 pub fn tint(name: &str) -> Retained<NSColor> {
@@ -424,4 +649,20 @@ pub fn memory_bar(
     same_width(&legend, &all, 0.0);
     same_width(&ground, &all, 0.0);
     Retained::into_super(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list drops columns as the window narrows, the name always keeping its least width.
+    #[test]
+    fn a_narrower_list_keeps_fewer_columns() {
+        // The first launch's 1000-point window, less the sidebar, shows every column.
+        assert_eq!(list_level(1000.0 - 180.0, 40.0), 3);
+        assert_eq!(list_level(817.0, 40.0), 2);
+        assert_eq!(list_level(602.0, 40.0), 2);
+        assert_eq!(list_level(601.0, 40.0), 1);
+        assert_eq!(list_level(300.0, 40.0), 1);
+    }
 }

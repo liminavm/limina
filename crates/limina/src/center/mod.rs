@@ -21,6 +21,7 @@ mod capture;
 mod cards;
 mod controller;
 mod live;
+mod menus;
 mod model;
 mod settings;
 mod settings_window;
@@ -35,8 +36,7 @@ use block2::RcBlock;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSMenu, NSMenuItem, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDictionary, NSDistributedNotificationCenter, NSNumber, NSPoint, NSRect, NSRunLoop,
@@ -158,69 +158,6 @@ pub fn run() -> ! {
         defaults.registerDefaults(&dict);
     }
 
-    // A minimal main menu so Cmd-Q / Cmd-W work in plist-less dev runs (`cargo run`).
-    let menubar = NSMenu::new(mtm);
-    let app_item = NSMenuItem::new(mtm);
-    menubar.addItem(&app_item);
-    let app_menu = NSMenu::new(mtm);
-    // The same About dialog the VM window's menu opens — version, build date, dependency
-    // revisions. The center is the window that exists before any VM is started, so "what am
-    // I running?" has to be answerable from here too, and the item carries its own target so
-    // the center owes the VM window's menu nothing.
-    app_menu.addItem(&crate::about::menu_item(mtm));
-    app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    // Close hides the window; the center keeps running (Dock icon brings it back).
-    let close = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Close Window"),
-            Some(objc2::sel!(performClose:)),
-            &NSString::from_str("w"),
-        )
-    };
-    app_menu.addItem(&close);
-    let quit = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit Limina"),
-            Some(objc2::sel!(terminate:)),
-            &NSString::from_str("q"),
-        )
-    };
-    app_menu.addItem(&quit);
-    app_item.setSubmenu(Some(&app_menu));
-
-    // Edit: text fields (a VM's name, its memory, the SSH port) only get ⌘X/⌘C/⌘V/⌘A and undo
-    // through the main menu's standard items, which send these actions down the responder chain.
-    let edit_item = NSMenuItem::new(mtm);
-    menubar.addItem(&edit_item);
-    let edit_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
-    for (title, action, key) in [
-        ("Undo", objc2::sel!(undo:), "z"),
-        ("Redo", objc2::sel!(redo:), "Z"),
-        ("", objc2::sel!(separator), ""),
-        ("Cut", objc2::sel!(cut:), "x"),
-        ("Copy", objc2::sel!(copy:), "c"),
-        ("Paste", objc2::sel!(paste:), "v"),
-        ("Select All", objc2::sel!(selectAll:), "a"),
-    ] {
-        if title.is_empty() {
-            edit_menu.addItem(&NSMenuItem::separatorItem(mtm));
-            continue;
-        }
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mtm),
-                &NSString::from_str(title),
-                Some(action),
-                &NSString::from_str(key),
-            )
-        };
-        edit_menu.addItem(&item);
-    }
-    edit_item.setSubmenu(Some(&edit_menu));
-    app.setMainMenu(Some(&menubar));
-
     // A first launch opens two cards abreast with room for a few rows; afterwards the frame
     // autosave restores whatever size and position the user chose.
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1000.0, 640.0));
@@ -243,15 +180,18 @@ pub fn run() -> ! {
     // outside a window controller, so opt out of release-when-closed.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str("Machines"));
-    window.setContentMinSize(NSSize::new(560.0, 360.0));
+    // At its narrowest the Machines view (sidebar shown) still fits a list row's name, state and
+    // memory, and a card.
+    window.setContentMinSize(NSSize::new(740.0, 360.0));
     window.center();
 
+    // No tabs: the View menu would otherwise grow Show Tab Bar and Show All Tabs.
+    NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     let controller = CenterController::new(mtm, &window);
     // After the controller: it sets the content view controller, which sizes the window.
     // A new autosave name: frames saved for the old single-column list are far too narrow.
     window.setFrameAutosaveName(&NSString::from_str("LiminaMachinesWindow"));
-    menubar.insertItem_atIndex(&controller.file_menu(mtm), 1);
-    menubar.insertItem_atIndex(&controller.machine_menu(mtm), 3);
+    controller.install_menus(mtm, &app);
     app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     controller.refresh(true);
     window.makeKeyAndOrderFront(None);

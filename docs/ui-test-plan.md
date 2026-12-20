@@ -61,17 +61,20 @@ build with the host GPU environment its VMs need and two test levers on:
 |---|---|
 | Click a point of a captured window | `scripts/ui/click $S/a/shots/Machines <px> <py>` (pixel coordinates in that PNG; `2` after them for a double click, `1 right` for a right click). Make the center frontmost first; with several center windows open, also raise the target (`perform action "AXRaise" of window "<title>"`). |
 | Bring the center forward | `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to set frontmost to true'` |
-| Use a menu item | `… to click menu item "Shut Down" of menu "Machine" of menu bar 1` (menus: limina, File, Edit, Machine) |
+| Use a menu item | `… to click menu item "Shut Down" of menu "Machine" of menu bar 1` (menus: limina, File, Edit, View, Machine, Window) |
 | Read which items are enabled | `… to get {name, enabled} of every menu item of menu "Machine" of menu bar 1` |
 | Type into a field | double-click it, then ⌘A, `delay 0.3`, `keystroke "4G"`, `key code 48` (Tab). Without the delay the first character can be lost. |
 | Pick from a popup | click it open, then `key code 125`/`126` (down/up) and `key code 36` (Return). Typing a choice's name does not pick it. A disabled popup does not open, and the Return then lands on the default button (Save): check it is enabled first. |
 | Resize the Machines window | `… to set size of (first window whose name starts with "Machines") to {620, 700}`: the window's name carries its subtitle, and `window 1` is not always this one. |
 | Dismiss a menu or alert | `key code 53` (Escape) |
+| The menu-bar icon's menu | `… to click menu bar item 1 of menu bar 2`, then `… get {name, enabled} of every menu item of menu 1 of menu bar item 1 of menu bar 2`. A test center shows the icon only with `LIMINA_MENU_BAR_ICON=1` in `center.sh`'s environment. Captures leave it out. |
 | The VM window's Suspend/Resume button | `… to click button 1 of toolbar 1 of window 1` on the **supervisor's** pid. Read its state from `value of every static text of window 1` ("Running · …", "Suspended · …"); the button's accessibility description says "Suspend" in both states. A headless machine's supervisor has no windows and is not an accessibility process at all. |
 | Close the VM window | `… to click (first button of window 1 whose description is "close button")` |
 
-Clicks are synthetic HID events, so they need the terminal's Accessibility grant. A Machine menu
-item acts on the **selected** card: click the card's body (not a button) first.
+Clicks are synthetic HID events, so they need the terminal's Accessibility grant. A main-menu item
+that acts on a machine (Machine, and File ▸ Open Machine, Show in Finder, Move to Trash…, Edit ▸
+Copy SSH Command) acts on the **selected** card or list row: click its body (not a button) first.
+A test center starts in Cards whatever was chosen last, and does not remember a switch.
 
 ### Oracles
 
@@ -114,21 +117,45 @@ fall to one column, and nothing overlaps or clips. At 1000 points they go back t
 **Undecided:** at 1000 points a headless machine's second line is cut to "… no wind…"; whether the
 card should wrap it, shorten it or let it be.
 
-**A6. Menus follow the selection.** For a selected machine in each state, the enabled Machine items
+**A6. Menus follow the selection.** For a selected machine in each state, the enabled items of the
+Machine menu, File ▸ Open Machine, Show in Finder and Move to Trash…, and Edit ▸ Copy SSH Command
 are:
 
 | State | Enabled |
 |---|---|
-| Stopped | Start, Settings…, Show in Finder, Move to Trash… |
-| Running (windowed, shared network) | Show Window, Shut Down, Force Stop, Reset, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
+| Stopped | Open Machine, Start, Settings…, Show in Finder, Move to Trash… |
+| Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
 | Suspended from the window (supervisor still up) | as Running |
-| Suspended | Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
-| Cannot start (a disk is missing) | as Stopped, less Start |
+| Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
+| Cannot start (a disk is missing) | as Stopped, less Open Machine and Start |
 | Cannot be read | Show in Finder, Move to Trash… |
 
 Copy SSH Command is also enabled at rest when the machine's SSH port is pinned. A disagreement is a
 finding either way: either the table or the code (`allowed` in `center/controller.rs`) is wrong, and
-the user decides which.
+the user decides which. With nothing selected (View ▸ Machines, ⌘1) every one of them is disabled.
+The card's "…" menu lists the same actions, only those enabled.
+
+**A7. List mode.** View ▸ As List (or the toolbar's list button). The machines become rows in one
+box under a header: Machine, State, vCPU, Memory held, CPU, Disk, Network, and a "…" button. A
+stopped machine's memory reads "up to N GB"; a running one's "X GB of N GB", its CPU a percentage,
+both updated in place; disk reads "X of Y". The View menu ticks As List. Clicking a row selects it
+(an accent tint, and the sidebar row), double-clicking opens it, a right click or "…" gives the
+card's menu. Narrowed, the list drops Disk and Network (below a ~1000-point window), then vCPU and
+CPU, and the columns stay lined up with the header at every width; the window stops at 740 points.
+Light and dark both readable. As Cards brings the cards back.
+
+**A8. Find Machine.** ⌘F (Edit ▸ Find Machine) puts the cursor in the toolbar's search field.
+Typing narrows the cards or rows to the machines whose names hold every typed word, case ignored;
+the sidebar keeps all of them. No match says "No machines match “…”". An action on a narrowed row
+(its "…" menu, or select it and Machine ▸ Settings…) acts on that machine, not on the one at the same
+position in the full list. Escape in the field clears it.
+
+**A9. The menu-bar icon.** With `LIMINA_MENU_BAR_ICON=1`, the icon's menu lists the machines under
+Running, Suspended and Stopped headers, each with what a click does (Show Window, Resume, Start) and
+a running one's memory held; then New Machine…, Open Limina, Show Icon in Menu Bar (ticked) and Quit
+Limina. Clicking a machine does what double-clicking its card does. Open Limina brings the window
+back after ⌘W. Show Icon in Menu Bar removes the icon; View ▸ Show Icon in Menu Bar brings it back.
+Without the variable a test center shows no icon.
 
 ### B. Lifecycle
 
@@ -150,6 +177,10 @@ holds no snapshot.
 
 **B4. Force Stop.** Machine ▸ Force Stop on a running machine. It is gone within a few seconds,
 and the next start is a cold boot (the guest's `/proc/uptime` is small and the marker is gone).
+
+**B5a. Suspend from the Machine menu.** Machine ▸ Suspend on a running machine: the card says
+Working… until the snapshot is written, then Suspended with its frame, as B5. A suspend the guest
+refuses ends in an alert naming the machine, and the machine keeps running.
 
 **B5. Suspend from the command line.** `limina suspend "<name>"`. The card goes Suspended with the
 guest's last frame as its tile (it may land a second after the state), the bar note says the machine
@@ -232,7 +263,7 @@ line and no `guest SSH forward ready`. Back to NAT: the card says shared network
 `vm.toml` is the one it had before, and SSH answers.
 
 **C8. SSH.** Pin the SSH port in Settings (Network ▸ SSH port): Copy SSH Command is enabled while
-the machine is stopped. Running, Machine ▸ Copy SSH Command puts `ssh -p N 127.0.0.1` on the
+the machine is stopped. Running, Edit ▸ Copy SSH Command (⌥⌘C) puts `ssh -p N 127.0.0.1` on the
 pasteboard (`pbpaste`), and that port answers SSH for `claude@`. Move SSH… (an alert with the port in
 a field) to another port: `limina ssh-port "<name>"` prints it, the copied command follows, and the
 old port refuses connections.

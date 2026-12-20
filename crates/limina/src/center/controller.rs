@@ -5,7 +5,9 @@
 //! card, sidebar row and Machine menu item.
 //!
 //! The window is a sidebar (the Machines item, the machine list, ways to make a new one) beside
-//! the Machines view: the Mac memory bar, then a card per VM. Both are rebuilt from a
+//! the Machines view: the Mac memory bar, then a card per VM, or a row per VM in list mode
+//! (View ▸ As List, the toolbar's Cards/List switch). Find Machine narrows the view to the
+//! machines whose names match; the sidebar keeps every machine. Both are rebuilt from a
 //! [`model::snapshot`] only when what they show changes shape (a VM added, started, renamed…);
 //! the figures that move every second (memory, CPU, how long) are updated in place, so a card
 //! never flickers under the pointer or under an open menu.
@@ -20,7 +22,10 @@
 //! escalation. Deletion moves the bundle to the macOS Trash (never a hard rm from the UI),
 //! optionally relocating in-bundle disk images out first ("Keep Disks").
 //!
-//! Long-running operations (reset, import copies) run on background threads; they report errors
+//! The menu-bar icon lists the machines by state and opens one with a click; it stays while the
+//! window is closed, and hides from its own menu (or View ▸ Show Icon in Menu Bar).
+//!
+//! Long-running operations (reset, suspend, import copies) run on background threads; they report errors
 //! into a shared queue the next refresh drains into an alert, and mark their bundle "busy" so the
 //! card says so meanwhile.
 
@@ -40,16 +45,20 @@ use objc2::{
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationOptions, NSApplicationDelegate, NSApplicationTerminateReply, NSBox,
-    NSButton, NSColor, NSEventModifierFlags, NSImage, NSImageView, NSLayoutAttribute, NSMenu,
-    NSMenuItem, NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard,
-    NSPasteboardTypeString, NSRunningApplication, NSScrollView, NSSplitViewController,
-    NSSplitViewItem, NSStackView, NSStackViewGravity, NSTextField, NSToolbar, NSToolbarDelegate,
-    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSView,
-    NSViewController, NSWindow, NSWindowToolbarStyle, NSWorkspace,
+    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags,
+    NSImage, NSImageView, NSLayoutAttribute, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
+    NSRunningApplication, NSScrollView, NSSearchField, NSSearchToolbarItem,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSSplitViewController, NSSplitViewItem,
+    NSStackView, NSStackViewGravity, NSStatusBar, NSStatusItem, NSTextField, NSToolbar,
+    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSVariableStatusItemLength, NSView, NSViewController, NSWindow, NSWindowToolbarStyle,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSCopying, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol,
     NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSUserDefaults,
 };
 
 use super::cards::{self, Phase};
@@ -70,11 +79,21 @@ const GAP: f64 = 12.0;
 /// The Machines view lays cards out two abreast from this content width.
 const TWO_COLUMNS_FROM: f64 = 720.0;
 
-/// The toolbar's New Machine item.
+/// The toolbar's New Machine item, its Cards/List switch and its Find Machine field.
 const NEW_ID: &str = "LiminaNewMachine";
+const MODE_ID: &str = "LiminaViewMode";
+const FIND_ID: &str = "LiminaFindMachine";
+
+/// Where the view mode and the menu-bar icon's switch are kept between launches.
+const LIST_KEY: &str = "LiminaMachinesAsList";
+const ICON_KEY: &str = "LiminaHideMenuBarIcon";
 
 /// What a card shows that the controller changes in place between rebuilds.
 struct CardRefs {
+    /// The VM's index in the rows: with Find narrowing the view, not the card's position.
+    index: usize,
+    /// A list row rather than a card: drawn selected differently, its figures read "x of y".
+    list: bool,
     card: Retained<Pick>,
     state: Retained<NSTextField>,
     figures: [Retained<NSTextField>; 3],
@@ -87,7 +106,10 @@ struct CardRefs {
 #[derive(Clone, PartialEq)]
 struct Shape {
     rows: Vec<CardShape>,
+    /// Cards abreast; in list mode, how many of its columns fit ([`view::list_level`]).
     columns: usize,
+    list: bool,
+    find: String,
 }
 
 /// One card's part of the [`Shape`]: what is drawn once and not updated in place.
@@ -151,6 +173,14 @@ pub struct CenterIvars {
     /// Open Settings windows, one per VM. The center keeps them (AppKit's links to them are
     /// weak), tells them when their VM starts or stops, and drops them once closed.
     settings: RefCell<HashMap<PathBuf, Retained<SettingsWindow>>>,
+    /// List mode (View ▸ As List), and the toolbar switch that shows it.
+    list: Cell<bool>,
+    mode_switch: RefCell<Option<Retained<NSSegmentedControl>>>,
+    /// Find Machine's text, and its toolbar item (⌘F begins a search in it).
+    find: RefCell<String>,
+    find_item: RefCell<Option<Retained<NSSearchToolbarItem>>>,
+    /// The menu-bar icon while it is shown.
+    status_item: RefCell<Option<Retained<NSStatusItem>>>,
 }
 
 define_class!(
@@ -231,26 +261,7 @@ define_class!(
             identifier: &NSString,
             _flag: bool,
         ) -> Option<Retained<NSToolbarItem>> {
-            (identifier.to_string() == NEW_ID).then(|| {
-                let item = NSToolbarItem::initWithItemIdentifier(
-                    NSToolbarItem::alloc(self.mtm()),
-                    identifier,
-                );
-                item.setLabel(&NSString::from_str("New Machine"));
-                item.setToolTip(Some(&NSString::from_str(
-                    "Import a disk image, or make an empty machine to install into",
-                )));
-                if let Some(img) = view::symbol("plus", 14.0) {
-                    item.setImage(Some(&img));
-                }
-                item.setBordered(true);
-                // SAFETY: the controller outlives its window and so the toolbar.
-                unsafe {
-                    item.setTarget(Some(self.as_ref()));
-                    item.setAction(Some(sel!(newVmClicked:)));
-                }
-                item
-            })
+            self.toolbar_item(identifier)
         }
 
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
@@ -261,6 +272,14 @@ define_class!(
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed_identifiers(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
             toolbar_identifiers()
+        }
+    }
+
+    // The menu-bar icon's menu is made when it opens, so it lists the machines as they are.
+    unsafe impl NSMenuDelegate for CenterController {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            self.fill_status_menu(menu);
         }
     }
 
@@ -444,7 +463,87 @@ define_class!(
 
         #[unsafe(method(newVmClicked:))]
         fn new_vm_clicked(&self, _sender: Option<&AnyObject>) {
+            // From the menu-bar icon the app may be in the background, the window closed.
+            self.show_window();
             self.run_new_vm_flow();
+        }
+
+        // File ▸ Open Machine, and a machine in the menu-bar icon's menu: what a double click
+        // does.
+        #[unsafe(method(openClicked:))]
+        fn open_clicked(&self, sender: &AnyObject) {
+            if let Some(row) = self.row_for(sender) {
+                self.open(&row);
+            }
+        }
+
+        #[unsafe(method(suspendClicked:))]
+        fn suspend_clicked(&self, sender: &AnyObject) {
+            let Some(row) = self.row_for(sender) else { return };
+            let ivars = self.ivars();
+            ivars.busy.lock().unwrap().insert(row.bundle.path.clone());
+            let busy = ivars.busy.clone();
+            let errors = ivars.errors.clone();
+            let (bundle, pid, name) = (row.bundle.clone(), row.pid, row.name.clone());
+            // Up to 75 s of waiting for the snapshot — never on the main thread.
+            std::thread::spawn(move || {
+                if let Err(e) = vmlib::runtime::suspend_and_wait(&bundle, pid) {
+                    errors.lock().unwrap().push(format!("Suspending {name}: {e:#}"));
+                }
+                busy.lock().unwrap().remove(&bundle.path);
+            });
+            self.refresh(true);
+        }
+
+        #[unsafe(method(showCardsClicked:))]
+        fn show_cards_clicked(&self, _sender: Option<&AnyObject>) {
+            self.set_list(false);
+        }
+
+        #[unsafe(method(showListClicked:))]
+        fn show_list_clicked(&self, _sender: Option<&AnyObject>) {
+            self.set_list(true);
+        }
+
+        #[unsafe(method(modeChanged:))]
+        fn mode_changed(&self, sender: &NSSegmentedControl) {
+            self.set_list(sender.selectedSegment() == 1);
+        }
+
+        #[unsafe(method(findChanged:))]
+        fn find_changed(&self, sender: &NSSearchField) {
+            *self.ivars().find.borrow_mut() = sender.stringValue().to_string();
+            self.refresh(false);
+        }
+
+        #[unsafe(method(findClicked:))]
+        fn find_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_window();
+            if let Some(item) = self.ivars().find_item.borrow().as_ref() {
+                item.beginSearchInteraction();
+            }
+        }
+
+        // View ▸ Machines: the whole library, nothing selected.
+        #[unsafe(method(machinesClicked:))]
+        fn machines_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_window();
+            self.picked(Target::All, false);
+        }
+
+        #[unsafe(method(showCenterClicked:))]
+        fn show_center_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_window();
+        }
+
+        #[unsafe(method(toggleMenuBarIconClicked:))]
+        fn toggle_menu_bar_icon_clicked(&self, _sender: Option<&AnyObject>) {
+            let show = self.ivars().status_item.borrow().is_none();
+            self.show_menu_bar_icon(show);
+            if !is_test_center() {
+                NSUserDefaults::standardUserDefaults()
+                    .setBool_forKey(!show, &NSString::from_str(ICON_KEY));
+            }
         }
 
         #[unsafe(method(importClicked:))]
@@ -466,11 +565,86 @@ define_class!(
     }
 );
 
+impl CenterController {
+    /// The toolbar's items: the Cards/List switch, Find Machine and New Machine.
+    fn toolbar_item(&self, identifier: &NSString) -> Option<Retained<NSToolbarItem>> {
+        let mtm = self.mtm();
+        let id = identifier.to_string();
+        let item = if id == NEW_ID {
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
+            item.setLabel(&NSString::from_str("New Machine"));
+            item.setToolTip(Some(&NSString::from_str(
+                "Import a disk image, or make an empty machine to install into",
+            )));
+            if let Some(img) = view::symbol("plus", 14.0) {
+                item.setImage(Some(&img));
+            }
+            item.setBordered(true);
+            // SAFETY: the controller outlives its window and so the toolbar.
+            unsafe {
+                item.setTarget(Some(self.as_ref()));
+                item.setAction(Some(sel!(newVmClicked:)));
+            }
+            item
+        } else if id == MODE_ID {
+            let images: Vec<Retained<NSImage>> =
+                [("square.grid.2x2", "Cards"), ("list.bullet", "List")]
+                    .iter()
+                    .filter_map(|(name, what)| {
+                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                            &NSString::from_str(name),
+                            Some(&NSString::from_str(what)),
+                        )
+                    })
+                    .collect();
+            // SAFETY: standard target/action wiring; the controller outlives the toolbar.
+            let switch = unsafe {
+                NSSegmentedControl::segmentedControlWithImages_trackingMode_target_action(
+                    &NSArray::from_retained_slice(&images),
+                    NSSegmentSwitchTracking::SelectOne,
+                    Some(self.as_ref()),
+                    Some(sel!(modeChanged:)),
+                    mtm,
+                )
+            };
+            switch.setToolTip_forSegment(Some(&NSString::from_str("Show machines as cards")), 0);
+            switch.setToolTip_forSegment(Some(&NSString::from_str("Show machines as a list")), 1);
+            switch.setSelectedSegment(isize::from(self.ivars().list.get()));
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
+            item.setLabel(&NSString::from_str("View"));
+            item.setView(Some(&switch));
+            *self.ivars().mode_switch.borrow_mut() = Some(switch);
+            item
+        } else if id == FIND_ID {
+            let item = NSSearchToolbarItem::initWithItemIdentifier(
+                NSSearchToolbarItem::alloc(mtm),
+                identifier,
+            );
+            let field: Retained<NSSearchField> = item.searchField();
+            field.setPlaceholderString(Some(&NSString::from_str("Find Machine")));
+            field.setSendsSearchStringImmediately(true);
+            // SAFETY: standard target/action wiring; the controller outlives the toolbar.
+            unsafe {
+                field.setTarget(Some(self.as_ref()));
+                field.setAction(Some(sel!(findChanged:)));
+            }
+            item.setLabel(&NSString::from_str("Find"));
+            *self.ivars().find_item.borrow_mut() = Some(item.clone());
+            Retained::into_super(item)
+        } else {
+            return None;
+        };
+        Some(item)
+    }
+}
+
 /// The toolbar: the New Machine button at its trailing end.
 fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
     NSArray::from_retained_slice(&[
         // SAFETY: an AppKit constant, valid for the life of the process.
         unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
+        NSString::from_str(MODE_ID),
+        NSString::from_str(FIND_ID),
         NSString::from_str(NEW_ID),
     ])
 }
@@ -488,6 +662,7 @@ fn show_vm_window(row: &VmRow) {
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("Show Window", "showWindowClicked:", ""),
     ("Start", "startClicked:", "r"),
+    ("Suspend", "suspendClicked:", ""),
     ("Shut Down", "stopClicked:", ""),
     ("Force Stop", "forceStopClicked:", ""),
     ("Reset", "resetClicked:", ""),
@@ -528,6 +703,15 @@ impl CenterController {
             force_next: Cell::new(false),
             window: RefCell::new(None),
             settings: RefCell::new(HashMap::new()),
+            list: Cell::new(
+                !is_test_center()
+                    && NSUserDefaults::standardUserDefaults()
+                        .boolForKey(&NSString::from_str(LIST_KEY)),
+            ),
+            mode_switch: RefCell::new(None),
+            find: RefCell::new(String::new()),
+            find_item: RefCell::new(None),
+            status_item: RefCell::new(None),
         });
         // SAFETY: NSObject's init signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -536,30 +720,127 @@ impl CenterController {
         this
     }
 
-    /// The main menu's Machine menu: the card menu's actions, on the selected VM.
-    pub fn machine_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
-        let item = NSMenuItem::new(mtm);
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Machine"));
-        for &(title, action, key) in ACTIONS {
-            if title.is_empty() {
-                menu.addItem(&NSMenuItem::separatorItem(mtm));
-                continue;
-            }
-            let entry = self.menu_item(mtm, title, action, key, -1);
-            menu.addItem(&entry);
-        }
-        item.setSubmenu(Some(&menu));
-        item
+    /// The menu bar, and the menu-bar icon unless it was hidden (or this is a test center).
+    pub fn install_menus(&self, mtm: MainThreadMarker, app: &NSApplication) {
+        super::menus::install(mtm, app, self.as_ref());
+        let hidden = if is_test_center() {
+            std::env::var("LIMINA_MENU_BAR_ICON").as_deref() != Ok("1")
+        } else {
+            NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(ICON_KEY))
+        };
+        self.show_menu_bar_icon(!hidden);
     }
 
-    /// The main menu's File menu: New Machine…
-    pub fn file_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
-        let item = NSMenuItem::new(mtm);
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("File"));
-        menu.addItem(&self.menu_item(mtm, "New Machine…", "newVmClicked:", "n", -1));
-        menu.addItem(&self.menu_item(mtm, "Import Disk Image…", "importClicked:", "", -1));
-        item.setSubmenu(Some(&menu));
-        item
+    /// Show the machines as cards or as a list, and remember which.
+    fn set_list(&self, list: bool) {
+        let iv = self.ivars();
+        iv.list.set(list);
+        if let Some(switch) = iv.mode_switch.borrow().as_ref() {
+            switch.setSelectedSegment(isize::from(list));
+        }
+        if !is_test_center() {
+            NSUserDefaults::standardUserDefaults()
+                .setBool_forKey(list, &NSString::from_str(LIST_KEY));
+        }
+        self.refresh(false);
+    }
+
+    /// Put the menu-bar icon up, or take it down.
+    fn show_menu_bar_icon(&self, show: bool) {
+        let iv = self.ivars();
+        let mtm = self.mtm();
+        if !show {
+            if let Some(item) = iv.status_item.borrow_mut().take() {
+                NSStatusBar::systemStatusBar().removeStatusItem(&item);
+            }
+            return;
+        }
+        if iv.status_item.borrow().is_some() {
+            return;
+        }
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        if let Some(button) = item.button(mtm) {
+            if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("server.rack"),
+                Some(&NSString::from_str("Limina")),
+            ) {
+                img.setTemplate(true);
+                button.setImage(Some(&img));
+            }
+            button.setToolTip(Some(&NSString::from_str("Limina machines")));
+        }
+        let menu = NSMenu::new(mtm);
+        menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+        item.setMenu(Some(&menu));
+        *iv.status_item.borrow_mut() = Some(item);
+    }
+
+    /// The menu-bar icon's menu: the machines by state, each opening as a double click would,
+    /// then New Machine…, the window, the icon's own switch and Quit.
+    fn fill_status_menu(&self, menu: &NSMenu) {
+        let mtm = self.mtm();
+        menu.removeAllItems();
+        let rows = self.ivars().rows.borrow().clone();
+        let now = now();
+        // The menu's three groups, in order.
+        let group = |p: Phase| match p {
+            Phase::Running | Phase::Stopping | Phase::Busy => 0,
+            Phase::Parked | Phase::Suspended => 1,
+            Phase::Stopped | Phase::Broken => 2,
+        };
+        for (g, title) in ["Running", "Suspended", "Stopped"].into_iter().enumerate() {
+            let mut header = false;
+            for (i, row) in rows.iter().enumerate() {
+                let phase = self.phase(row);
+                if group(phase) != g {
+                    continue;
+                }
+                if !header {
+                    menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
+                        &NSString::from_str(title),
+                        mtm,
+                    ));
+                    header = true;
+                }
+                let item = self.menu_item(mtm, &row.name, "openClicked:", "", i as isize);
+                let what = match phase {
+                    Phase::Running | Phase::Parked if row.windowed => "Show Window".to_string(),
+                    Phase::Suspended => "Resume".to_string(),
+                    Phase::Stopped if row.blocked.is_none() => "Start".to_string(),
+                    _ => cards::state_line(phase, row.since, now),
+                };
+                let held = cards::figures(row)[0].clone();
+                item.setSubtitle(Some(&NSString::from_str(&if row.running && held != "—" {
+                    format!("{what} · {held} held")
+                } else {
+                    what
+                })));
+                menu.addItem(&item);
+            }
+        }
+        if !rows.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        menu.addItem(&self.menu_item(mtm, "New Machine…", "newVmClicked:", "", -1));
+        menu.addItem(&self.menu_item(mtm, "Open Limina", "showCenterClicked:", "", -1));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&self.menu_item(
+            mtm,
+            "Show Icon in Menu Bar",
+            "toggleMenuBarIconClicked:",
+            "",
+            -1,
+        ));
+        // SAFETY: AppKit's own action, no target: the application answers it.
+        let quit = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Quit Limina"),
+                Some(sel!(terminate:)),
+                &NSString::new(),
+            )
+        };
+        menu.addItem(&quit);
     }
 
     fn menu_item(
@@ -639,9 +920,27 @@ impl CenterController {
             sel!(newVmClicked:),
             sel!(importClicked:),
             sel!(emptyVmClicked:),
+            sel!(findClicked:),
+            sel!(machinesClicked:),
+            sel!(showCenterClicked:),
         ]
         .contains(&action)
         {
+            return true;
+        }
+        let on = |yes: bool| {
+            item.setState(if yes {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            })
+        };
+        if action == sel!(showCardsClicked:) || action == sel!(showListClicked:) {
+            on(self.ivars().list.get() == (action == sel!(showListClicked:)));
+            return true;
+        }
+        if action == sel!(toggleMenuBarIconClicked:) {
+            on(self.ivars().status_item.borrow().is_some());
             return true;
         }
         let Some(row) = self.row_for(item) else {
@@ -667,6 +966,10 @@ impl CenterController {
             live && row.windowed
         } else if action == sel!(startClicked:) {
             at_rest && row.blocked.is_none()
+        } else if action == sel!(openClicked:) {
+            (live && row.windowed) || (at_rest && row.blocked.is_none())
+        } else if action == sel!(suspendClicked:) {
+            phase == Phase::Running
         } else if action == sel!(stopClicked:) {
             matches!(phase, Phase::Running | Phase::Parked)
         } else if action == sel!(forceStopClicked:) || action == sel!(resetClicked:) {
@@ -741,8 +1044,12 @@ impl CenterController {
                 .as_ref()
                 .is_some_and(|p| rows.get(i).is_some_and(|r| &r.bundle.path == p))
         };
-        for (i, c) in iv.cards.borrow().iter().enumerate() {
-            view::style_card(&c.card, is(i));
+        for c in iv.cards.borrow().iter() {
+            if c.list {
+                view::style_list_row(&c.card, is(c.index));
+            } else {
+                view::style_card(&c.card, is(c.index));
+            }
         }
         for (i, r) in iv.sidebar_rows.borrow().iter().enumerate() {
             view::style_sidebar_row(r, is(i));
@@ -1048,7 +1355,13 @@ impl CenterController {
             .borrow()
             .as_ref()
             .map_or(0.0, |s| s.contentView().bounds().size.width);
-        if width >= TWO_COLUMNS_FROM { 2 } else { 1 }
+        if self.ivars().list.get() {
+            view::list_level(width, 2.0 * MARGIN)
+        } else if width >= TWO_COLUMNS_FROM {
+            2
+        } else {
+            1
+        }
     }
 
     fn shape_of(&self, rows: &[VmRow]) -> Shape {
@@ -1072,6 +1385,8 @@ impl CenterController {
                 })
                 .collect(),
             columns: self.columns(),
+            list: self.ivars().list.get(),
+            find: self.ivars().find.borrow().clone(),
         }
     }
 
@@ -1100,23 +1415,58 @@ impl CenterController {
             }
             *iv.sidebar_rows.borrow_mut() = picks;
         }
-        // Cards, `columns` abreast.
         let Some(grid) = iv.grid.borrow().clone() else {
             return;
         };
         clear(&grid);
-        let built: Vec<(Retained<Pick>, CardRefs)> = rows
+        // Find narrows the view to the machines it picks out; each keeps its index in `rows`.
+        let find = iv.find.borrow().clone();
+        let shown: Vec<(usize, &VmRow)> = rows
             .iter()
             .enumerate()
-            .map(|(i, row)| {
-                let refs = self.card(mtm, i, row);
-                (refs.card.clone(), refs)
-            })
+            .filter(|(_, r)| cards::matches(&r.name, &find))
+            .collect();
+        let built: Vec<CardRefs> = if iv.list.get() {
+            self.build_list(mtm, &grid, &shown, columns)
+        } else {
+            self.build_cards(mtm, &grid, &shown, columns)
+        };
+        *iv.cards.borrow_mut() = built;
+        if let Some(empty) = iv.empty_label.borrow().as_ref() {
+            let note = if rows.is_empty() {
+                Some(
+                    "No machines yet. Click + to import a disk image or make an empty machine."
+                        .to_string(),
+                )
+            } else if shown.is_empty() {
+                Some(format!("No machines match “{}”.", find.trim()))
+            } else {
+                None
+            };
+            empty.setHidden(note.is_none());
+            if let Some(note) = note {
+                set_text(empty, &note);
+            }
+        }
+        self.show_selection();
+    }
+
+    /// The cards, `columns` abreast.
+    fn build_cards(
+        &self,
+        mtm: MainThreadMarker,
+        grid: &NSStackView,
+        shown: &[(usize, &VmRow)],
+        columns: usize,
+    ) -> Vec<CardRefs> {
+        let built: Vec<CardRefs> = shown
+            .iter()
+            .map(|&(i, row)| self.card(mtm, i, row))
             .collect();
         for chunk in built.chunks(columns) {
             let mut views: Vec<Retained<NSView>> = chunk
                 .iter()
-                .map(|(c, _)| Retained::into_super(Retained::into_super(c.clone())))
+                .map(|c| Retained::into_super(Retained::into_super(c.card.clone())))
                 .collect();
             while views.len() < columns {
                 views.push(NSView::new(mtm));
@@ -1124,13 +1474,76 @@ impl CenterController {
             let refs: Vec<&NSView> = views.iter().map(|v| &**v).collect();
             let line = view::equal_row(mtm, GAP, &refs);
             grid.addView_inGravity(&line, NSStackViewGravity::Top);
-            view::same_width(&line, &grid, 0.0);
+            view::same_width(&line, grid, 0.0);
         }
-        *iv.cards.borrow_mut() = built.into_iter().map(|(_, r)| r).collect();
-        if let Some(empty) = iv.empty_label.borrow().as_ref() {
-            empty.setHidden(!rows.is_empty());
+        built
+    }
+
+    /// The list: a header, then a row per machine in one box, with the columns `level` fits.
+    fn build_list(
+        &self,
+        mtm: MainThreadMarker,
+        grid: &NSStackView,
+        shown: &[(usize, &VmRow)],
+        level: usize,
+    ) -> Vec<CardRefs> {
+        if shown.is_empty() {
+            return Vec::new();
         }
-        self.show_selection();
+        let target: &AnyObject = self.as_ref();
+        let column = view::stack(mtm, true, 2.0, &[]);
+        let header = view::list_header(mtm, level);
+        column.addView_inGravity(&header, NSStackViewGravity::Top);
+        view::same_width(&header, &column, 0.0);
+        let mut built = Vec::new();
+        for &(i, row) in shown {
+            let phase = self.phase(row);
+            let [held, cpu, disk] = cards::list_figures(row);
+            let more = view::icon_button(
+                mtm,
+                target,
+                "ellipsis.circle",
+                "More actions",
+                sel!(moreClicked:),
+                i as isize,
+            );
+            let cells = view::list_row(
+                mtm,
+                &view::ListRow {
+                    name: &row.name,
+                    note: row.broken.then_some(row.summary.as_str()),
+                    dot: &phase_colour(phase),
+                    cpus: &row.cpus.to_string(),
+                    held: &held,
+                    cpu: &cpu,
+                    disk: &disk,
+                    network: &cards::network_word(&row.network),
+                },
+                level,
+                &more,
+            );
+            let pick = Pick::new(mtm, self, Target::Vm(i), &cells.view, view::LIST_INSET);
+            cells
+                .held
+                .setToolTip(Some(&NSString::from_str(&cards::memory_tip(row))));
+            column.addView_inGravity(&pick, NSStackViewGravity::Top);
+            view::same_width(&pick, &column, 0.0);
+            built.push(CardRefs {
+                index: i,
+                list: true,
+                card: pick,
+                state: cells.state,
+                figures: [cells.held_value, cells.cpu, cells.disk],
+                held: cells.held,
+                picture: None,
+            });
+        }
+        let boxed = NSBox::new(mtm);
+        view::hold(&boxed, &column, 6.0, 6.0);
+        view::style_card(&boxed, false);
+        grid.addView_inGravity(&boxed, NSStackViewGravity::Top);
+        view::same_width(&boxed, grid, 0.0);
+        built
     }
 
     /// One VM's card: its picture beside its name and state, configuration, figures, and the
@@ -1223,6 +1636,8 @@ impl CenterController {
             .setActive(true);
         let card = Pick::new(mtm, self, Target::Vm(index), &body, 12.0);
         CardRefs {
+            index,
+            list: false,
             card,
             state,
             figures: [held_value, cpu_value, disk_value],
@@ -1273,9 +1688,17 @@ impl CenterController {
         let iv = self.ivars();
         let now = now();
         let phases: Vec<Phase> = rows.iter().map(|r| self.phase(r)).collect();
-        for ((c, row), &phase) in iv.cards.borrow().iter().zip(rows).zip(&phases) {
+        for c in iv.cards.borrow().iter() {
+            let (Some(row), Some(&phase)) = (rows.get(c.index), phases.get(c.index)) else {
+                continue;
+            };
             set_text(&c.state, &cards::state_line(phase, row.since, now));
-            for (label, text) in c.figures.iter().zip(cards::figures(row)) {
+            let figures = if c.list {
+                cards::list_figures(row)
+            } else {
+                cards::figures(row)
+            };
+            for (label, text) in c.figures.iter().zip(figures) {
                 set_text(label, &text);
             }
             c.held
@@ -1785,6 +2208,13 @@ fn phase_colour(phase: Phase) -> Retained<NSColor> {
         Phase::Parked | Phase::Suspended => NSColor::systemOrangeColor(),
         Phase::Stopped => NSColor::tertiaryLabelColor(),
     }
+}
+
+/// A center a test opened on its own library (`LIMINA_VM_LIBRARY`): it keeps out of the menu
+/// bar unless `LIMINA_MENU_BAR_ICON=1`, so a test run does not put a second icon beside the
+/// user's, and leaves the user's own choices alone.
+fn is_test_center() -> bool {
+    std::env::var_os("LIMINA_VM_LIBRARY").is_some()
 }
 
 /// Move a path to the macOS Trash (recoverable — the UI never hard-deletes).

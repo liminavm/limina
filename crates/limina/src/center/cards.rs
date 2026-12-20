@@ -136,6 +136,51 @@ pub fn figures(row: &VmRow) -> [String; 3] {
     [held, cpu, disk]
 }
 
+/// The list's three figures, each against what it can grow to: "3.0 GB of 6.0 GB" held, CPU,
+/// "41 GB of 64 GB" of disk. A dash where there is nothing to say, as on a card.
+pub fn list_figures(row: &VmRow) -> [String; 3] {
+    let [held, cpu, disk] = figures(row);
+    let max = (row.mem_max_mib > 0).then(|| mib(row.mem_max_mib));
+    let capacity = (row.disk_capacity > 0).then(|| bytes(row.disk_capacity));
+    // A machine that holds nothing says what it may take; a disk that takes nothing says so.
+    let held = match (held.as_str(), &max) {
+        ("—", Some(m)) => format!("up to {m}"),
+        _ => of(&held, max.as_deref()),
+    };
+    let disk = if row.disk_used == 0 && capacity.is_some() {
+        bytes(0)
+    } else {
+        disk
+    };
+    [held, cpu, of(&disk, capacity.as_deref())]
+}
+
+/// "`part` of `whole`", or `part` alone without a whole.
+fn of(part: &str, whole: Option<&str>) -> String {
+    match whole {
+        Some(w) => format!("{part} of {w}"),
+        None => part.to_string(),
+    }
+}
+
+/// The list's Network column, in a word or two.
+pub fn network_word(network: &Network) -> String {
+    match network {
+        Network::None => "None".into(),
+        Network::Shared => "Shared".into(),
+        Network::Bridged(on) if on.is_empty() => "Bridged".into(),
+        Network::Bridged(on) => format!("Bridged {on}"),
+    }
+}
+
+/// Whether Find Machine's text picks out `name`: every word of it somewhere in the name, case
+/// ignored. Nothing typed picks out every machine.
+pub fn matches(name: &str, find: &str) -> bool {
+    let name = name.to_lowercase();
+    find.split_whitespace()
+        .all(|word| name.contains(&word.to_lowercase()))
+}
+
 /// The tooltip on the memory figure: what Linux itself says it uses, when it says.
 pub fn memory_tip(row: &VmRow) -> String {
     match row.usage.and_then(|u| u.in_use_mib) {
@@ -313,6 +358,28 @@ mod tests {
             configuration(2, 0, 0, &Network::Bridged("en0".into()), true)[1],
             "bridged en0"
         );
+    }
+
+    #[test]
+    fn the_list_reads_each_figure_against_its_ceiling() {
+        assert_eq!(of("3.0 GB", Some("6.0 GB")), "3.0 GB of 6.0 GB");
+        assert_eq!(of("—", Some("6.0 GB")), "— of 6.0 GB");
+        assert_eq!(of("—", None), "—");
+        assert_eq!(bytes(0), "0 MB");
+        assert_eq!(network_word(&Network::Shared), "Shared");
+        assert_eq!(network_word(&Network::None), "None");
+        assert_eq!(network_word(&Network::Bridged("en0".into())), "Bridged en0");
+        assert_eq!(network_word(&Network::Bridged(String::new())), "Bridged");
+    }
+
+    #[test]
+    fn find_picks_out_machines_by_any_part_of_their_name() {
+        assert!(matches("Fedora Test", ""));
+        assert!(matches("Fedora Test", "  "));
+        assert!(matches("Fedora Test", "fed"));
+        assert!(matches("Fedora Test", "TEST fedora"));
+        assert!(!matches("Fedora Test", "ubuntu"));
+        assert!(!matches("Fedora Test", "fedora ubuntu"));
     }
 
     #[test]
