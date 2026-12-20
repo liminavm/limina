@@ -97,9 +97,14 @@ pub fn snapshot() -> Vec<VmRow> {
             } else {
                 None
             };
-            let thumbnail = (suspended || parked)
-                .then(|| b.splash_png())
-                .filter(|p| p.is_file());
+            // Suspended: the frame saved with it. Running: what its window shows now.
+            let thumbnail = if suspended || parked {
+                Some(b.splash_png()).filter(|p| p.is_file())
+            } else if running {
+                live::picture(pid)
+            } else {
+                None
+            };
             let usage = live.as_ref().and_then(|i| i.usage);
             match b.load() {
                 Ok(cfg) => VmRow {

@@ -6,9 +6,15 @@
 //! One `watch` connection per running supervisor (`runtime_ctl`), held on its own thread for the
 //! supervisor's life: the supervisor pushes every change, and the 1 s refresh only reads the
 //! latest report — it never waits on a socket, so a wedged supervisor cannot freeze the window.
+//!
+//! Pictures for the cards come the same way round: while the window wants them, a short-lived
+//! thread asks each running supervisor for one every [`PICTURE_EVERY`], and the refresh only
+//! looks at the file the last answer left.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::runtime_ctl::{self, Info};
@@ -67,6 +73,10 @@ pub fn info(pid: i32) -> Option<Info> {
 /// connection closes, and find nothing left to update.
 pub fn retain(running: &[i32]) {
     with_links(|links| links.retain(|pid, _| running.contains(pid)));
+    let mut guard = PICTURES.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .retain(|pid, _| running.contains(pid));
 }
 
 /// Replace what is known about `pid`, unless it was forgotten meanwhile.
@@ -76,6 +86,58 @@ fn update(pid: i32, link: Link) {
             *l = link;
         }
     });
+}
+
+/// How often a running VM's card picture is renewed.
+const PICTURE_EVERY: Duration = Duration::from_secs(3);
+
+/// Whether anyone is looking: a hidden or covered window asks no supervisor for pictures.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Per supervisor: when its picture was last asked for, and whether that ask is still out.
+static PICTURES: Mutex<Option<HashMap<i32, (Instant, bool)>>> = Mutex::new(None);
+
+/// Whether the window can be seen, so its cards want pictures.
+pub fn want_pictures(on: bool) {
+    WANTED.store(on, Ordering::Relaxed);
+}
+
+/// The supervisor's latest picture of its main display, asking for a newer one when it is due.
+/// `None` until one has been written (and for a VM with no display to take one from).
+pub fn picture(pid: i32) -> Option<PathBuf> {
+    if pid <= 0 {
+        return None;
+    }
+    let ask = WANTED.load(Ordering::Relaxed) && {
+        let mut guard = PICTURES.lock().unwrap_or_else(|p| p.into_inner());
+        let all = guard.get_or_insert_with(HashMap::new);
+        let now = Instant::now();
+        match all.get(&pid) {
+            Some((at, out)) if *out || now - *at < PICTURE_EVERY => false,
+            _ => {
+                all.insert(pid, (now, true));
+                true
+            }
+        }
+    };
+    if ask {
+        let spawned = std::thread::Builder::new()
+            .name(format!("center-picture-{pid}"))
+            .spawn(move || {
+                if let Err(e) = runtime_ctl::request(pid as u32, runtime_ctl::Request::Picture) {
+                    log::debug!("control center: no picture from supervisor {pid}: {e:#}");
+                }
+                let mut guard = PICTURES.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some((_, out)) = guard.get_or_insert_with(HashMap::new).get_mut(&pid) {
+                    *out = false;
+                }
+            });
+        if spawned.is_err() {
+            let mut guard = PICTURES.lock().unwrap_or_else(|p| p.into_inner());
+            guard.get_or_insert_with(HashMap::new).remove(&pid);
+        }
+    }
+    Some(runtime_ctl::picture_path(pid as u32)).filter(|p| p.is_file())
 }
 
 fn alive(pid: i32) -> bool {

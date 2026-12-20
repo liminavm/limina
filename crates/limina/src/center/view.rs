@@ -121,15 +121,19 @@ pub fn hold(b: &NSBox, content: &NSView, dx: f64, dy: f64) {
 }
 
 /// How a card or a sidebar row looks when selected and when not.
+/// A card's box, and its selection ring. The ring is the layer's border, drawn over the box's
+/// own: a box inset its content by its border's width, so a thicker border for the selection
+/// moved everything in the card by a point.
 pub fn style_card(card: &NSBox, selected: bool) {
     card.setCornerRadius(10.0);
     card.setFillColor(&NSColor::controlBackgroundColor());
-    if selected {
-        card.setBorderColor(&NSColor::controlAccentColor());
-        card.setBorderWidth(2.0);
-    } else {
-        card.setBorderColor(&NSColor::separatorColor());
-        card.setBorderWidth(1.0);
+    card.setBorderColor(&NSColor::separatorColor());
+    card.setBorderWidth(1.0);
+    card.setWantsLayer(true);
+    if let Some(layer) = card.layer() {
+        layer.setCornerRadius(10.0);
+        layer.setBorderWidth(if selected { 2.0 } else { 0.0 });
+        layer.setBorderColor(Some(&NSColor::controlAccentColor().CGColor()));
     }
 }
 
@@ -296,14 +300,14 @@ pub fn icon_button(
     b
 }
 
-/// The card's picture: the frame a suspended VM was saved on, else a tile in the VM's colour
-/// with what kind of machine it is.
+/// The card's picture: the machine's frame on black, or a tile in its colour with a display or
+/// server symbol. Returns the tile and, with a frame, the image view to renew it in.
 pub fn thumbnail(
     mtm: MainThreadMarker,
     name: &str,
     frame: Option<&NSImage>,
     windowed: bool,
-) -> Retained<NSView> {
+) -> (Retained<NSView>, Option<Retained<NSImageView>>) {
     let tile = NSBox::new(mtm);
     tile.setBoxType(NSBoxType::Custom);
     tile.setTitlePosition(NSTitlePosition::NoTitle);
@@ -311,11 +315,13 @@ pub fn thumbnail(
     tile.setBorderWidth(0.0);
     tile.setContentViewMargins(NSSize::new(0.0, 0.0));
     fixed_size(&tile, 128.0, 80.0);
+    let mut shown = None;
     let view = match frame {
         Some(img) => {
             tile.setFillColor(&NSColor::blackColor());
             let v = NSImageView::imageViewWithImage(img, mtm);
             v.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            shown = Some(v.clone());
             v
         }
         None => {
@@ -328,7 +334,7 @@ pub fn thumbnail(
         }
     };
     tile.setContentView(Some(&view));
-    Retained::into_super(tile)
+    (Retained::into_super(tile), shown)
 }
 
 /// One of the card's figures: the value large, what it is underneath. Returns the value label,

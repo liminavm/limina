@@ -40,12 +40,12 @@ use objc2::{
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
     NSApplicationActivationOptions, NSApplicationDelegate, NSApplicationTerminateReply, NSBox,
-    NSButton, NSColor, NSEventModifierFlags, NSImage, NSLayoutAttribute, NSMenu, NSMenuItem,
-    NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
-    NSRunningApplication, NSScrollView, NSSplitViewController, NSSplitViewItem, NSStackView,
-    NSStackViewGravity, NSTextField, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSView, NSViewController, NSWindow,
-    NSWindowToolbarStyle, NSWorkspace,
+    NSButton, NSColor, NSEventModifierFlags, NSImage, NSImageView, NSLayoutAttribute, NSMenu,
+    NSMenuItem, NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard,
+    NSPasteboardTypeString, NSRunningApplication, NSScrollView, NSSplitViewController,
+    NSSplitViewItem, NSStackView, NSStackViewGravity, NSTextField, NSToolbar, NSToolbarDelegate,
+    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSView,
+    NSViewController, NSWindow, NSWindowToolbarStyle, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSCopying, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol,
@@ -79,6 +79,8 @@ struct CardRefs {
     state: Retained<NSTextField>,
     figures: [Retained<NSTextField>; 3],
     held: Retained<NSView>,
+    /// A running machine's live picture, renewed in place as new ones arrive.
+    picture: Option<(Retained<NSImageView>, PathBuf)>,
 }
 
 /// Everything that, when it changes, rebuilds the cards and the sidebar rather than updating them.
@@ -94,10 +96,11 @@ struct CardShape {
     path: PathBuf,
     name: String,
     phase: Phase,
-    config: String,
+    config: [String; 2],
     ssh: Option<String>,
     since: Option<i64>,
-    /// The saved frame and when it was written: it can land after the card is drawn.
+    /// The picture, and when a saved frame was written: it can land after the card is drawn.
+    /// A running machine's live picture is renewed in place, so its time is left out.
     frame: Option<(PathBuf, Option<i64>)>,
     blocked: Option<String>,
 }
@@ -986,6 +989,13 @@ impl CenterController {
         }
 
         let iv = self.ivars();
+        // Running machines' pictures are asked for only while someone can see them.
+        let seen = iv.window.borrow().as_ref().is_some_and(|w| {
+            w.isVisible()
+                && w.occlusionState()
+                    .contains(objc2_app_kit::NSWindowOcclusionState::Visible)
+        });
+        super::live::want_pictures(seen);
         if force {
             iv.force_next.set(true);
         }
@@ -1049,13 +1059,15 @@ impl CenterController {
                     path: r.bundle.path.clone(),
                     name: r.name.clone(),
                     phase: self.phase(r),
-                    config: cards::config_line(r),
+                    config: cards::config_lines(r),
                     ssh: r.ssh.clone(),
                     since: r.since,
-                    frame: r
-                        .thumbnail
-                        .as_ref()
-                        .map(|p| (p.clone(), super::model::modified(p))),
+                    frame: r.thumbnail.as_ref().map(|p| {
+                        let stamp = (!r.running || r.parked)
+                            .then(|| super::model::modified(p))
+                            .flatten();
+                        (p.clone(), stamp)
+                    }),
                     blocked: r.blocked.clone(),
                 })
                 .collect(),
@@ -1122,18 +1134,31 @@ impl CenterController {
     }
 
     /// One VM's card: its picture beside its name and state, configuration, figures, and the
-    /// SSH command with the "…" menu and the main button.
+    /// "…" menu with the main button.
     fn card(&self, mtm: MainThreadMarker, index: usize, row: &VmRow) -> CardRefs {
         let target: &AnyObject = self.as_ref();
         let tag = index as isize;
         let phase = self.phase(row);
         let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
-        let picture = view::thumbnail(mtm, &row.name, frame.as_deref(), row.windowed);
+        let (picture, shown) = view::thumbnail(mtm, &row.name, frame.as_deref(), row.windowed);
+        let live = shown
+            .filter(|_| row.running && !row.parked)
+            .zip(row.thumbnail.clone());
 
         let name = view::label(mtm, &row.name, 14.0, true);
         let state = view::secondary(mtm, "", 12.0);
         let title = view::stack(mtm, false, 8.0, &[&name, &state]);
-        let config = view::secondary(mtm, &cards::config_line(row), 11.5);
+        let [compute, rest] = cards::config_lines(row);
+        let rest_label = view::secondary(mtm, &rest, 11.5);
+        // A stack gives a hidden view's space back: a broken bundle's one line stands alone.
+        rest_label.setHidden(rest.is_empty());
+        let config = view::stack(
+            mtm,
+            true,
+            2.0,
+            &[&view::secondary(mtm, &compute, 11.5), &rest_label],
+        );
+        config.setAlignment(NSLayoutAttribute::Leading);
         let [held, cpu, disk] = cards::figures(row);
         let (held_view, held_value) = view::figure(mtm, &held, "memory held");
         let (cpu_view, cpu_value) = view::figure(mtm, &cpu, "CPU");
@@ -1150,21 +1175,9 @@ impl CenterController {
         numbers.setAlignment(NSLayoutAttribute::Top);
 
         let bottom = view::stack(mtm, false, 6.0, &[]);
+        // The SSH command is in the menus (Copy SSH Command); the card has room only for a
+        // network that failed.
         match row.ssh.as_deref() {
-            Some(ssh) if ssh.starts_with("ssh ") => {
-                let cmd = view::button(mtm, target, ssh, sel!(copySshClicked:), tag);
-                cmd.setBordered(false);
-                cmd.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
-                cmd.setContentTintColor(Some(&NSColor::linkColor()));
-                cmd.setToolTip(Some(&NSString::from_str(&format!("{ssh}\nClick to copy"))));
-                // A narrow card shortens the command before it gives up the buttons.
-                cmd.setContentCompressionResistancePriority_forOrientation(
-                    250.0,
-                    objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-                );
-                cmd.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-                bottom.addView_inGravity(&cmd, NSStackViewGravity::Leading);
-            }
             // The only place a NIC that would not start says why.
             Some(failed) if failed.starts_with("network failed") => {
                 let why = view::secondary(mtm, failed, 11.0);
@@ -1189,10 +1202,12 @@ impl CenterController {
             sel!(moreClicked:),
             tag,
         );
-        bottom.addView_inGravity(&more, NSStackViewGravity::Trailing);
+        // The "…" button goes last: the main button's width follows its title, and the menu stays
+        // in one place at the card's corner whatever the machine is doing.
         if let Some(main) = self.main_button(mtm, row, phase, tag) {
             bottom.addView_inGravity(&main, NSStackViewGravity::Trailing);
         }
+        bottom.addView_inGravity(&more, NSStackViewGravity::Trailing);
 
         let info = view::stack(mtm, true, 6.0, &[&title, &config, &numbers]);
         info.addView_inGravity(&bottom, NSStackViewGravity::Top);
@@ -1212,6 +1227,7 @@ impl CenterController {
             state,
             figures: [held_value, cpu_value, disk_value],
             held: held_view,
+            picture: live,
         }
     }
 
@@ -1264,6 +1280,12 @@ impl CenterController {
             }
             c.held
                 .setToolTip(Some(&NSString::from_str(&cards::memory_tip(row))));
+            if let Some((shown, path)) = &c.picture
+                && let Some(img) = self.frame(path)
+                && shown.image().as_deref() != Some(&*img)
+            {
+                shown.setImage(Some(&img));
+            }
         }
         if let Some(window) = iv.window.borrow().as_ref() {
             let summary = cards::summary(&phases);

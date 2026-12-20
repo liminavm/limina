@@ -78,28 +78,46 @@ fn ago(secs: i64) -> Option<String> {
     })
 }
 
-/// The card's configuration line: "4 vCPU · up to 12 GB · 64 GB · shared network".
-pub fn config_line(row: &VmRow) -> String {
+/// The card's configuration, in two lines so a card two abreast need not cut it short:
+/// "4 vCPU · up to 12 GB", then "64 GB disk · shared network". A broken bundle says why, once.
+pub fn config_lines(row: &VmRow) -> [String; 2] {
     if row.broken {
-        return row.summary.clone();
+        return [row.summary.clone(), String::new()];
     }
-    let mut parts = vec![format!("{} vCPU", row.cpus)];
-    if row.mem_max_mib > 0 {
-        parts.push(format!("up to {}", mib(row.mem_max_mib)));
+    configuration(
+        row.cpus,
+        row.mem_max_mib,
+        row.disk_capacity,
+        &row.network,
+        row.windowed,
+    )
+}
+
+fn configuration(
+    cpus: u32,
+    mem_max_mib: u64,
+    disk_capacity: u64,
+    network: &Network,
+    windowed: bool,
+) -> [String; 2] {
+    let mut compute = vec![format!("{cpus} vCPU")];
+    if mem_max_mib > 0 {
+        compute.push(format!("up to {}", mib(mem_max_mib)));
     }
-    if row.disk_capacity > 0 {
-        parts.push(bytes(row.disk_capacity));
+    let mut rest = Vec::new();
+    if disk_capacity > 0 {
+        rest.push(format!("{} disk", bytes(disk_capacity)));
     }
-    parts.push(match &row.network {
+    rest.push(match network {
         Network::None => "no network".into(),
         Network::Shared => "shared network".into(),
         Network::Bridged(on) if on.is_empty() => "bridged".into(),
         Network::Bridged(on) => format!("bridged {on}"),
     });
-    if !row.windowed {
-        parts.push("no window".into());
+    if !windowed {
+        rest.push("no window".into());
     }
-    parts.join(" · ")
+    [compute.join(" · "), rest.join(" · ")]
 }
 
 /// The card's three figures: memory held on the Mac, CPU, disk taken. A dash where there is
@@ -281,6 +299,21 @@ pub fn mac_memory() -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configuration_is_compute_then_the_rest() {
+        assert_eq!(
+            configuration(4, 8192, 40 << 30, &Network::Shared, false),
+            [
+                "4 vCPU · up to 8.0 GB".to_string(),
+                "40 GB disk · shared network · no window".to_string()
+            ]
+        );
+        assert_eq!(
+            configuration(2, 0, 0, &Network::Bridged("en0".into()), true)[1],
+            "bridged en0"
+        );
+    }
 
     #[test]
     fn the_state_line_says_how_long() {
