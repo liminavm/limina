@@ -45,7 +45,8 @@ enhanced test image: user `claude`, password `claudiusrobotus`, passwordless sud
 build with the host GPU environment its VMs need and two test levers on:
 
 - **`LIMINA_CENTER_CAPTURE`**: about once a second, every visible center window is written to
-  `<capture-dir>/<window title>.png` (Machines, `Fedora Test - Settings`), an attached sheet to
+  `<capture-dir>/<window title>.png` (Machines, `Fedora Test - Settings`: the file names use a
+  hyphen where the window title, as accessibility reads it, has an em dash), an attached sheet to
   `<title> - sheet.png` and an app-modal alert (New Machine, Discard, Move to Trash) to `modal.png`.
   Each has a `.json` beside it with the window's frame. A closed window's files are removed, so
   the directory lists what is on screen. Menus and other processes' windows (the VM window) are not
@@ -60,7 +61,7 @@ build with the host GPU environment its VMs need and two test levers on:
 | To | Do |
 |---|---|
 | Click a point of a captured window | `scripts/ui/click $S/a/shots/Machines <px> <py>` (pixel coordinates in that PNG; `2` after them for a double click, `1 right` for a right click). Make the center frontmost first; with several center windows open, also raise the target (`perform action "AXRaise" of window "<title>"`). |
-| Bring the center forward | `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to set frontmost to true'` |
+| Bring the center forward | `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to set frontmost to true'`. It does not always take, and System Events can name the wrong frontmost app: if a capture shows the window still inactive, click the window (`scripts/ui/click`) instead. |
 | Use a menu item | `… to click menu item "Shut Down" of menu "Machine" of menu bar 1` (menus: limina, File, Edit, View, Machine, Window) |
 | Read which items are enabled | `… to get {name, enabled} of every menu item of menu "Machine" of menu bar 1` |
 | Type into a field | double-click it, then ⌘A, `delay 0.3`, `keystroke "4G"`, `key code 48` (Tab). Without the delay the first character can be lost. |
@@ -125,7 +126,7 @@ are:
 |---|---|
 | Stopped | Open Machine, Start, Settings…, Show in Finder, Move to Trash… |
 | Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
-| Suspended from the window (supervisor still up) | as Running |
+| Suspended from the window (supervisor still up) | as Running, less Suspend |
 | Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
 | Cannot start (a disk is missing) | as Stopped, less Open Machine and Start |
 | Cannot be read | Show in Finder, Move to Trash… |
@@ -133,7 +134,8 @@ are:
 Copy SSH Command is also enabled at rest when the machine's SSH port is pinned. A disagreement is a
 finding either way: either the table or the code (`allowed` in `center/controller.rs`) is wrong, and
 the user decides which. With nothing selected (View ▸ Machines, ⌘1) every one of them is disabled.
-The card's "…" menu lists the same actions, only those enabled.
+The card's "…" menu lists the same actions but Open Machine (double-clicking is that), only those
+enabled.
 
 **A7. List mode.** View ▸ As List (or the toolbar's list button). The machines become rows in one
 box under a header: Machine, State, vCPU, Memory held, CPU, Disk, Network, and a "…" button. A
@@ -162,8 +164,8 @@ Without the variable a test center shows no icon.
 Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:
 `echo m-$(date +%s) > /tmp/marker` (`/tmp` is tmpfs, so only a real resume keeps it).
 
-**B1. Start from the card.** Click Start. The card goes from Stopped straight to Running (only Reset shows "Working…"),
-with a running time; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
+**B1. Start from the card.** Click Start. The card goes from Stopped straight to Running (only Reset and Suspend show
+"Working…"), with a running time once a minute has passed; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
 bar gains a segment in the machine's colour with its name in the legend. The guest answers SSH.
 
 **B2. The live picture.** With a machine running and the center frontmost and unobscured, the
@@ -271,8 +273,8 @@ old port refuses connections.
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
 suspended machine Virtual CPUs, Memory, Memory pages and Machine are disabled, each with "Locked
 while the VM is suspended", and show the saved values; the name and the reclaim settings can
-still change, and Resume afterwards restores the session (marker check). With a TPM reset armed,
-starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
+still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
+not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).
 **Undecided:** the TPM's Enabled box and the Network popup stay editable while suspended. Turning
 the TPM off makes the next Resume refused ("suspended with a TPM and has none now"), with the

@@ -56,9 +56,9 @@ use objc2_app_kit::{
     NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSCopying, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol,
-    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
-    NSUserDefaults,
+    NSArray, NSCopying, NSDefaultRunLoopMode, NSEdgeInsets, NSFileManager, NSNotification,
+    NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString,
+    NSTimer, NSURL, NSUserDefaults,
 };
 
 use super::cards::{self, Phase};
@@ -1292,7 +1292,18 @@ impl CenterController {
     pub fn refresh(&self, force: bool) {
         let drained: Vec<String> = std::mem::take(&mut *self.ivars().errors.lock().unwrap());
         if !drained.is_empty() {
-            self.alert("Background operation failed", &drained.join("\n\n"));
+            // Not from here: this runs in the status timer, and a modal alert run inside it
+            // would hold the timer (and the window's update, and the capture lever behind it)
+            // until the alert is dismissed. A one-shot timer runs it once this tick is done;
+            // the status timer runs in common modes, so it keeps going under the alert.
+            let me = self.retain();
+            let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+                me.alert("Background operation failed", &drained.join("\n\n"));
+            });
+            let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &block) };
+            unsafe {
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSDefaultRunLoopMode);
+            }
         }
 
         let iv = self.ivars();
@@ -1513,11 +1524,20 @@ impl CenterController {
                     name: &row.name,
                     note: row.broken.then_some(row.summary.as_str()),
                     dot: &phase_colour(phase),
-                    cpus: &row.cpus.to_string(),
+                    // A bundle that cannot be read has no vCPUs or network to speak of.
+                    cpus: &if row.broken {
+                        "—".to_string()
+                    } else {
+                        row.cpus.to_string()
+                    },
                     held: &held,
                     cpu: &cpu,
                     disk: &disk,
-                    network: &cards::network_word(&row.network),
+                    network: &if row.broken {
+                        "—".to_string()
+                    } else {
+                        cards::network_word(&row.network)
+                    },
                 },
                 level,
                 &more,
@@ -1865,9 +1885,13 @@ impl CenterController {
         match usize::try_from(tag) {
             Ok(i) => rows.get(i).cloned(),
             Err(_) => {
+                // A selection Find has hidden is not one a menu item may act on unseen.
                 let selected = self.ivars().selected.borrow();
                 let path = selected.as_ref()?;
-                rows.iter().find(|r| &r.bundle.path == path).cloned()
+                let find = self.ivars().find.borrow();
+                rows.iter()
+                    .find(|r| &r.bundle.path == path && cards::matches(&r.name, &find))
+                    .cloned()
             }
         }
     }
