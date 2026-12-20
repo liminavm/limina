@@ -1,0 +1,289 @@
+# Control center and VM lifecycle: the UI test plan
+
+A plan an agent can run on its own after a change to the control center (`crates/limina/src/center/`),
+the VM window's header bar, or anything a VM's lifecycle or configuration goes through. Each check
+says what to do, what the window must show, and what the guest or the host must show, because a
+card that says "4 vCPU" proves nothing about the guest.
+
+It does not replace the HVF suite (`scripts/run-suite.sh`): the suite has no eyes. Run this plan
+on the bundle the user is about to poke, before the suite.
+
+Most checks state what must happen. A check marked **Undecided** names behaviour the user has not
+settled yet: record what you see, and put it to the user rather than calling it a pass or a fail.
+When the user decides, the check gets an expectation and loses the mark.
+
+## Ground rules
+
+- **A scratch library, always.** Every center here runs on a library under the scratchpad
+  (`LIMINA_VM_LIBRARY`), never `~/Library/Application Support/Limina/VMs`, and never against the
+  dogfood machine. One center runs per library *parent directory* (`center.lock` sits beside the
+  library), so give each library its own parent: `<scratch>/a/lib`, `<scratch>/b/lib`.
+- **Only stop what you started.** Other sessions run VMs on this host. Match a supervisor by its
+  library path (`pgrep -f '[l]imina start .*<scratch>/a/lib'`), and a center by its environment
+  (`ps eww -p <pid> | grep -o 'LIMINA_VM_LIBRARY=[^ ]*'`) before any kill.
+- **The window is the claim; the guest is the fact.** Every configuration check ends inside the guest.
+- **Look at every picture you take.** A capture you didn't open proves nothing.
+- Cap waits: SSH through `scripts/wait-guest-ssh.sh` with a timeout, process exits through a
+  bounded loop.
+
+## Setup
+
+```bash
+cargo xtask build                     # debug build + signed worker; target/firmware/efi.fd must exist
+S=<scratchpad>/ui                     # a fresh directory
+mkdir -p $S/a/lib
+target/debug/limina create "Fedora Test" --dir $S/a/lib \
+  --disk <repo>/Fedora-Workstation-45.enhanced.test.raw --cpus 4 --memory 6G
+(scripts/ui/center.sh $S/a/lib $S/a/shots > $S/a/center.log 2>&1 &)
+```
+
+`limina create` clones the image into the bundle with `cp -c` (instant, no space). The guest is the
+enhanced test image: user `claude`, password `claudiusrobotus`, passwordless sudo
+(`docs/images.md` §SSH access). For a cheap bundle whose guest never boots, use `--blank 2G`.
+
+`scripts/ui/center.sh <library> <capture-dir> [light|dark]` opens the center from this tree's debug
+build with the host GPU environment its VMs need and two test levers on:
+
+- **`LIMINA_CENTER_CAPTURE`**: about once a second, every visible center window is written to
+  `<capture-dir>/<window title>.png` (Machines, `Fedora Test - Settings`), an attached sheet to
+  `<title> - sheet.png` and an app-modal alert (New Machine, Discard, Move to Trash) to `modal.png`.
+  Each has a `.json` beside it with the window's frame. A closed window's files are removed, so
+  the directory lists what is on screen. Menus and other processes' windows (the VM window) are not
+  captured. The capture draws the window's views itself, so materials can differ from the screen:
+  in light mode, a Settings sidebar row that is selected while a text field has the focus comes out
+  as a black bar with its label missing. Whether the screen shows that too is not established; a
+  person has to look before it is filed as a bug.
+- **`LIMINA_APPEARANCE=light|dark`**: pins the center's appearance whatever the Mac's setting is.
+
+### Driving the window
+
+| To | Do |
+|---|---|
+| Click a point of a captured window | `scripts/ui/click $S/a/shots/Machines <px> <py>` (pixel coordinates in that PNG; `2` after them for a double click, `1 right` for a right click). Make the center frontmost first. |
+| Bring the center forward | `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to set frontmost to true'` |
+| Use a menu item | `… to click menu item "Shut Down" of menu "Machine" of menu bar 1` (menus: limina, File, Edit, Machine) |
+| Read which items are enabled | `… to get {name, enabled} of every menu item of menu "Machine" of menu bar 1` |
+| Type into a field | double-click it, then ⌘A, `delay 0.3`, `keystroke "4G"`, `key code 48` (Tab). Without the delay the first character can be lost. |
+| Pick from a popup | click it open, then `key code 125`/`126` (down/up) and `key code 36` (Return). Typing a choice's name does not pick it. |
+| Resize the Machines window | `… to set size of (first window whose name starts with "Machines") to {620, 700}`: the window's name carries its subtitle, and `window 1` is not always this one. |
+| Dismiss a menu or alert | `key code 53` (Escape) |
+| The VM window's Suspend/Resume button | `… to click button 1 of toolbar 1 of window 1` on the **supervisor's** pid. Read its state from `value of every static text of window 1` ("Running · …", "Suspended · …"); the button's accessibility description says "Suspend" in both states. A headless machine's supervisor has no windows and is not an accessibility process at all. |
+| Close the VM window | `… to click (first button of window 1 whose description is "close button")` |
+
+Clicks are synthetic HID events, so they need the terminal's Accessibility grant. A Machine menu
+item acts on the **selected** card: click the card's body (not a button) first.
+
+### Oracles
+
+| What | Where |
+|---|---|
+| The VM's state | `limina ls` (with `LIMINA_VM_LIBRARY`); the bundle's `run/`: `supervisor.pid` (running), `snapshot.bin` + `splash.png` (suspended), `snapshot.bin.consumed` (a resume took it) |
+| Why it changed | `<bundle>/logs/supervisor.log`: `VM powered off cleanly (worker exit 0)`, `guest snapshotted (worker exit 126); VM suspended`, `resume pending: restoring from …`, `VM stopped — worker exited with code N` |
+| The guest | `P=$(scripts/wait-guest-ssh.sh "<bundle>/logs/supervisor.log" 180)` then `ssh -p $P -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null claude@127.0.0.1 …` |
+| The live picture | `$TMPDIR/limina-vm-<supervisor pid>.png` |
+
+## The checks
+
+Each check names the state it starts from. Record a pass, or the capture and log lines of a failure.
+
+### A. Window and library
+
+**A1. Empty library.** A center on an empty library.
+The summary says "No machines yet", the Machines row counts 0, the body says how to make one, and
+every Machine menu item is disabled while File ▸ New Machine… and Import Disk Image… are enabled.
+New Machine… opens the alert (`modal.png`) with Import a Disk Image…, New Empty VM… and Cancel.
+**Undecided:** whether the empty library still shows the "Double-click a machine to open it…" hint
+and an empty "Machines" heading in the sidebar.
+
+**A2. A machine made outside the center.** With a center open on a library, `limina create` a
+machine into it. Its card and sidebar row appear within two seconds, Stopped, with a tinted tile;
+`limina rm` it and both go.
+
+**A3. Light and dark.** Run the same library under `light` and under `dark`. In both: all text
+readable, the memory bar's segments and legend swatches visible against the box (including the
+"free" swatch), the tile colours and icons visible, the selection ring visible. Settings in both,
+on every page.
+
+**A4. Selection.** Click a card's body. The card gets an accent ring, the sidebar row is selected,
+and the card's inside is pixel-identical before and after (crop the card minus a 4 px rim from two
+captures and diff them). Clicking the sidebar row selects the card the same way. Double-click opens
+the machine (Show Window when running, Start when stopped).
+
+**A5. Narrow and wide.** Ask for a 620-point-wide window: it stops at its minimum width, the cards
+fall to one column, and nothing overlaps or clips. At 1000 points they go back to two.
+**Undecided:** at 1000 points a headless machine's second line is cut to "… no wind…"; whether the
+card should wrap it, shorten it or let it be.
+
+**A6. Menus follow the selection.** For a selected machine in each state, the enabled Machine items
+are:
+
+| State | Enabled |
+|---|---|
+| Stopped | Start, Settings…, Show in Finder, Move to Trash… |
+| Running (windowed, shared network) | Show Window, Shut Down, Force Stop, Reset, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
+| Suspended from the window (supervisor still up) | as Running |
+| Suspended | Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
+| Cannot start (a disk is missing) | as Stopped, less Start |
+| Cannot be read | Show in Finder, Move to Trash… |
+
+Copy SSH Command is also enabled at rest when the machine's SSH port is pinned. A disagreement is a
+finding either way: either the table or the code (`allowed` in `center/controller.rs`) is wrong, and
+the user decides which.
+
+### B. Lifecycle
+
+Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:
+`echo m-$(date +%s) > /tmp/marker` (`/tmp` is tmpfs, so only a real resume keeps it).
+
+**B1. Start from the card.** Click Start. The card goes Starting, then Running with a running
+time; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
+bar gains a segment in the machine's colour with its name in the legend. The guest answers SSH.
+
+**B2. The live picture.** With a machine running and the center frontmost and unobscured, the
+card's tile shows the guest's screen and follows it: change something in the guest (open the
+overview with `limina input`, or wait for the clock) and the tile follows within ~5 s. With the
+center hidden or covered, `$TMPDIR/limina-vm-<pid>.png` stops being renewed.
+
+**B3. Shut Down.** Machine ▸ Shut Down. Within ~30 s the card says Stopped, its figures turn to
+dashes, the bar segment goes, and the log ends `VM powered off cleanly (worker exit 0)`; `run/`
+holds no snapshot.
+
+**B4. Force Stop.** Machine ▸ Force Stop on a running machine. It is gone within a few seconds,
+and the next start is a cold boot (the guest's `/proc/uptime` is small and the marker is gone).
+
+**B5. Suspend from the command line.** `limina suspend "<name>"`. The card goes Suspended with the
+guest's last frame as its tile (it may land a second after the state), the bar note says the machine
+"takes up to N GB on resume", and `run/` holds `snapshot.bin` and a non-empty `splash.png`.
+
+**B6. Resume from the card.** From B5, click Resume. The machine runs again, the marker is still
+there, `/proc/uptime` carries on from before the suspend, and `run/` holds
+`snapshot.bin.consumed`.
+
+**B7. Suspend and resume from the VM window.** Click the header bar's button. The window's status
+reads "Suspended · …", the card goes Suspended with a frame while its supervisor stays alive, and
+memory held goes to a dash. Click it again: "Running · …", the marker survives, and the card's
+figures come back.
+
+**B8. Close the window.** With `on_window_close = "suspend"` (the default), close the VM window. The
+title reads "Suspending", the supervisor exits within ~10 s, and the card is Suspended with a frame.
+
+**B9. Discard.** From Suspended, Machine ▸ Discard Suspended Session…: the alert names the machine.
+Discard removes `snapshot.bin` and `splash.png`, the card goes Stopped with the tinted tile, and the
+next start is a cold boot.
+
+**B10. Reset.** Machine ▸ Reset on a running machine force-stops it and starts it again
+(`spawn::reset_vm`): a new supervisor pid, a cold boot (`/proc/uptime` small, the marker gone), the
+SSH port back to the one in `vm.toml` (a Move SSH… does not outlive it), and the card Running again.
+This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
+**Undecided:** Reset asks no confirmation before discarding everything running in the guest.
+
+**B11. The center is not the VM.** With a machine running, quit the center (`kill <center pid>`).
+The machine keeps running (SSH still answers). Open the center again: the card is Running with its
+true running time, not the center's.
+
+### C. Configuration
+
+The Settings window opens from Machine ▸ Settings… or the card's "…" menu.
+
+**C1. Settings while running.** On a running machine the window shows a banner (the machine is
+running, shut it down to change its settings), every control is disabled, and Save and Revert are
+off.
+
+**C2. Virtual CPUs.** Stopped, set Virtual CPUs to 2 and Save. `vm.toml` says `cpus = 2`, the card
+says "2 vCPU". Start it: in the guest `nproc` is 2 and `/sys/devices/system/cpu/possible` is `0-1`.
+Set it back to 4 and check again.
+
+**C3. Memory.** Stopped, set Memory to 4G and Save. `vm.toml` says `memory = "4G"`, the card says
+"up to 4.0 GB". Start it and read the ceiling in the guest. It is not `MemTotal`, which the balloon
+moves, but what the guest was given, and that depends on the boot's layout, which the supervisor
+log names (`elastic_mem.rs`):
+
+| `memory:` line | The setting equals |
+|---|---|
+| `Whole` | the booted RAM: the `/NNNNK` figure of `sudo dmesg \| grep -m1 'Memory:'` |
+| `Probe` | the booted RAM, as `Whole`. The small `virtio_mem` region beside it is a probe and is not counted. |
+| `Split { ram_mib, region_mib }` | the booted RAM (`ram_mib`) plus the `virtio_mem` `region size` from `sudo dmesg \| grep virtio_mem` (`region_mib`) |
+
+A machine moves from `Whole`/`Probe` to `Split` once its guest is seen to drive virtio-mem, so the
+same machine can boot both ways. Then check the balloon is live: memory held on the card and the
+guest's `MemTotal` both settle below the setting once the guest is idle.
+
+**C4. Revert, and edits left unsaved.** Change two settings, click Revert: every control shows the
+saved value, and Save is disabled again. An invalid memory value ("lots") disables Save and says
+what is wrong. Close the window with an edit pending: it asks Save / Don't Save / Cancel, and Don't
+Save writes nothing to `vm.toml`. ⌘Q on the center with an edit pending asks the same, and Cancel
+keeps the center open.
+
+**C5. Rename.** General ▸ Name. The card, the sidebar row, the Settings window's title and
+`limina ls` all show the new name; the bundle directory keeps its name.
+**Undecided:** the tile's colour follows the name, so a rename recolours the machine on its card and
+in the memory bar.
+
+**C6. A machine without a window.** Create one with `limina create --no-window` (Settings has no
+switch for it). Its card offers Shut Down where a windowed one offers Show Window, its second config
+line says "no window", and it starts with no window, no tile picture and answers SSH.
+**Undecided:** such a machine cannot start until `[boot] firmware` names an image in `vm.toml`
+(`limina check` says "a headless VM needs an explicit boot.firmware"); its card shows Start disabled.
+
+**C7. Network.** Network ▸ None and Save: the `[[network]]` section leaves `vm.toml`, the SSH port
+field is disabled, and the card says "no network". Started, the supervisor log has no `virtio-net`
+line and no `guest SSH forward ready`. Back to NAT: the card says shared network, the MAC in
+`vm.toml` is the one it had before, and SSH answers.
+
+**C8. SSH.** Pin the SSH port in Settings (Network ▸ SSH port): Copy SSH Command is enabled while
+the machine is stopped. Running, Machine ▸ Copy SSH Command puts `ssh -p N 127.0.0.1` on the
+pasteboard (`pbpaste`), and that port answers SSH for `claude@`. Move SSH… (an alert with the port in
+a field) to another port: `limina ssh-port "<name>"` prints it, the copied command follows, and the
+old port refuses connections.
+
+**C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
+suspended machine Memory pages and Machine (Advanced) are disabled with "Locked while the VM is
+suspended", the name can change, and Resume afterwards restores the session (marker check). With a
+TPM reset armed, suspending or starting the machine disarms it and `tpm.state` survives.
+**Undecided:** Virtual CPUs and Memory stay editable while suspended. Saving a new vCPU count and
+then resuming makes the worker refuse the snapshot (`build_microvm: Internal(Snapshot)`), the
+session is deleted, and the card goes to Stopped with nothing said. Run this on a scratch machine
+only; the user decides whether those controls lock or the resume uses the session's own hardware.
+
+### D. Broken machines
+
+Build one library of broken bundles (each a `--blank 2G` machine, then broken by hand), open a
+center on it, and enlarge the window so every card is visible:
+
+| Bundle | Break it with |
+|---|---|
+| Bad Toml | `vm.toml` replaced by invalid TOML |
+| No Toml | `vm.toml` deleted |
+| No Disk | `disks/root.raw` deleted |
+| Bad Snapshot | `run/snapshot.bin` replaced by 4 KiB of random bytes, a real `splash.png` beside it |
+| Bad Frame | a random `snapshot.bin` and `splash.png` holding a few bytes of text |
+
+**D1. The center opens.** All five cards are there, and none takes the window or the others down.
+
+**D2. Cannot be read.** Bad Toml and No Toml say Cannot be read, with Move to Trash… as the action
+and Show in Finder in the menu.
+**Undecided:** how much of the reason the card shows. It prints the TOML parser's whole message,
+caret diagram included, for Bad Toml, and a path cut short before the reason for No Toml.
+
+**D3. Cannot start.** No Disk is Stopped with Start disabled, Start's tooltip says why ("Cannot
+start: …not found"), and `limina check "No Disk"` exits 1 with the same reason.
+**Undecided:** whether the card itself should say it. Today its config line drops the disk and
+nothing else on the card mentions it.
+
+**D4. A saved frame that is not an image.** Bad Frame is Suspended with the tinted tile in place of
+a picture.
+
+**D5. A session that cannot be restored.** Resume Bad Snapshot. The worker refuses it
+(`snapshot: bad magic` in the log), `snapshot.bin` is gone, and the next Start is a cold boot.
+**Undecided:** the card goes from Suspended to Stopped with nothing said; whether the user is told,
+and whether the snapshot is kept aside rather than deleted.
+
+**D6. Move to Trash.** Move Bad Toml to the Trash: the alert names it, the bundle leaves the
+library for the user's own `~/.Trash`, its card goes, and nothing outside the bundle is touched.
+Delete that bundle from `~/.Trash` afterwards (read its `vm.toml` first to be sure it is yours).
+
+## Teardown
+
+Stop every machine you started (`limina stop "<name>"`, then `limina stop --force` after a timeout),
+quit each center after confirming its library, and delete the scratch libraries. Nothing of yours
+should be left in `pgrep -fl '[l]imina'`.

@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+# Compile scripts/ui/click.swift into target/ui-click when it is missing or older, then run it.
+# Arguments are click.swift's.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SRC="$ROOT/scripts/ui/click.swift"
+BIN="$ROOT/target/ui-click"
+if [ ! -x "$BIN" ] || [ "$SRC" -nt "$BIN" ]; then
+  mkdir -p "$ROOT/target"
+  swiftc -O "$SRC" -o "$BIN"
+fi
+exec "$BIN" "$@"

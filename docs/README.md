@@ -81,6 +81,8 @@ Decision-oriented design docs — the founding one plus one per major feature
   test against: what each is, which tier it exercises, pristine-vs-modified, and how it's produced.
 - [graphics.md](graphics.md) — the tier ladder as shipped (software-2D / vrend GL / venus
   Vulkan), what each tier requires of the guest, and where the stock floor currently breaks.
+- [UI test plan](ui-test-plan.md) — the control center and VM lifecycle checks an agent runs
+  by itself on a scratch library: driving the window, and the guest-side oracle for each check.
 - [Hardening backlog](hardening-backlog.md) — "finish what's shipped" ledger.
 - [Parallels migration runbook](dogfooding-parallels-migration.md).
 

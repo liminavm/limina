@@ -17,6 +17,7 @@
 //! show changes shape and updated in place otherwise, from a library snapshot taken off
 //! the main thread once a second. No table-view data sources, no daemon.
 
+mod capture;
 mod cards;
 mod controller;
 mod live;
@@ -142,6 +143,7 @@ pub fn run() -> ! {
     let mtm = MainThreadMarker::new().expect("the control center must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    capture::apply_appearance(&app);
 
     // The center's icon buttons explain themselves in tooltips; the system's ~1.5 s
     // initial delay makes them feel dead. Register (not set: transient, this app only) a
@@ -274,6 +276,7 @@ pub fn run() -> ! {
     let timer_controller = controller.clone();
     let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
         timer_controller.refresh(false);
+        capture::tick(mtm);
     });
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.25, true, &block) };
     unsafe {
