@@ -110,7 +110,7 @@ readable, the memory bar's segments and legend swatches visible against the box 
 "free" swatch), the tile colours and icons visible, the selection ring visible. Settings in both,
 on every page.
 
-**A4. Selection.** Click a card's body. The card gets an accent ring, the sidebar row is selected,
+**A4. Selection.** Click a card's body. The card gets an accent ring,
 and the card's inside is pixel-identical before and after (crop the card minus a 6 px rim (4 px lets the ring's rounded corners through) from two
 captures and diff them). The sidebar's Machines item stays marked: the window still shows the
 Machines view. Double-click opens the machine (Show Window when running, Start when stopped).
@@ -145,7 +145,7 @@ enabled.
 box under a header: Machine, State, vCPU, Memory held, CPU, Disk, Network, and a "…" button. A
 stopped machine's memory reads "up to N GB"; a running one's "X GB of N GB", its CPU a percentage,
 both updated in place; disk reads "X of Y". The View menu ticks As List. Clicking a row selects it
-(an accent tint, and the sidebar row), double-clicking opens it, a right click or "…" gives the
+(an accent tint; the sidebar still marks Machines), double-clicking opens it, a right click or "…" gives the
 card's menu. Narrowed, the list drops Disk and Network (below a ~1000-point window), then vCPU and
 CPU, and the columns stay lined up with the header at every width; the window stops at 740 points.
 Light and dark both readable. As Cards brings the cards back.
@@ -166,7 +166,7 @@ Without the variable a test center shows no icon.
 **A10. Machine details.** Click a machine in the sidebar. The body becomes its Overview, and the
 sidebar marks that machine instead of Machines: its picture (176×110: the last frame, or the tinted
 tile), a swatch in its colour and its name, its state line, and buttons: the card's main one, then
-Suspend, Shut Down and Settings… where they apply and differ from it, and the "…" menu. Under them,
+Suspend and Settings… where they apply and differ from it, and the "…" menu. Under them,
 boxes for Memory (held on the Mac, in use by Linux, the most it can take, and a line for its
 state), CPU (a percentage of the Mac and its vCPUs), SSH, Configuration (Processors, Memory,
 Display, Disk, Network, Location) and Disks (one line each). Running, the memory and CPU figures and
@@ -176,7 +176,8 @@ why (the port is picked at start, an address is awaited) or, red, why the networ
 that cannot start says why in red under its state, and its Start is greyed out; one that cannot be
 read shows its error in red, Move to Trash… and only its Location. Wide, the boxes stand in two
 columns; at the narrowest window, one. The buttons act on that machine, and the page follows its
-state (Resume → Running with Show Window, Suspend, Shut Down). Machine ▸ Show Details (or the card's
+state (Resume → Running with Show Window and Suspend). Opening it from a list at the 740-point
+minimum leaves the window at that width. Machine ▸ Show Details (or the card's
 "…" menu) shows the selected machine's details. The sidebar's Machines item, ⌘1, the Cards/List
 switch, View ▸ As Cards or As List, and typing in Find each go back to the Machines view, with the
 memory bar. Moving the machine to the Trash from its details goes back too.

@@ -1629,8 +1629,9 @@ impl CenterController {
         *iv.overview.borrow_mut() = Some(refs);
     }
 
-    /// The details page's buttons: the card's main one, then Suspend, Shut Down and Settings…
-    /// when they apply and it is not one of them, then the "…" menu with everything else.
+    /// The details page's buttons: the card's main one, then Suspend and Settings… when they
+    /// apply and it is not one of them, then the "…" menu with everything else (Shut Down
+    /// included). More would hold the window wider than its 740-point minimum.
     fn detail_buttons(
         &self,
         mtm: MainThreadMarker,
@@ -1645,7 +1646,6 @@ impl CenterController {
         buttons.extend(main);
         for (title, action) in [
             ("Suspend", sel!(suspendClicked:)),
-            ("Shut Down", sel!(stopClicked:)),
             ("Settings…", sel!(settingsClicked:)),
         ] {
             if Some(action) != main_action && self.allowed(action, row) {
