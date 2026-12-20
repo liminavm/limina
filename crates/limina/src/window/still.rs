@@ -235,6 +235,74 @@ pub(crate) fn take(path: &Path, slot: Option<usize>) -> Result<String, String> {
     ))
 }
 
+/// Write a picture of the main window's frame, scaled down to `width` pixels across, to `path`
+/// (through a temporary file, so a reader never sees half of one). For the control center's
+/// card: a frame that changes during the blit is no matter there, so there is one try.
+pub(crate) fn picture(path: &Path, width: usize) -> Result<(), String> {
+    if super::frame_capture::source() == Source::None {
+        return Err(super::frame_capture::no_source());
+    }
+    let p = pick(None)?;
+    let layer = p.layer.clone().into_inner();
+    let (w, h) = (layer.width(), layer.height());
+    let buffer = super::diag::create_local_iosurface(w as u32, h as u32)
+        .ok_or("could not allocate a buffer for the picture")?;
+    let commands = gpu_copy(&layer, &SendSurface::new(buffer.clone()))
+        .ok_or("the GPU copy of the frame on glass could not be made")?;
+    commands.waitUntilCompleted();
+    if commands.status() != MTLCommandBufferStatus::Completed {
+        return Err("the GPU copy of the frame on glass failed".into());
+    }
+    // SAFETY: as in `read_png`: our own surface, whose blit has completed, locked for the read.
+    let png = unsafe {
+        if buffer.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) != 0 {
+            return Err("could not lock the picture's buffer".into());
+        }
+        let (w, h, bpr) = (buffer.width(), buffer.height(), buffer.bytes_per_row());
+        let bytes =
+            std::slice::from_raw_parts(buffer.base_address().as_ptr() as *const u8, h * bpr);
+        let (small, sw, sh) = shrink(bytes, w, h, bpr, width);
+        buffer.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+        limina_framecap::encode_png_rgb(&small, sw, sh, sw * 4, pixel_order(&layer))
+    }?;
+    let tmp = path.with_extension("png.tmp");
+    std::fs::write(&tmp, &png).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    // The guest's screen: as private as the socket beside it.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Scale a frame of 4-byte pixels down to `width` across (never up), averaging each box of
+/// source pixels into one. Returns the pixels, tightly packed, and their size.
+fn shrink(bytes: &[u8], w: usize, h: usize, bpr: usize, width: usize) -> (Vec<u8>, usize, usize) {
+    let sw = width.clamp(1, w.max(1));
+    let sh = (h * sw / w.max(1)).max(1);
+    let mut out = vec![0u8; sw * sh * 4];
+    for y in 0..sh {
+        let (y0, y1) = (y * h / sh, ((y + 1) * h / sh).max(y * h / sh + 1));
+        for x in 0..sw {
+            let (x0, x1) = (x * w / sw, ((x + 1) * w / sw).max(x * w / sw + 1));
+            let mut sum = [0u32; 4];
+            for row in bytes[y0 * bpr..].chunks(bpr).take(y1 - y0) {
+                for px in row[x0 * 4..x1 * 4].as_chunks::<4>().0 {
+                    for (s, &b) in sum.iter_mut().zip(px) {
+                        *s += u32::from(b);
+                    }
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            let at = (y * sw + x) * 4;
+            for (o, s) in out[at..at + 4].iter_mut().zip(sum) {
+                *o = (s / n) as u8;
+            }
+        }
+    }
+    (out, sw, sh)
+}
+
 /// Read our own buffer, whose blit has completed, as a PNG.
 fn read_png(
     s: &CFRetained<IOSurfaceRef>,
@@ -258,6 +326,23 @@ fn read_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_averages_each_box_of_the_frame() {
+        // 4x2 frame, stride 20: left half white, right half black, padding bytes poisoned.
+        let mut frame = vec![0xEEu8; 40];
+        for y in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 255 } else { 0 };
+                frame[y * 20 + x * 4..y * 20 + x * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (px, w, h) = shrink(&frame, 4, 2, 20, 2);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(px, vec![255, 255, 255, 255, 0, 0, 0, 255]);
+        // Never scaled up.
+        assert_eq!(shrink(&frame, 4, 2, 20, 99).1, 4);
+    }
 
     /// One test owns the process-global note table, so the cases run in order.
     #[test]

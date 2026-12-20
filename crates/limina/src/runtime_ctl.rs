@@ -36,6 +36,10 @@
 //! pushes into what it already has, so usage that ends has to be said to have ended. A supervisor
 //! too old to report usage sends none of the three.
 //!
+//! `picture` writes a small PNG of the main display's frame to [`picture_path`] and answers the
+//! report; it fails with the reason when there is no frame (a headless run, a window not yet
+//! up). The control center asks for one every few seconds while it shows the VM's card.
+//!
 //! `ssh-port none` means the VM has no network with a forward, or it is not up yet. `parked yes`
 //! means the guest is suspended and its window is waiting for a play click: the supervisor is
 //! still up, but there is no worker behind it. After `watch`
@@ -140,6 +144,9 @@ pub enum Request {
     Reset,
     /// Move a `--net-auto` NIC to this side (`net-switch` lever).
     NetSwitch(NetSide),
+    /// Write a small picture of the main display's frame to [`picture_path`] (the control
+    /// center's card).
+    Picture,
 }
 
 /// A side a `--net-auto` NIC can be on.
@@ -177,6 +184,7 @@ impl Request {
             Some("info") => Request::Info,
             Some("watch") => Request::Watch,
             Some("reset") => Request::Reset,
+            Some("picture") => Request::Picture,
             Some("net-switch") => {
                 Request::NetSwitch(words.next().ok_or("net-switch needs a side")?.parse()?)
             }
@@ -203,6 +211,7 @@ impl Request {
             Request::SshPort(p) => format!("ssh-port {p}"),
             Request::Reset => "reset".into(),
             Request::NetSwitch(side) => format!("net-switch {}", side.word()),
+            Request::Picture => "picture".into(),
         }
     }
 }
@@ -331,6 +340,15 @@ impl Info {
 pub fn socket_path(pid: u32) -> PathBuf {
     std::env::temp_dir().join(format!("limina-vm-{pid}.sock"))
 }
+
+/// Where the supervisor with this pid writes the picture a `picture` request asks for: beside
+/// its socket, private to the user like it, and gone with it.
+pub fn picture_path(pid: u32) -> PathBuf {
+    std::env::temp_dir().join(format!("limina-vm-{pid}.png"))
+}
+
+/// The picture's width in pixels: twice a card's thumbnail, for a Retina screen.
+const PICTURE_WIDTH: usize = 256;
 
 /// Publish the VM's SSH forward (and tell every watcher).
 pub fn set_forward(forward: Option<SshForward>) {
@@ -592,6 +610,10 @@ fn handle(req: Request) -> Result<Vec<String>, String> {
         Request::Reset => reset(),
         Request::NetSwitch(side) => net_switch(side),
         Request::Info | Request::Watch => Ok(report()),
+        Request::Picture => {
+            crate::window::still::picture(&picture_path(std::process::id()), PICTURE_WIDTH)?;
+            Ok(report())
+        }
         Request::SshPort(port) => {
             let forward = lock(&FORWARD)
                 .clone()
@@ -760,6 +782,7 @@ pub fn cleanup() {
     if let Some(path) = lock(&CLEANUP_PATH).take() {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_file(picture_path(std::process::id()));
 }
 
 // ---------------------------------------------------------------------------
