@@ -361,7 +361,8 @@ impl DisplayTable {
         // A slot that is up but was never told what it is (a fresh device's slot 0) is owed a
         // connect — but only once there is a DRIVER to hear it. Firmware reads the boot scanout
         // and paints head 0; an identity said to it may not survive the driver's probe reset
-        // anyway, and the phase change re-announces on the way out. So in firmware the diff is
+        // anyway, and the phase change re-announces the window's own slot on the way out; every
+        // other slot is announced by this plan (see the end of it). So in firmware the diff is
         // the plain one it always was.
         let identity_owed = self.phase == Phase::Os;
         let described = |slot: &Slot| slot.connected && (slot.announced || !identity_owed);
@@ -394,12 +395,26 @@ impl DisplayTable {
                 });
             }
         }
+        // In firmware nothing here describes slot 0: the window follows it (`present_slot`), so
+        // the window's own size-and-identity push lands there carrying the WINDOW's panel. The
+        // slot is therefore described only when that panel is its owner. Counting it described
+        // regardless left a slot 0 owned by another panel wearing the window panel's EDID into
+        // the OS phase, where nothing corrected it — a 4K monitor letterboxed behind the
+        // built-in's modes on every boot with the window on the built-in.
+        let primary = match presentation {
+            Presentation::Windowed { panel } | Presentation::FullscreenAll { panel } => panel,
+        };
+        let firmware = self.phase == Phase::Firmware;
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.connected = want[i];
             // A connect carries the panel's size and EDID, so a slot the plan keeps up is
             // described as of now. One that goes down is owed the identity again when it
             // returns — the connector cycle is how the guest is told at all.
-            slot.announced = want[i] && matches!(slot.source, SlotSource::Host(_));
+            slot.announced = want[i]
+                && match slot.source {
+                    SlotSource::Host(owner) => !firmware || owner == primary,
+                    _ => false,
+                };
         }
         pushes
     }
@@ -1237,6 +1252,133 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The 2026-12 letterboxed Dell. The external panel owns slot 0 and the built-in slot 1, and
+    /// the window sits on the built-in. While firmware paints, the window follows slot 0 and the
+    /// window's own push carries the BUILT-IN's identity and size there — so slot 0 comes out of
+    /// firmware describing the wrong panel, and the OS-phase plan has to give it its owner's back.
+    /// Taking firmware's connected slot 0 for "described" left the guest's `Virtual-1` named
+    /// "Built-in" with only 2048x1328 modes, on every boot from that state.
+    fn assert_slot_zero_gets_its_owner_back(mut t: DisplayTable) {
+        let all = [STUDIO, BUILT_IN];
+        let fs = Presentation::FullscreenAll { panel: BUILT_IN };
+        assert_eq!(t.phase(), Phase::Firmware);
+        // Firmware ticks: the plan runs at frame rate once firmware has presented.
+        assert!(t.plan(fs, &all).is_empty(), "firmware paints head 0 only");
+        assert!(t.plan(fs, &all).is_empty());
+        assert_eq!(t.present_slot(BUILT_IN, &all), 0);
+
+        assert!(t.enter_os_phase());
+        let pushes = t.plan(fs, &all);
+        assert_eq!(
+            pushes,
+            vec![
+                SlotPush {
+                    slot: 0,
+                    action: SlotAction::Connect(STUDIO)
+                },
+                SlotPush {
+                    slot: 1,
+                    action: SlotAction::Connect(BUILT_IN)
+                },
+            ],
+            "slot 0 carried the window's panel through firmware; it is owed its own identity"
+        );
+        assert!(t.plan(fs, &all).is_empty(), "said once");
+    }
+
+    #[test]
+    fn a_reboot_with_the_window_on_slot_1_s_panel_gives_slot_0_its_own_identity() {
+        let all = [STUDIO, BUILT_IN];
+        let mut t = DisplayTable::new(4);
+        t.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+        t.enter_os_phase();
+        t.plan(Presentation::FullscreenAll { panel: BUILT_IN }, &all);
+        assert_eq!(t.connected_slots(), vec![0, 1]);
+        t.reset_to_firmware();
+        assert_slot_zero_gets_its_owner_back(t);
+    }
+
+    #[test]
+    fn a_cold_start_with_the_window_on_slot_1_s_panel_gives_slot_0_its_own_identity() {
+        let mut t = DisplayTable::new(4);
+        t.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+        assert_slot_zero_gets_its_owner_back(t);
+    }
+
+    /// The control: with the window on slot 0's own panel, firmware's slot 0 already carries the
+    /// right identity (the window's push said it, and says it again on entering the OS phase),
+    /// so the plan must add only the other panel. A connect on slot 0 here would be a second
+    /// cycle for one boot — a monitor blink.
+    #[test]
+    fn booting_with_the_window_on_slot_0_s_panel_connects_only_the_other() {
+        let all = [STUDIO, BUILT_IN];
+        let fs = Presentation::FullscreenAll { panel: STUDIO };
+        let check = |mut t: DisplayTable| {
+            assert!(t.plan(fs, &all).is_empty());
+            assert!(t.enter_os_phase());
+            assert_eq!(
+                t.plan(fs, &all),
+                vec![SlotPush {
+                    slot: 1,
+                    action: SlotAction::Connect(BUILT_IN)
+                }]
+            );
+            assert!(t.plan(fs, &all).is_empty());
+        };
+
+        let mut cold = DisplayTable::new(4);
+        cold.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+        check(cold);
+
+        let mut rebooted = DisplayTable::new(4);
+        rebooted.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+        rebooted.enter_os_phase();
+        rebooted.plan(fs, &all);
+        rebooted.reset_to_firmware();
+        check(rebooted);
+
+        // The window dragged onto slot 0's panel during firmware: its push follows it there, so
+        // slot 0 ends firmware described, and nothing extra is owed.
+        let mut dragged = DisplayTable::new(4);
+        dragged.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+        dragged.plan(Presentation::FullscreenAll { panel: BUILT_IN }, &all);
+        check(dragged);
+    }
+
+    /// Where slot 0 is not wanted in the OS phase — a windowed VM on slot 1's panel, or the
+    /// slot-0 panel unplugged — it goes down whatever firmware left on it, and only the window's
+    /// slot comes up.
+    #[test]
+    fn a_boot_that_leaves_slot_0_behind_unplugs_it() {
+        for (presentation, attached) in [
+            (
+                Presentation::Windowed { panel: BUILT_IN },
+                &[STUDIO, BUILT_IN][..],
+            ),
+            (Presentation::FullscreenAll { panel: BUILT_IN }, &[BUILT_IN]),
+            (Presentation::Windowed { panel: BUILT_IN }, &[BUILT_IN]),
+        ] {
+            let mut t = DisplayTable::new(4);
+            t.restore_assignment(&[(STUDIO, 0), (BUILT_IN, 1)]);
+            assert!(t.plan(presentation, attached).is_empty());
+            t.enter_os_phase();
+            assert_eq!(
+                t.plan(presentation, attached),
+                vec![
+                    SlotPush {
+                        slot: 0,
+                        action: SlotAction::Disconnect
+                    },
+                    SlotPush {
+                        slot: 1,
+                        action: SlotAction::Connect(BUILT_IN)
+                    },
+                ],
+                "{presentation:?} on {attached:x?}"
+            );
+        }
     }
 
     #[test]
