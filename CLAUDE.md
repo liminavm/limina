@@ -245,6 +245,10 @@ video). `docs/research/GAPS-and-verification.md` tracks claims still needing ver
     usually means another commit, which would invalidate the run
     anyway. A suite started too early spends 38 minutes proving a tree we are about to change.
     Bisecting a regression later is cheap; a wasted run is not.
+  - **Every change also runs the UI test plan, `docs/ui-test-plan.md`** — big or small, it is part
+    of "did I break anything", beside the suite. Run it **before** the suite, alongside the user's
+    poke: what it finds means another commit, like a poke's, and it boots VMs and builds, which
+    must not overlap a suite run. Report its Undecided checks to the user rather than passing them.
   - **Every `cargo xtask app` parks its image, with provenance, in `~/Projects/LiminaParkingLot`.**
     `scripts/park-bundle.sh` (called by `build-app.sh`) copies the `.dmg` there as
     `Limina-<YYYY-MM-DD>-<n>.dmg`, `n` from 0 per day, and appends the revisions it was built
