@@ -39,6 +39,32 @@ pub struct VmRow {
     /// which IS the resume-pending record (`supervisor::take_pending_resume`); `state.toml`'s
     /// `[suspended]` is status only and can be stale.
     pub suspended: bool,
+    /// Running, but its window is parked on a suspended guest (no worker until a click).
+    pub parked: bool,
+    /// From the definition: vCPUs, the memory ceiling (MiB; 0 = unreadable), whether it has a
+    /// window, and how it is networked.
+    pub cpus: u32,
+    pub mem_max_mib: u64,
+    pub windowed: bool,
+    pub network: Network,
+    /// The disks' capacity and what they actually take on this Mac (they are sparse), bytes.
+    pub disk_capacity: u64,
+    pub disk_used: u64,
+    /// When the current state began, in Unix seconds: the supervisor's start while running, the
+    /// suspend while suspended. `None` when unknown, and while stopped.
+    pub since: Option<i64>,
+    /// What it costs the Mac, as its supervisor last reported. `None` without a report.
+    pub usage: Option<crate::runtime_ctl::Usage>,
+    /// The picture its card shows: the last frame it presented, saved at suspend.
+    pub thumbnail: Option<std::path::PathBuf>,
+}
+
+/// How a VM is networked, as its card says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Network {
+    None,
+    Shared,
+    Bridged(String),
 }
 
 /// Snapshot the whole library. A missing library is an empty list; an unreadable
@@ -60,8 +86,30 @@ pub fn snapshot() -> Vec<VmRow> {
             };
             let live = if running { live::info(pid) } else { None };
             let suspended = !running && b.snapshot_bin().exists();
+            let parked = live.as_ref().is_some_and(|i| i.parked);
+            let since = if running {
+                process_start(pid)
+            } else if suspended {
+                modified(&b.snapshot_bin())
+            } else {
+                None
+            };
+            let thumbnail = (suspended || parked)
+                .then(|| b.splash_png())
+                .filter(|p| p.is_file());
+            let usage = live.as_ref().and_then(|i| i.usage);
             match b.load() {
                 Ok(cfg) => VmRow {
+                    cpus: u32::from(cfg.hardware.cpus),
+                    mem_max_mib: cfg.hardware.memory.max_mib().map_or(0, |m| m as u64),
+                    windowed: cfg.display.window,
+                    network: network_of(&cfg),
+                    disk_capacity: disk_bytes(&b, &cfg).0,
+                    disk_used: disk_bytes(&b, &cfg).1,
+                    parked,
+                    since,
+                    usage,
+                    thumbnail: thumbnail.clone(),
                     name: b.display_name(&cfg),
                     summary: summarize(&cfg),
                     disks: disks_line(&b, &cfg),
@@ -78,6 +126,16 @@ pub fn snapshot() -> Vec<VmRow> {
                     bundle: b,
                 },
                 Err(e) => VmRow {
+                    cpus: 0,
+                    mem_max_mib: 0,
+                    windowed: false,
+                    network: Network::None,
+                    disk_capacity: 0,
+                    disk_used: 0,
+                    parked,
+                    since,
+                    usage,
+                    thumbnail,
                     name: b.dir_name(),
                     summary: format!("broken: {e:#}"),
                     disks: String::new(),
@@ -164,6 +222,57 @@ fn blocking_reason(bundle: &bundle::VmBundle, cfg: &schema::VmConfig) -> Option<
     preflight::check(bundle, cfg, preflight::Depth::Cheap)
         .first_blocker()
         .map(|f| f.to_string())
+}
+
+fn network_of(cfg: &schema::VmConfig) -> Network {
+    match cfg.networks.first() {
+        None => Network::None,
+        Some(n) if n.mode == schema::NetMode::Bridged => {
+            Network::Bridged(n.uplink.clone().unwrap_or_default())
+        }
+        Some(_) => Network::Shared,
+    }
+}
+
+/// The disks' capacity and what they take on disk (allocated blocks: images are sparse), bytes.
+/// A missing disk counts as nothing.
+fn disk_bytes(bundle: &bundle::VmBundle, cfg: &schema::VmConfig) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    cfg.disks
+        .iter()
+        .filter_map(|d| std::fs::metadata(bundle.resolve_path(&d.path)).ok())
+        .fold((0, 0), |(cap, used), m| {
+            (cap + m.len(), used + m.blocks() * 512)
+        })
+}
+
+/// When `path` was last written, in Unix seconds.
+fn modified(path: &std::path::Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    let secs = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    i64::try_from(secs).ok()
+}
+
+/// When process `pid` started, in Unix seconds.
+fn process_start(pid: i32) -> Option<i64> {
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: zeroed POD that proc_pidinfo fills; the size passed is the buffer's.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut libc::proc_bsdinfo as *mut libc::c_void,
+            size,
+        )
+    };
+    (n == size)
+        .then(|| i64::try_from(info.pbi_start_tvsec).ok())
+        .flatten()
 }
 
 fn summarize(cfg: &schema::VmConfig) -> String {

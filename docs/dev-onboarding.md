@@ -250,7 +250,7 @@ keeps the supervisor (and the lever, for its reboots). Read the stacks with
 The GPU host does not inherit the variable.
 
 The SSH forward can move the same way, without touching the guest's network:
-`limina ssh-port <vm> <port>` (or the control center's network button on a running VM). The move
+`limina ssh-port <vm> <port>` (or Move SSH… in a running machine's menu in the control center). The move
 lasts until the VM stops; `ssh_port` in its definition is what the next start uses.
 
 ### Run unattended (scripts, a remote harness over ssh)

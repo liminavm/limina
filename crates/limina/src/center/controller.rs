@@ -1,72 +1,135 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
 // Copyright © 2026 Gustavo Noronha Silva
 
-//! The control-center's one ObjC class: app delegate + row-button action target.
+//! The control center's one ObjC class: app delegate, toolbar delegate, and the target of every
+//! card, sidebar row and Machine menu item.
 //!
-//! The visible list is a vertical `NSStackView` of row views rebuilt from a
-//! [`model::snapshot`] only when it changes. Each row is: status dot + a multi-line
-//! info block (name / config+status / disks / ssh) + an action row of SF-symbol
-//! icon buttons. Buttons carry the row index in their `tag`.
+//! The window is a sidebar (the Machines item, the machine list, ways to make a new one) beside
+//! the Machines view: the Mac memory bar, then a card per VM. Both are rebuilt from a
+//! [`model::snapshot`] only when what they show changes shape (a VM added, started, renamed…);
+//! the figures that move every second (memory, CPU, how long) are updated in place, so a card
+//! never flickers under the pointer or under an open menu.
 //!
-//! Lifecycle affordances: Stop asks for the graceful ladder and the button then
-//! MORPHS into a force-stop (bolt) icon — the discoverable UI for the "second
-//! signal skips the grace" escalation. Deletion moves the bundle to the macOS
-//! Trash (never a hard rm from the UI), optionally relocating in-bundle disk
-//! images out first ("Keep Disks").
+//! One click on a card or a sidebar row selects the VM, two open it (start, resume, or bring its
+//! window forward). Everything else lives in the card's menu (right click, or the "…" button)
+//! and the main menu's Machine menu, which act on the card clicked or on the selection; a
+//! sender's `tag` is the row index, -1 for "the selection".
 //!
-//! Long-running operations (reset, import copies) run on background threads; they
-//! report errors into a shared queue the next refresh drains into an alert, and
-//! mark their bundle "busy" so the row shows a placeholder meanwhile.
+//! Lifecycle affordances: Shut Down asks for the graceful ladder, and while it runs the card's
+//! main button becomes Force Stop — the discoverable UI for the "second signal skips the grace"
+//! escalation. Deletion moves the bundle to the macOS Trash (never a hard rm from the UI),
+//! optionally relocating in-bundle disk images out first ("Keep Disks").
+//!
+//! Long-running operations (reset, import copies) run on background threads; they report errors
+//! into a shared queue the next refresh drains into an alert, and mark their bundle "busy" so the
+//! card says so meanwhile.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
-    NSApplicationDelegate, NSApplicationTerminateReply, NSBox, NSBoxType, NSButton, NSColor,
-    NSFont, NSImage, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
-    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSScrollView,
-    NSStackView, NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
-    NSWindow,
+    NSApplicationActivationOptions, NSApplicationDelegate, NSApplicationTerminateReply, NSBox,
+    NSButton, NSColor, NSEventModifierFlags, NSImage, NSLayoutAttribute, NSMenu, NSMenuItem,
+    NSMenuItemValidation, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
+    NSRunningApplication, NSScrollView, NSSplitViewController, NSSplitViewItem, NSStackView,
+    NSStackViewGravity, NSTextField, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
+    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSView, NSViewController, NSWindow,
+    NSWindowToolbarStyle, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSArray, NSCopying, NSEdgeInsets, NSFileManager, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
 };
 
+use super::cards::{self, Phase};
 use super::settings_window::SettingsWindow;
+use super::view::{self, Pick, Target};
 use super::{model, model::VmRow, spawn};
 use crate::vmlib;
-
-/// Window-content margin, shared by the chrome layout and the fit-to-content math.
-const MARGIN: f64 = 16.0;
 
 /// How often the center re-reads the library while nothing asks it to.
 pub const SNAPSHOT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The list stack's right edge inset (keeps rows clear of the overlay scroller).
-const LIST_RIGHT_INSET: f64 = 6.0;
+/// Margin around the Machines view's content.
+const MARGIN: f64 = 20.0;
+
+/// Gap between cards.
+const GAP: f64 = 12.0;
+
+/// The Machines view lays cards out two abreast from this content width.
+const TWO_COLUMNS_FROM: f64 = 720.0;
+
+/// The toolbar's New Machine item.
+const NEW_ID: &str = "LiminaNewMachine";
+
+/// What a card shows that the controller changes in place between rebuilds.
+struct CardRefs {
+    card: Retained<Pick>,
+    state: Retained<NSTextField>,
+    figures: [Retained<NSTextField>; 3],
+    held: Retained<NSView>,
+}
+
+/// Everything that, when it changes, rebuilds the cards and the sidebar rather than updating them.
+#[derive(Clone, PartialEq)]
+struct Shape {
+    rows: Vec<CardShape>,
+    columns: usize,
+}
+
+/// One card's part of the [`Shape`]: what is drawn once and not updated in place.
+#[derive(Clone, PartialEq)]
+struct CardShape {
+    path: PathBuf,
+    name: String,
+    phase: Phase,
+    config: String,
+    ssh: Option<String>,
+    /// When its state began: a suspended VM's picture is saved with it.
+    since: Option<i64>,
+    blocked: Option<String>,
+}
 
 pub struct CenterIvars {
     /// The last-applied snapshot (row order = view order = button tags).
     rows: RefCell<Vec<VmRow>>,
-    /// The row list (rebuilt in place). Set once by `build_ui`.
-    list: RefCell<Option<Retained<NSStackView>>>,
-    /// "No virtual machines yet" placeholder, hidden while rows exist.
+    /// The sidebar's machine list, the memory bar's slot, the cards' column, the empty-library
+    /// note: set once by `build_ui`.
+    sidebar_vms: RefCell<Option<Retained<NSStackView>>>,
+    machines_item: RefCell<Option<Retained<Pick>>>,
+    sidebar_rows: RefCell<Vec<Retained<Pick>>>,
+    library_note: RefCell<Option<Retained<NSTextField>>>,
+    memory_slot: RefCell<Option<Retained<NSStackView>>>,
+    grid: RefCell<Option<Retained<NSStackView>>>,
+    scroll: RefCell<Option<Retained<NSScrollView>>>,
     empty_label: RefCell<Option<Retained<NSTextField>>>,
-    /// Bundles with an in-flight background operation (reset/import): their rows
-    /// show a placeholder instead of buttons. Arc: background threads clear it.
+    /// The library's size beside the sidebar's Machines item.
+    count_label: RefCell<Option<Retained<NSTextField>>>,
+    /// The cards on screen, in row order, and the shape they were built for.
+    cards: RefCell<Vec<CardRefs>>,
+    shape: RefCell<Option<Shape>>,
+    /// The memory bar's last contents, so it is rebuilt only when they change.
+    memory_shown: RefCell<Option<(Vec<cards::Segment>, Option<String>)>>,
+    /// The selected VM, by bundle path, so it survives a rebuild and a reorder.
+    selected: RefCell<Option<PathBuf>>,
+    /// Suspended frames, decoded once per file version.
+    frames: RefCell<HashMap<PathBuf, (SystemTime, Retained<NSImage>)>>,
+    /// Bundles with an in-flight background operation (reset/import): their cards say so and
+    /// offer nothing. Arc: background threads clear it.
     busy: Arc<Mutex<HashSet<PathBuf>>>,
-    /// Bundles the user asked to stop (graceful ladder in flight): their Stop
-    /// button morphs into the force-stop bolt. Main-thread only; pruned when the
-    /// row is no longer running.
+    /// Bundles the user asked to stop (graceful ladder in flight): their main button becomes
+    /// Force Stop. Main-thread only; pruned when the VM is no longer running.
     stopping: RefCell<HashSet<PathBuf>>,
     /// Errors from background threads, drained into an alert on the next refresh.
     errors: Arc<Mutex<Vec<String>>>,
@@ -74,19 +137,12 @@ pub struct CenterIvars {
     snapshotter: model::Snapshotter,
     /// When the last snapshot was asked for; the tick asks at most once per
     /// [`SNAPSHOT_EVERY`] unless a user action wants one now.
-    last_request: std::cell::Cell<Option<std::time::Instant>>,
+    last_request: Cell<Option<std::time::Instant>>,
     /// A user action asked for a refresh: rebuild from the next snapshot even if it
-    /// matches the rows on screen.
-    force_next: std::cell::Cell<bool>,
-    /// busy+stopping as of the last rebuild, so a state flip alone triggers one.
-    last_busy: RefCell<HashSet<PathBuf>>,
-    last_stopping: RefCell<HashSet<PathBuf>>,
-    /// Non-list window chrome height (margins + header + gap), measured by
-    /// `build_ui`; `fit_window_to_content` adds the list's fitting height to it.
-    chrome_h: std::cell::Cell<f64>,
-    /// The center window, for re-showing after close (the center is persistent:
-    /// closing the window hides it, Dock-click/reopen or the show-center
-    /// notification brings it back). Set once by `new`.
+    /// matches what is on screen.
+    force_next: Cell<bool>,
+    /// The center window, for re-showing after close (the center is persistent: closing the
+    /// window hides it, Dock-click/reopen or the show-center notification brings it back).
     window: RefCell<Option<Retained<NSWindow>>>,
     /// Open Settings windows, one per VM. The center keeps them (AppKit's links to them are
     /// weak), tells them when their VM starts or stops, and drops them once closed.
@@ -163,20 +219,71 @@ define_class!(
         }
     }
 
+    unsafe impl NSToolbarDelegate for CenterController {
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn item_for_identifier(
+            &self,
+            _toolbar: &NSToolbar,
+            identifier: &NSString,
+            _flag: bool,
+        ) -> Option<Retained<NSToolbarItem>> {
+            (identifier.to_string() == NEW_ID).then(|| {
+                let item = NSToolbarItem::initWithItemIdentifier(
+                    NSToolbarItem::alloc(self.mtm()),
+                    identifier,
+                );
+                item.setLabel(&NSString::from_str("New Machine"));
+                item.setToolTip(Some(&NSString::from_str(
+                    "Import a disk image, or make an empty machine to install into",
+                )));
+                if let Some(img) = view::symbol("plus", 14.0) {
+                    item.setImage(Some(&img));
+                }
+                item.setBordered(true);
+                // SAFETY: the controller outlives its window and so the toolbar.
+                unsafe {
+                    item.setTarget(Some(self.as_ref()));
+                    item.setAction(Some(sel!(newVmClicked:)));
+                }
+                item
+            })
+        }
+
+        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
+        fn default_identifiers(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
+            toolbar_identifiers()
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn allowed_identifiers(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
+            toolbar_identifiers()
+        }
+    }
+
+    unsafe impl NSMenuItemValidation for CenterController {
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            self.validate(item)
+        }
+    }
+
     impl CenterController {
         #[unsafe(method(startClicked:))]
-        fn start_clicked(&self, sender: &NSButton) {
+        fn start_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
-                let errors = self.ivars().errors.clone();
-                if let Err(e) = spawn::start_vm(&row.bundle, &errors) {
-                    self.alert("Could not start the VM", &format!("{e:#}"));
-                }
-                self.refresh(true);
+                self.start(&row);
+            }
+        }
+
+        #[unsafe(method(showWindowClicked:))]
+        fn show_window_clicked(&self, sender: &AnyObject) {
+            if let Some(row) = self.row_for(sender) {
+                show_vm_window(&row);
             }
         }
 
         #[unsafe(method(discardSuspendClicked:))]
-        fn discard_suspend_clicked(&self, sender: &NSButton) {
+        fn discard_suspend_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
                 self.run_discard_suspend_flow(&row);
                 self.refresh(true);
@@ -184,14 +291,14 @@ define_class!(
         }
 
         #[unsafe(method(stopClicked:))]
-        fn stop_clicked(&self, sender: &NSButton) {
+        fn stop_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
                 if let Err(e) = spawn::stop_vm(&row.bundle, false) {
                     self.alert("Could not stop the VM", &format!("{e:#}"));
                     return;
                 }
-                // Graceful ladder is in flight: morph this row's Stop into the
-                // force-stop bolt (the discoverable second tap).
+                // Graceful ladder is in flight: the card's main button becomes Force Stop
+                // (the discoverable second tap).
                 self.ivars()
                     .stopping
                     .borrow_mut()
@@ -201,7 +308,7 @@ define_class!(
         }
 
         #[unsafe(method(forceStopClicked:))]
-        fn force_stop_clicked(&self, sender: &NSButton) {
+        fn force_stop_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender)
                 && let Err(e) = spawn::stop_vm(&row.bundle, true) {
                     self.alert("Could not force-stop the VM", &format!("{e:#}"));
@@ -209,7 +316,7 @@ define_class!(
         }
 
         #[unsafe(method(resetClicked:))]
-        fn reset_clicked(&self, sender: &NSButton) {
+        fn reset_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
             let ivars = self.ivars();
             ivars.busy.lock().unwrap().insert(row.bundle.path.clone());
@@ -230,14 +337,25 @@ define_class!(
         }
 
         #[unsafe(method(settingsClicked:))]
-        fn settings_clicked(&self, sender: &NSButton) {
+        fn settings_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
                 self.open_settings(&row);
             }
         }
 
+        #[unsafe(method(showInFinderClicked:))]
+        fn show_in_finder_clicked(&self, sender: &AnyObject) {
+            if let Some(row) = self.row_for(sender)
+                && let Some(s) = row.bundle.path.to_str()
+            {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(s));
+                NSWorkspace::sharedWorkspace()
+                    .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+            }
+        }
+
         #[unsafe(method(deleteClicked:))]
-        fn delete_clicked(&self, sender: &NSButton) {
+        fn delete_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
                 self.run_delete_flow(&row);
                 self.refresh(true);
@@ -245,33 +363,35 @@ define_class!(
         }
 
         #[unsafe(method(copySshClicked:))]
-        fn copy_ssh_clicked(&self, sender: &NSButton) {
-            if let Some(row) = self.row_for(sender)
-                && let Some(ssh) = &row.ssh {
-                    let pb = NSPasteboard::generalPasteboard();
-                    pb.clearContents();
-                    pb.setString_forType(&NSString::from_str(ssh), unsafe {
-                        NSPasteboardTypeString
-                    });
-                    // Feedback in place: flip the clicked command to "Copied ✓",
-                    // then force a row rebuild to restore it.
-                    sender.setTitle(&NSString::from_str("Copied ✓"));
-                    let controller = self.retain();
-                    let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
-                        controller.refresh(true);
-                    });
-                    let timer =
-                        unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.2, false, &block) };
-                    unsafe {
-                        NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-                    }
+        fn copy_ssh_clicked(&self, sender: &AnyObject) {
+            let Some(row) = self.row_for(sender) else { return };
+            let Some(ssh) = row.ssh.as_deref().filter(|s| s.starts_with("ssh ")) else {
+                return;
+            };
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            pb.setString_forType(&NSString::from_str(ssh), unsafe { NSPasteboardTypeString });
+            // Feedback in place when the card's own command was clicked: flip it to
+            // "Copied ✓", and put it back a moment later.
+            if let Some(button) = sender.downcast_ref::<NSButton>() {
+                button.setTitle(&NSString::from_str("Copied ✓"));
+                let button = button.retain();
+                let ssh = ssh.to_string();
+                let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+                    button.setTitle(&NSString::from_str(&ssh));
+                });
+                let timer =
+                    unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.2, false, &block) };
+                unsafe {
+                    NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
                 }
+            }
         }
 
         // Move a running VM's SSH forward. The supervisor does it and pushes the new port
-        // back over the row's live link, so the next refresh shows it.
+        // back over the VM's live link, so the next refresh shows it.
         #[unsafe(method(sshPortClicked:))]
-        fn ssh_port_clicked(&self, sender: &NSButton) {
+        fn ssh_port_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
             let current = row
                 .ssh
@@ -305,9 +425,32 @@ define_class!(
             });
         }
 
+        // The card's "…" button: its menu, just under it.
+        #[unsafe(method(moreClicked:))]
+        fn more_clicked(&self, sender: &NSButton) {
+            let Ok(i) = usize::try_from(sender.tag()) else { return };
+            if let Some(menu) = self.card_menu(i) {
+                menu.popUpMenuPositioningItem_atLocation_inView(
+                    None,
+                    NSPoint::new(0.0, sender.bounds().size.height + 4.0),
+                    Some(sender),
+                );
+            }
+        }
+
         #[unsafe(method(newVmClicked:))]
-        fn new_vm_clicked(&self, _sender: &NSButton) {
+        fn new_vm_clicked(&self, _sender: Option<&AnyObject>) {
             self.run_new_vm_flow();
+        }
+
+        #[unsafe(method(importClicked:))]
+        fn import_clicked(&self, _sender: Option<&AnyObject>) {
+            self.run_import_flow();
+        }
+
+        #[unsafe(method(emptyVmClicked:))]
+        fn empty_vm_clicked(&self, _sender: Option<&AnyObject>) {
+            self.run_blank_vm_flow();
         }
 
         // The show-center distributed notification (posted by a second `limina
@@ -319,21 +462,66 @@ define_class!(
     }
 );
 
+/// The toolbar: the New Machine button at its trailing end.
+fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
+    NSArray::from_retained_slice(&[
+        // SAFETY: an AppKit constant, valid for the life of the process.
+        unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
+        NSString::from_str(NEW_ID),
+    ])
+}
+
+/// Bring a running VM's window forward: it lives in the VM's own supervisor process.
+fn show_vm_window(row: &VmRow) {
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(row.pid) {
+        #[allow(deprecated)]
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    }
+}
+
+/// The card menu's items and the Machine menu's: title, action, key equivalent (with ⌘), and
+/// extra modifiers. Separators are empty titles.
+const ACTIONS: &[(&str, &str, &str)] = &[
+    ("Show Window", "showWindowClicked:", ""),
+    ("Start", "startClicked:", "r"),
+    ("Shut Down", "stopClicked:", ""),
+    ("Force Stop", "forceStopClicked:", ""),
+    ("Reset", "resetClicked:", ""),
+    ("Discard Suspended Session…", "discardSuspendClicked:", ""),
+    ("", "", ""),
+    ("Copy SSH Command", "copySshClicked:", "c"),
+    ("Move SSH…", "sshPortClicked:", ""),
+    ("", "", ""),
+    ("Settings…", "settingsClicked:", "i"),
+    ("Show in Finder", "showInFinderClicked:", "R"),
+    ("", "", ""),
+    ("Move to Trash…", "deleteClicked:", "\u{8}"),
+];
+
 impl CenterController {
     pub fn new(mtm: MainThreadMarker, window: &NSWindow) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(CenterIvars {
             rows: RefCell::new(Vec::new()),
-            list: RefCell::new(None),
+            sidebar_vms: RefCell::new(None),
+            machines_item: RefCell::new(None),
+            sidebar_rows: RefCell::new(Vec::new()),
+            library_note: RefCell::new(None),
+            memory_slot: RefCell::new(None),
+            grid: RefCell::new(None),
+            scroll: RefCell::new(None),
             empty_label: RefCell::new(None),
+            count_label: RefCell::new(None),
+            cards: RefCell::new(Vec::new()),
+            shape: RefCell::new(None),
+            memory_shown: RefCell::new(None),
+            selected: RefCell::new(None),
+            frames: RefCell::new(HashMap::new()),
             busy: Arc::new(Mutex::new(HashSet::new())),
             stopping: RefCell::new(HashSet::new()),
             errors: Arc::new(Mutex::new(Vec::new())),
             snapshotter: model::Snapshotter::default(),
-            last_request: std::cell::Cell::new(None),
-            force_next: std::cell::Cell::new(false),
-            last_busy: RefCell::new(HashSet::new()),
-            last_stopping: RefCell::new(HashSet::new()),
-            chrome_h: std::cell::Cell::new(0.0),
+            last_request: Cell::new(None),
+            force_next: Cell::new(false),
             window: RefCell::new(None),
             settings: RefCell::new(HashMap::new()),
         });
@@ -342,6 +530,222 @@ impl CenterController {
         *this.ivars().window.borrow_mut() = Some(window.retain());
         this.build_ui(mtm, window);
         this
+    }
+
+    /// The main menu's Machine menu: the card menu's actions, on the selected VM.
+    pub fn machine_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+        let item = NSMenuItem::new(mtm);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Machine"));
+        for &(title, action, key) in ACTIONS {
+            if title.is_empty() {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+                continue;
+            }
+            let entry = self.menu_item(mtm, title, action, key, -1);
+            menu.addItem(&entry);
+        }
+        item.setSubmenu(Some(&menu));
+        item
+    }
+
+    /// The main menu's File menu: New Machine…
+    pub fn file_menu(&self, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+        let item = NSMenuItem::new(mtm);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("File"));
+        menu.addItem(&self.menu_item(mtm, "New Machine…", "newVmClicked:", "n", -1));
+        menu.addItem(&self.menu_item(mtm, "Import Disk Image…", "importClicked:", "", -1));
+        item.setSubmenu(Some(&menu));
+        item
+    }
+
+    fn menu_item(
+        &self,
+        mtm: MainThreadMarker,
+        title: &str,
+        action: &str,
+        key: &str,
+        tag: isize,
+    ) -> Retained<NSMenuItem> {
+        // SAFETY: standard target/action wiring; the controller outlives every menu.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                Some(Sel::register(&std::ffi::CString::new(action).unwrap())),
+                &NSString::from_str(key),
+            )
+        };
+        // ⌥⌘C copies the SSH command: plain ⌘C is the Edit menu's.
+        if action == "copySshClicked:" {
+            item.setKeyEquivalentModifierMask(
+                NSEventModifierFlags::Command | NSEventModifierFlags::Option,
+            );
+        }
+        unsafe { item.setTarget(Some(self.as_ref())) };
+        item.setTag(tag);
+        item
+    }
+
+    /// The card's menu: what can be done to VM `index` now.
+    pub fn card_menu(&self, index: usize) -> Option<Retained<NSMenu>> {
+        let row = self.ivars().rows.borrow().get(index).cloned()?;
+        self.select(Some(&row.bundle.path));
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let mut pending_separator = false;
+        for &(title, action, key) in ACTIONS {
+            if title.is_empty() {
+                pending_separator = menu.numberOfItems() > 0;
+                continue;
+            }
+            let sel = Sel::register(&std::ffi::CString::new(action).unwrap());
+            if !self.allowed(sel, &row) {
+                continue;
+            }
+            if pending_separator {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+                pending_separator = false;
+            }
+            let title = if sel == sel!(startClicked:) && row.suspended {
+                "Resume"
+            } else {
+                title
+            };
+            let item = self.menu_item(mtm, title, action, key, index as isize);
+            menu.addItem(&item);
+        }
+        log::debug!(
+            "control center: {}'s menu: {}",
+            row.name,
+            menu.itemArray()
+                .iter()
+                .filter(|i| !i.isSeparatorItem())
+                .map(|i| i.title().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Some(menu)
+    }
+
+    fn validate(&self, item: &NSMenuItem) -> bool {
+        let Some(action) = item.action() else {
+            return true;
+        };
+        if [
+            sel!(newVmClicked:),
+            sel!(importClicked:),
+            sel!(emptyVmClicked:),
+        ]
+        .contains(&action)
+        {
+            return true;
+        }
+        let Some(row) = self.row_for(item) else {
+            return false;
+        };
+        // Start's title follows what it will do.
+        if action == sel!(startClicked:) {
+            item.setTitle(&NSString::from_str(if row.suspended {
+                "Resume"
+            } else {
+                "Start"
+            }));
+        }
+        self.allowed(action, &row)
+    }
+
+    /// Whether `action` applies to `row` as it stands.
+    fn allowed(&self, action: Sel, row: &VmRow) -> bool {
+        let phase = self.phase(row);
+        let live = matches!(phase, Phase::Running | Phase::Parked | Phase::Stopping);
+        let at_rest = matches!(phase, Phase::Stopped | Phase::Suspended);
+        if action == sel!(showWindowClicked:) {
+            live && row.windowed
+        } else if action == sel!(startClicked:) {
+            at_rest && row.blocked.is_none()
+        } else if action == sel!(stopClicked:) {
+            matches!(phase, Phase::Running | Phase::Parked)
+        } else if action == sel!(forceStopClicked:) || action == sel!(resetClicked:) {
+            live
+        } else if action == sel!(discardSuspendClicked:) {
+            phase == Phase::Suspended
+        } else if action == sel!(copySshClicked:) {
+            row.ssh.as_deref().is_some_and(|s| s.starts_with("ssh "))
+        } else if action == sel!(sshPortClicked:) {
+            live && row.forward
+        } else if action == sel!(settingsClicked:) {
+            !matches!(phase, Phase::Broken | Phase::Busy)
+        } else if action == sel!(showInFinderClicked:) {
+            true
+        } else if action == sel!(deleteClicked:) {
+            at_rest || phase == Phase::Broken
+        } else {
+            false
+        }
+    }
+
+    fn phase(&self, row: &VmRow) -> Phase {
+        let iv = self.ivars();
+        Phase::of(
+            row,
+            iv.busy.lock().unwrap().contains(&row.bundle.path),
+            iv.stopping.borrow().contains(&row.bundle.path),
+        )
+    }
+
+    /// A card or sidebar row was clicked: select it, and on a double click open it.
+    pub fn picked(&self, target: Target, open: bool) {
+        let row = match target {
+            Target::All => None,
+            Target::Vm(i) => self.ivars().rows.borrow().get(i).cloned(),
+        };
+        self.select(row.as_ref().map(|r| &r.bundle.path));
+        if let (Some(row), true) = (row, open) {
+            self.open(&row);
+        }
+    }
+
+    /// Opening a VM: bring its window forward if it is running, else start or resume it.
+    fn open(&self, row: &VmRow) {
+        if self.allowed(sel!(showWindowClicked:), row) {
+            show_vm_window(row);
+        } else if self.allowed(sel!(startClicked:), row) {
+            self.start(row);
+        }
+    }
+
+    fn start(&self, row: &VmRow) {
+        let errors = self.ivars().errors.clone();
+        if let Err(e) = spawn::start_vm(&row.bundle, &errors) {
+            self.alert("Could not start the VM", &format!("{e:#}"));
+        }
+        self.refresh(true);
+    }
+
+    /// Select a VM (or none), marking its card and sidebar row; no rebuild.
+    fn select(&self, path: Option<&PathBuf>) {
+        *self.ivars().selected.borrow_mut() = path.cloned();
+        self.show_selection();
+    }
+
+    fn show_selection(&self) {
+        let iv = self.ivars();
+        let selected = iv.selected.borrow().clone();
+        let rows = iv.rows.borrow();
+        let is = |i: usize| {
+            selected
+                .as_ref()
+                .is_some_and(|p| rows.get(i).is_some_and(|r| &r.bundle.path == p))
+        };
+        for (i, c) in iv.cards.borrow().iter().enumerate() {
+            view::style_card(&c.card, is(i));
+        }
+        for (i, r) in iv.sidebar_rows.borrow().iter().enumerate() {
+            view::style_sidebar_row(r, is(i));
+        }
+        if let Some(all) = iv.machines_item.borrow().as_ref() {
+            view::style_sidebar_row(all, selected.is_none());
+        }
     }
 
     /// Re-show the (possibly closed/hidden) center window and bring the app forward.
@@ -355,125 +759,225 @@ impl CenterController {
         self.refresh(true);
     }
 
-    /// Build the static chrome: header (title + New…), the scrolling row list, and
-    /// the empty-state label — all positioned by Auto Layout. (No manual frames:
-    /// `stackViewWithViews` opts out of autoresizing-mask translation, so masks
-    /// would be silently ignored and the header would drift on window resize.)
+    /// Build the static chrome: the toolbar, the sidebar, and the Machines view's scroll view
+    /// with its memory bar slot, card column and empty-library note.
     fn build_ui(&self, mtm: MainThreadMarker, window: &NSWindow) {
-        let content = window.contentView().expect("window content view");
+        let toolbar = NSToolbar::initWithIdentifier(
+            NSToolbar::alloc(mtm),
+            &NSString::from_str("LiminaCenter"),
+        );
+        toolbar.setDelegate(Some(ProtocolObject::from_ref(self)));
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+        toolbar.setAllowsUserCustomization(false);
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setToolbar(Some(&toolbar));
 
-        let header = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-        header.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        header.setAlignment(NSLayoutAttribute::CenterY);
-        let title = NSTextField::labelWithString(&NSString::from_str("Virtual Machines"), mtm);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(16.0)));
-        header.addView_inGravity(&title, NSStackViewGravity::Leading);
-        let new_vm = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("New…"),
-                Some(self.as_ref()),
-                Some(sel!(newVmClicked:)),
-                mtm,
-            )
+        let sidebar = self.build_sidebar(mtm);
+        let main = self.build_main(mtm);
+
+        let split = NSSplitViewController::new(mtm);
+        let side_vc = NSViewController::new(mtm);
+        side_vc.setView(&sidebar);
+        let side_item = NSSplitViewItem::sidebarWithViewController(&side_vc);
+        side_item.setMinimumThickness(180.0);
+        side_item.setMaximumThickness(280.0);
+        side_item.setCanCollapse(true);
+        split.addSplitViewItem(&side_item);
+        let main_vc = NSViewController::new(mtm);
+        main_vc.setView(&main);
+        split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&main_vc));
+        let frame = window.frame();
+        window.setContentViewController(Some(&split));
+        // Setting a content view controller sizes the window to it; keep the one asked for.
+        window.setFrame_display(frame, false);
+    }
+
+    fn build_sidebar(&self, mtm: MainThreadMarker) -> Retained<NSView> {
+        let target: &AnyObject = self.as_ref();
+        let count = view::secondary(mtm, "", 12.0);
+        let all_label = view::label(mtm, "Machines", 13.0, false);
+        let all_row = view::stack(mtm, false, 6.0, &[&all_label, &view::spacer(mtm), &count]);
+        let all = Pick::new(mtm, self, Target::All, &all_row, 6.0);
+        let resources = view::label(mtm, "Resources", 13.0, false);
+        resources.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        resources.setToolTip(Some(&NSString::from_str(
+            "Memory and CPU over the last day: not built yet",
+        )));
+        let resources_box = view::stack(mtm, false, 0.0, &[&resources]);
+        resources_box.setEdgeInsets(NSEdgeInsets {
+            top: 4.0,
+            left: 6.0,
+            bottom: 4.0,
+            right: 6.0,
+        });
+
+        let vms = view::stack(mtm, true, 2.0, &[]);
+        let import = view::button(mtm, target, "Import Disk Image…", sel!(importClicked:), -1);
+        let empty = view::button(mtm, target, "Empty Machine…", sel!(emptyVmClicked:), -1);
+        for (b, sym) in [(&import, "square.and.arrow.down"), (&empty, "plus.square")] {
+            b.setBordered(false);
+            if let Some(img) = view::symbol(sym, 12.0) {
+                b.setImage(Some(&img));
+                b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+            }
+        }
+        let note = view::secondary(mtm, "", 11.0);
+
+        let column = view::stack(mtm, true, 2.0, &[]);
+        column.setEdgeInsets(NSEdgeInsets {
+            top: 8.0,
+            left: 10.0,
+            bottom: 10.0,
+            right: 10.0,
+        });
+        let header = |t: &str| {
+            let h = view::secondary(mtm, t, 11.0);
+            h.setFont(Some(&objc2_app_kit::NSFont::boldSystemFontOfSize(11.0)));
+            let s = view::stack(mtm, false, 0.0, &[&h]);
+            s.setEdgeInsets(NSEdgeInsets {
+                top: 12.0,
+                left: 6.0,
+                bottom: 2.0,
+                right: 6.0,
+            });
+            s
         };
-        header.addView_inGravity(&new_vm, NSStackViewGravity::Trailing);
-        content.addSubview(&header);
+        let wide: Vec<Retained<NSView>> = vec![
+            Retained::into_super(Retained::into_super(all.clone())),
+            Retained::into_super(resources_box),
+            Retained::into_super(header("Machines")),
+            Retained::into_super(vms.clone()),
+            Retained::into_super(header("New")),
+        ];
+        for v in &wide {
+            column.addView_inGravity(v, NSStackViewGravity::Top);
+            view::same_width(v, &column, 20.0);
+        }
+        column.addView_inGravity(&import, NSStackViewGravity::Top);
+        column.addView_inGravity(&empty, NSStackViewGravity::Top);
+        note.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
 
-        // The row list lives in a scroll view filling the rest of the window, so a
-        // large library scrolls instead of clipping. The stack is the document view,
-        // pinned to the clip view's top/leading/width by Auto Layout; its height is
-        // intrinsic (>= the clip so short content stays top-anchored).
+        // The column hangs from the top, below the title bar the sidebar runs under; the
+        // library note sits at the bottom. Neither stretches to fill the height.
+        let container = NSView::new(mtm);
+        column.setTranslatesAutoresizingMaskIntoConstraints(false);
+        note.setTranslatesAutoresizingMaskIntoConstraints(false);
+        container.addSubview(&column);
+        container.addSubview(&note);
+        objc2_app_kit::NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+            column
+                .topAnchor()
+                .constraintEqualToAnchor(&container.safeAreaLayoutGuide().topAnchor()),
+            column
+                .leadingAnchor()
+                .constraintEqualToAnchor(&container.leadingAnchor()),
+            column
+                .trailingAnchor()
+                .constraintEqualToAnchor(&container.trailingAnchor()),
+            note.leadingAnchor()
+                .constraintEqualToAnchor_constant(&container.leadingAnchor(), 16.0),
+            note.trailingAnchor()
+                .constraintEqualToAnchor_constant(&container.trailingAnchor(), -16.0),
+            note.bottomAnchor()
+                .constraintEqualToAnchor_constant(&container.bottomAnchor(), -12.0),
+        ]));
+
+        let iv = self.ivars();
+        *iv.sidebar_vms.borrow_mut() = Some(vms);
+        *iv.machines_item.borrow_mut() = Some(all);
+        *iv.library_note.borrow_mut() = Some(note);
+        *iv.count_label.borrow_mut() = Some(count);
+        container
+    }
+
+    fn build_main(&self, mtm: MainThreadMarker) -> Retained<NSView> {
+        let content = NSView::new(mtm);
         let scroll = NSScrollView::new(mtm);
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
-
-        let list = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-        list.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        // Rows are left-anchored and stretched to the list width by explicit
-        // constraints in rebuild_rows — alignment alone left short rows hugging
-        // their content, so dots/buttons drifted between rows of different widths.
-        list.setAlignment(NSLayoutAttribute::Leading);
-        list.setSpacing(8.0);
-        // Keep the rows clear of the overlay scroller on the right.
-        list.setEdgeInsets(NSEdgeInsets {
-            top: 2.0,
-            left: 0.0,
-            bottom: 2.0,
-            right: LIST_RIGHT_INSET,
-        });
-        list.setTranslatesAutoresizingMaskIntoConstraints(false);
-        scroll.setDocumentView(Some(&list));
-        let clip = scroll.contentView();
         content.addSubview(&scroll);
 
-        let empty = NSTextField::labelWithString(
-            &NSString::from_str(
-                "No virtual machines yet.\nClick New… to import a disk image or create an empty VM.",
-            ),
+        let memory_slot = view::stack(mtm, true, 0.0, &[]);
+        let grid = view::stack(mtm, true, GAP, &[]);
+        let empty = view::secondary(
             mtm,
+            "No machines yet. Click + to import a disk image or make an empty machine.",
+            13.0,
         );
-        empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        empty.setTranslatesAutoresizingMaskIntoConstraints(false);
-        content.addSubview(&empty);
-
-        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
-            // Header: pinned to the top edge, full width.
-            header
-                .topAnchor()
-                .constraintEqualToAnchor_constant(&content.topAnchor(), MARGIN),
-            header
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&content.leadingAnchor(), MARGIN),
-            header
-                .trailingAnchor()
-                .constraintEqualToAnchor_constant(&content.trailingAnchor(), -MARGIN),
-            // Scroll view: everything below the header.
+        let hint = view::secondary(
+            mtm,
+            "Double-click a machine to open it. Right-click, or click …, for everything else.",
+            11.0,
+        );
+        hint.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        let doc = view::stack(mtm, true, 16.0, &[]);
+        doc.setEdgeInsets(NSEdgeInsets {
+            top: MARGIN,
+            left: MARGIN,
+            bottom: MARGIN,
+            right: MARGIN,
+        });
+        for v in [
+            Retained::into_super(memory_slot.clone()),
+            Retained::into_super(Retained::into_super(empty.clone())),
+            Retained::into_super(grid.clone()),
+            Retained::into_super(Retained::into_super(hint)),
+        ] {
+            doc.addView_inGravity(&v, NSStackViewGravity::Top);
+            view::same_width(&v, &doc, 2.0 * MARGIN);
+        }
+        // The document is at least as tall as the scroll view, so a short library sits at the
+        // top (the clip view is not flipped); the spacer takes the slack, so the views keep
+        // their spacing instead of spreading apart.
+        doc.setDistribution(objc2_app_kit::NSStackViewDistribution::Fill);
+        let slack = NSView::new(mtm);
+        slack.setContentHuggingPriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
+        );
+        doc.addView_inGravity(&slack, NSStackViewGravity::Top);
+        doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+        scroll.setDocumentView(Some(&doc));
+        let clip = scroll.contentView();
+        objc2_app_kit::NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
             scroll
                 .topAnchor()
-                .constraintEqualToAnchor_constant(&header.bottomAnchor(), 8.0),
+                .constraintEqualToAnchor(&content.safeAreaLayoutGuide().topAnchor()),
             scroll
                 .leadingAnchor()
-                .constraintEqualToAnchor_constant(&content.leadingAnchor(), MARGIN),
+                .constraintEqualToAnchor(&content.leadingAnchor()),
             scroll
                 .trailingAnchor()
-                .constraintEqualToAnchor_constant(&content.trailingAnchor(), -MARGIN),
+                .constraintEqualToAnchor(&content.trailingAnchor()),
             scroll
                 .bottomAnchor()
-                .constraintEqualToAnchor_constant(&content.bottomAnchor(), -MARGIN),
-            // Document stack inside the clip view (top-anchored short content).
-            list.topAnchor().constraintEqualToAnchor(&clip.topAnchor()),
-            list.leadingAnchor()
+                .constraintEqualToAnchor(&content.bottomAnchor()),
+            doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()),
+            doc.leadingAnchor()
                 .constraintEqualToAnchor(&clip.leadingAnchor()),
-            list.widthAnchor()
+            doc.widthAnchor()
                 .constraintEqualToAnchor(&clip.widthAnchor()),
-            list.heightAnchor()
+            doc.heightAnchor()
                 .constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor()),
-            // Empty-state placeholder just below the header.
-            empty
-                .topAnchor()
-                .constraintEqualToAnchor_constant(&header.bottomAnchor(), 24.0),
-            empty
-                .leadingAnchor()
-                .constraintEqualToAnchor_constant(&content.leadingAnchor(), MARGIN + 4.0),
         ]));
-
-        *self.ivars().list.borrow_mut() = Some(list);
-        *self.ivars().empty_label.borrow_mut() = Some(empty);
-        self.ivars()
-            .chrome_h
-            .set(2.0 * MARGIN + header.fittingSize().height + 8.0);
+        let iv = self.ivars();
+        *iv.memory_slot.borrow_mut() = Some(memory_slot);
+        *iv.grid.borrow_mut() = Some(grid);
+        *iv.scroll.borrow_mut() = Some(scroll);
+        *iv.empty_label.borrow_mut() = Some(empty);
+        content
     }
 
-    /// Refresh the model and rebuild the rows if anything changed (or `force`).
-    /// Also drains background-thread errors into an alert. Called by the timer and after
-    /// every user action.
+    /// Refresh the model and bring the window up to date: rebuild the cards and the sidebar if
+    /// what they show changed shape (or `force`), else update the figures in place. Also drains
+    /// background-thread errors into an alert. Called by the timer and after every user action.
     ///
-    /// The snapshot itself runs on a background thread ([`model::Snapshotter`]): it
-    /// `stat()`s every VM's disks, which a dead network mount can block for seconds. This
-    /// asks for one and applies whichever has finished; `force` makes the next one rebuild
-    /// the rows even if nothing in it changed. Busy/stopping flips are local state and
-    /// apply at once, against the rows already on screen.
+    /// The snapshot itself runs on a background thread ([`model::Snapshotter`]): it `stat()`s
+    /// every VM's disks, which a dead network mount can block for seconds. This asks for one and
+    /// applies whichever has finished; `force` makes the next one rebuild even if nothing in it
+    /// changed. Busy/stopping flips are local state and apply at once, against the rows already
+    /// on screen.
     pub fn refresh(&self, force: bool) {
         let drained: Vec<String> = std::mem::take(&mut *self.ivars().errors.lock().unwrap());
         if !drained.is_empty() {
@@ -497,363 +1001,349 @@ impl CenterController {
         }
         let force = fresh.is_some() && iv.force_next.take();
         let snap = fresh.unwrap_or_else(|| iv.rows.borrow().clone());
-        // Prune transient per-bundle state that resolved itself: a bundle that is
-        // no longer running is done "stopping".
-        self.ivars()
-            .stopping
+        // A bundle that is no longer running is done "stopping".
+        iv.stopping
             .borrow_mut()
             .retain(|p| snap.iter().any(|r| &r.bundle.path == p && r.running));
-
-        let busy_now = self.ivars().busy.lock().unwrap().clone();
-        let stopping_now = self.ivars().stopping.borrow().clone();
-        let changed = force
-            || snap != *self.ivars().rows.borrow()
-            || busy_now != *self.ivars().last_busy.borrow()
-            || stopping_now != *self.ivars().last_stopping.borrow();
-        if !changed {
-            return;
+        // A selection whose VM is gone goes with it.
+        let gone = iv
+            .selected
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| !snap.iter().any(|r| &r.bundle.path == p));
+        if gone {
+            *iv.selected.borrow_mut() = None;
         }
-        self.rebuild_rows(&snap, &busy_now, &stopping_now);
-        *self.ivars().rows.borrow_mut() = snap;
-        *self.ivars().last_busy.borrow_mut() = busy_now;
-        *self.ivars().last_stopping.borrow_mut() = stopping_now;
-        self.fit_window_to_content();
+
+        *iv.rows.borrow_mut() = snap.clone();
+        let shape = self.shape_of(&snap);
+        if force || iv.shape.borrow().as_ref() != Some(&shape) {
+            self.rebuild(&snap, shape.columns);
+            *iv.shape.borrow_mut() = Some(shape);
+        }
+        self.update_in_place(&snap);
     }
 
-    /// Track the list with the window size: after a rebuild, resize (animated, top-left
-    /// corner pinned) so the rows fit exactly — height shrinks/grows with the VM count,
-    /// width follows the widest card (a lone short-named VM gets a compact window, a
-    /// long ssh line widens it) — clamped to the screen. Position stays the user's.
-    fn fit_window_to_content(&self) {
-        let list_ref = self.ivars().list.borrow();
-        let Some(list) = list_ref.as_ref() else {
-            return;
-        };
-        let Some(window) = list.window() else {
-            return;
-        };
-        let fitting = list.fittingSize();
-        let (max_h, max_w) = window
-            .screen()
-            .map(|s| {
-                let f = s.visibleFrame().size;
-                (f.height - 40.0, f.width - 80.0)
-            })
-            .unwrap_or((800.0, 1200.0));
-        let desired_h =
-            (self.ivars().chrome_h.get() + fitting.height.max(60.0)).clamp(160.0, max_h.max(160.0));
-        let desired_w = (fitting.width + 2.0 * MARGIN).clamp(380.0, max_w.max(380.0));
-        let frame = window.frame();
-        let content = window.contentRectForFrameRect(frame);
-        if (content.size.height - desired_h).abs() < 1.0
-            && (content.size.width - desired_w).abs() < 1.0
-        {
-            return;
-        }
-        let mut new_frame = window.frameRectForContentRect(NSRect::new(
-            content.origin,
-            NSSize::new(desired_w, desired_h),
-        ));
-        new_frame.origin.y = frame.origin.y + frame.size.height - new_frame.size.height;
-        new_frame.origin.x = frame.origin.x;
-        window.setFrame_display_animate(new_frame, true, true);
+    fn columns(&self) -> usize {
+        let width = self
+            .ivars()
+            .scroll
+            .borrow()
+            .as_ref()
+            .map_or(0.0, |s| s.contentView().bounds().size.width);
+        if width >= TWO_COLUMNS_FROM { 2 } else { 1 }
     }
 
-    fn rebuild_rows(&self, rows: &[VmRow], busy: &HashSet<PathBuf>, stopping: &HashSet<PathBuf>) {
+    fn shape_of(&self, rows: &[VmRow]) -> Shape {
+        Shape {
+            rows: rows
+                .iter()
+                .map(|r| CardShape {
+                    path: r.bundle.path.clone(),
+                    name: r.name.clone(),
+                    phase: self.phase(r),
+                    config: cards::config_line(r),
+                    ssh: r.ssh.clone(),
+                    since: r.since,
+                    blocked: r.blocked.clone(),
+                })
+                .collect(),
+            columns: self.columns(),
+        }
+    }
+
+    /// Rebuild the cards and the sidebar's machine list.
+    fn rebuild(&self, rows: &[VmRow], columns: usize) {
         let mtm = self.mtm();
-        let list_ref = self.ivars().list.borrow();
-        let Some(list) = list_ref.as_ref() else {
+        let iv = self.ivars();
+        // Sidebar.
+        if let Some(list) = iv.sidebar_vms.borrow().as_ref() {
+            clear(list);
+            let mut picks = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                let dot = view::label(mtm, "●", 10.0, false);
+                dot.setTextColor(Some(&phase_colour(self.phase(row))));
+                let name = view::label(mtm, &row.name, 13.0, false);
+                let line = view::stack(mtm, false, 6.0, &[&dot, &name]);
+                let pick = Pick::new(mtm, self, Target::Vm(i), &line, 4.0);
+                pick.setToolTip(Some(&NSString::from_str(&cards::state_line(
+                    self.phase(row),
+                    row.since,
+                    now(),
+                ))));
+                list.addView_inGravity(&pick, NSStackViewGravity::Top);
+                view::same_width(&pick, list, 0.0);
+                picks.push(pick);
+            }
+            *iv.sidebar_rows.borrow_mut() = picks;
+        }
+        // Cards, `columns` abreast.
+        let Some(grid) = iv.grid.borrow().clone() else {
             return;
         };
-
-        for v in list.arrangedSubviews().iter() {
-            list.removeArrangedSubview(&v);
-            v.removeFromSuperview();
-        }
-        // Every card (and separator) spans the full list width, so the widest row
-        // sets the pace and status dots / action buttons line up across VMs.
-        let full_width = |v: &NSView| {
-            v.widthAnchor()
-                .constraintEqualToAnchor_constant(&list.widthAnchor(), -LIST_RIGHT_INSET)
-                .setActive(true);
-        };
-        for (i, row) in rows.iter().enumerate() {
-            let view = self.row_view(
-                mtm,
-                i,
-                row,
-                busy.contains(&row.bundle.path),
-                stopping.contains(&row.bundle.path),
-            );
-            list.addView_inGravity(&view, NSStackViewGravity::Top);
-            full_width(&view);
-            if i + 1 < rows.len() {
-                let sep = separator(mtm);
-                list.addView_inGravity(&sep, NSStackViewGravity::Top);
-                full_width(&sep);
+        clear(&grid);
+        let built: Vec<(Retained<Pick>, CardRefs)> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let refs = self.card(mtm, i, row);
+                (refs.card.clone(), refs)
+            })
+            .collect();
+        for chunk in built.chunks(columns) {
+            let mut views: Vec<Retained<NSView>> = chunk
+                .iter()
+                .map(|(c, _)| Retained::into_super(Retained::into_super(c.clone())))
+                .collect();
+            while views.len() < columns {
+                views.push(NSView::new(mtm));
             }
+            let refs: Vec<&NSView> = views.iter().map(|v| &**v).collect();
+            let line = view::equal_row(mtm, GAP, &refs);
+            grid.addView_inGravity(&line, NSStackViewGravity::Top);
+            view::same_width(&line, &grid, 0.0);
         }
-        if let Some(empty) = self.ivars().empty_label.borrow().as_ref() {
+        *iv.cards.borrow_mut() = built.into_iter().map(|(_, r)| r).collect();
+        if let Some(empty) = iv.empty_label.borrow().as_ref() {
             empty.setHidden(!rows.is_empty());
         }
+        self.show_selection();
     }
 
-    /// One VM row: `● | name / config·status / disks / ssh (copy) / [actions…]`.
-    fn row_view(
-        &self,
-        mtm: MainThreadMarker,
-        index: usize,
-        row: &VmRow,
-        busy: bool,
-        stopping: bool,
-    ) -> Retained<NSView> {
-        let outer = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-        outer.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        outer.setAlignment(NSLayoutAttribute::Top);
-        outer.setSpacing(8.0);
+    /// One VM's card: its picture beside its name and state, configuration, figures, and the
+    /// SSH command with the "…" menu and the main button.
+    fn card(&self, mtm: MainThreadMarker, index: usize, row: &VmRow) -> CardRefs {
+        let target: &AnyObject = self.as_ref();
+        let tag = index as isize;
+        let phase = self.phase(row);
+        let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
+        let picture = view::thumbnail(mtm, &row.name, frame.as_deref(), row.windowed);
 
-        let dot = NSTextField::labelWithString(&NSString::from_str("●"), mtm);
-        let dot_color = if row.broken {
-            NSColor::systemRedColor()
-        } else if row.running {
-            NSColor::systemGreenColor()
-        } else {
-            NSColor::tertiaryLabelColor()
-        };
-        dot.setTextColor(Some(&dot_color));
-        outer.addView_inGravity(&dot, NSStackViewGravity::Leading);
+        let name = view::label(mtm, &row.name, 14.0, true);
+        let state = view::secondary(mtm, "", 12.0);
+        let title = view::stack(mtm, false, 8.0, &[&name, &state]);
+        let config = view::secondary(mtm, &cards::config_line(row), 11.5);
+        let [held, cpu, disk] = cards::figures(row);
+        let (held_view, held_value) = view::figure(mtm, &held, "memory held");
+        let (cpu_view, cpu_value) = view::figure(mtm, &cpu, "CPU");
+        let (disk_view, disk_value) = view::figure(mtm, &disk, "disk");
+        disk_view.setToolTip(Some(&NSString::from_str(&format!(
+            "What the disks take on this Mac{}",
+            if row.disk_capacity > 0 {
+                format!(", of {} they can grow to", cards::bytes(row.disk_capacity))
+            } else {
+                String::new()
+            }
+        ))));
+        let numbers = view::stack(mtm, false, 18.0, &[&held_view, &cpu_view, &disk_view]);
+        numbers.setAlignment(NSLayoutAttribute::Top);
 
-        // Text lines anchor left (Width is NOT a valid stack alignment — it silently
-        // fell back to centering, which is what skewed rows against each other); the
-        // ssh and action rows get explicit full-width constraints below so their
-        // trailing content reaches the card's right edge.
-        let info = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-        info.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        info.setAlignment(NSLayoutAttribute::Leading);
-        info.setSpacing(3.0);
-        let info_wide = |v: &NSView| {
-            v.widthAnchor()
-                .constraintEqualToAnchor(&info.widthAnchor())
-                .setActive(true);
-        };
-
-        let name = NSTextField::labelWithString(&NSString::from_str(&row.name), mtm);
-        name.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-        info.addView_inGravity(&name, NSStackViewGravity::Top);
-
-        let mut status = row.summary.clone();
-        if busy {
-            status.push_str(" · working…");
-        } else if stopping {
-            status.push_str(" · stopping…");
-        } else if row.running {
-            status.push_str(&format!(" · running (pid {})", row.pid));
-        } else if row.suspended && !row.broken {
-            status.push_str(" · suspended");
-        } else if !row.broken {
-            status.push_str(" · stopped");
-        }
-        info.addView_inGravity(&small_label(mtm, &status), NSStackViewGravity::Top);
-
-        if !row.disks.is_empty() {
-            info.addView_inGravity(&small_label(mtm, &row.disks), NSStackViewGravity::Top);
-        }
-        if let Some(ssh) = &row.ssh {
-            // Right-aligned on its own line. A real command is itself the copy
-            // affordance: a borderless text button that copies on click (the action
-            // flips its title to "Copied ✓" for a moment).
-            let ssh_row = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-            ssh_row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-            ssh_row.setAlignment(NSLayoutAttribute::CenterY);
-            if ssh.starts_with("ssh ") {
-                let cmd = unsafe {
-                    NSButton::buttonWithTitle_target_action(
-                        &NSString::from_str(ssh),
-                        Some(self.as_ref()),
-                        Some(sel!(copySshClicked:)),
-                        mtm,
-                    )
-                };
+        let bottom = view::stack(mtm, false, 6.0, &[]);
+        match row.ssh.as_deref() {
+            Some(ssh) if ssh.starts_with("ssh ") => {
+                let cmd = view::button(mtm, target, ssh, sel!(copySshClicked:), tag);
                 cmd.setBordered(false);
-                cmd.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+                cmd.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
                 cmd.setContentTintColor(Some(&NSColor::linkColor()));
-                cmd.setToolTip(Some(&NSString::from_str("Click to copy")));
-                cmd.setTag(index as isize);
-                ssh_row.addView_inGravity(&cmd, NSStackViewGravity::Trailing);
-            } else {
-                ssh_row.addView_inGravity(&small_label(mtm, ssh), NSStackViewGravity::Trailing);
+                cmd.setToolTip(Some(&NSString::from_str(&format!("{ssh}\nClick to copy"))));
+                // A narrow card shortens the command before it gives up the buttons.
+                cmd.setContentCompressionResistancePriority_forOrientation(
+                    250.0,
+                    objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                );
+                cmd.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+                bottom.addView_inGravity(&cmd, NSStackViewGravity::Leading);
             }
-            info.addView_inGravity(&ssh_row, NSStackViewGravity::Top);
-            info_wide(&ssh_row);
+            // A port still to be assigned, or an address still to come, is not worth a line.
+            _ => {}
+        }
+        bottom.addView_inGravity(&view::spacer(mtm), NSStackViewGravity::Leading);
+        let more = view::icon_button(
+            mtm,
+            target,
+            "ellipsis.circle",
+            "More actions",
+            sel!(moreClicked:),
+            tag,
+        );
+        bottom.addView_inGravity(&more, NSStackViewGravity::Trailing);
+        if let Some(main) = self.main_button(mtm, row, phase, tag) {
+            bottom.addView_inGravity(&main, NSStackViewGravity::Trailing);
         }
 
-        // The action row: lifecycle icons leading, Settings…/trash trailing.
-        let actions = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-        actions.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        actions.setAlignment(NSLayoutAttribute::CenterY);
-        actions.setSpacing(6.0);
-        if busy {
-            actions.addView_inGravity(&small_label(mtm, "Working…"), NSStackViewGravity::Leading);
-        } else if row.broken {
-            let trash =
-                self.icon_button(mtm, "trash", "Move to Trash", sel!(deleteClicked:), index);
-            actions.addView_inGravity(&trash, NSStackViewGravity::Trailing);
-        } else if row.running {
-            if stopping {
-                // The graceful ladder is running: the second tap is the kill.
-                let force = self.icon_button(
-                    mtm,
-                    "bolt.fill",
-                    "Force Stop — kill immediately (shutdown in progress…)",
-                    sel!(forceStopClicked:),
-                    index,
-                );
-                actions.addView_inGravity(&force, NSStackViewGravity::Leading);
-            } else {
-                let stop = self.icon_button(
-                    mtm,
-                    "power",
-                    "Shut Down (then click again to force-kill)",
-                    sel!(stopClicked:),
-                    index,
-                );
-                actions.addView_inGravity(&stop, NSStackViewGravity::Leading);
-            }
-            let reset = self.icon_button(
-                mtm,
-                "arrow.counterclockwise",
-                "Reset (kill and start again)",
-                sel!(resetClicked:),
-                index,
-            );
-            actions.addView_inGravity(&reset, NSStackViewGravity::Leading);
-            if row.forward {
-                let ssh = self.icon_button(
-                    mtm,
-                    "network",
-                    "Move SSH to another host port (until the VM stops)",
-                    sel!(sshPortClicked:),
-                    index,
-                );
-                actions.addView_inGravity(&ssh, NSStackViewGravity::Trailing);
-            }
-            // Open while running too: the window shows the settings, and says they change once
-            // the VM is shut down.
-            actions.addView_inGravity(
-                &self.settings_button(mtm, index),
-                NSStackViewGravity::Trailing,
-            );
-        } else {
-            // A start that pre-flight already knows cannot work: leave the button visible so
-            // the row still reads as a VM, but disabled and carrying the reason. Clicking a
-            // control that silently does nothing is the bug this whole path exists to fix.
-            let start = match &row.blocked {
-                Some(why) => self.icon_button(
-                    mtm,
-                    "play.fill",
-                    &format!("Cannot start: {why}"),
-                    sel!(startClicked:),
-                    index,
-                ),
-                None if row.suspended => self.icon_button(
-                    mtm,
-                    "play.fill",
-                    "Resume the suspended session",
-                    sel!(startClicked:),
-                    index,
-                ),
-                None => self.icon_button(mtm, "play.fill", "Start", sel!(startClicked:), index),
-            };
-            start.setEnabled(row.blocked.is_none());
-            actions.addView_inGravity(&start, NSStackViewGravity::Leading);
-            // The way out of a session that cannot or should not resume (one suspended with
-            // different devices is refused every time): next to Start, since what it changes
-            // is what Start does.
-            if row.suspended {
-                let discard = self.icon_button(
-                    mtm,
-                    "xmark.circle",
-                    "Discard the suspended session (the next start boots fresh)",
-                    sel!(discardSuspendClicked:),
-                    index,
-                );
-                actions.addView_inGravity(&discard, NSStackViewGravity::Leading);
-            }
-            actions.addView_inGravity(
-                &self.settings_button(mtm, index),
-                NSStackViewGravity::Trailing,
-            );
-            let trash =
-                self.icon_button(mtm, "trash", "Move to Trash", sel!(deleteClicked:), index);
-            actions.addView_inGravity(&trash, NSStackViewGravity::Trailing);
-        }
-        info.addView_inGravity(&actions, NSStackViewGravity::Top);
-        info_wide(&actions);
-
-        // The info column absorbs the row's slack width: gravity areas never stretch
-        // their views on their own (hugging low alone did nothing), so pin info's
-        // trailing edge to the row's — that way the ssh command and the trailing
-        // action buttons reach the same right edge on every card.
+        let info = view::stack(mtm, true, 6.0, &[&title, &config, &numbers]);
+        info.addView_inGravity(&bottom, NSStackViewGravity::Top);
+        view::same_width(&bottom, &info, 0.0);
+        let body = view::stack(mtm, false, 12.0, &[&picture, &info]);
+        body.setAlignment(NSLayoutAttribute::Top);
         info.setContentHuggingPriority_forOrientation(
             1.0,
-            NSLayoutConstraintOrientation::Horizontal,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
         );
-        outer.addView_inGravity(&info, NSStackViewGravity::Leading);
         info.trailingAnchor()
-            .constraintEqualToAnchor(&outer.trailingAnchor())
+            .constraintEqualToAnchor(&body.trailingAnchor())
             .setActive(true);
-        Retained::into_super(outer)
+        let card = Pick::new(mtm, self, Target::Vm(index), &body, 12.0);
+        CardRefs {
+            card,
+            state,
+            figures: [held_value, cpu_value, disk_value],
+            held: held_view,
+        }
     }
 
-    /// An SF-symbol icon button with a tooltip (falls back to a title button if the
-    /// symbol is unavailable). `tag` = row index.
-    fn icon_button(
+    /// The card's one button: what a double click would do, or the way out of what is happening.
+    fn main_button(
         &self,
         mtm: MainThreadMarker,
-        symbol: &str,
-        tooltip: &str,
-        action: Sel,
-        tag: usize,
-    ) -> Retained<NSButton> {
-        let b = match NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(symbol),
-            Some(&NSString::from_str(tooltip)),
-        ) {
-            Some(img) => unsafe {
-                NSButton::buttonWithImage_target_action(
-                    &img,
-                    Some(self.as_ref()),
-                    Some(action),
-                    mtm,
-                )
-            },
-            None => unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(tooltip),
-                    Some(self.as_ref()),
-                    Some(action),
-                    mtm,
-                )
-            },
+        row: &VmRow,
+        phase: Phase,
+        tag: isize,
+    ) -> Option<Retained<NSButton>> {
+        let target: &AnyObject = self.as_ref();
+        let (title, action) = match phase {
+            Phase::Busy => {
+                let b = view::button(mtm, target, "Working…", sel!(startClicked:), tag);
+                b.setEnabled(false);
+                return Some(b);
+            }
+            Phase::Broken => ("Move to Trash…", sel!(deleteClicked:)),
+            Phase::Stopping => ("Force Stop", sel!(forceStopClicked:)),
+            Phase::Running | Phase::Parked if row.windowed => {
+                ("Show Window", sel!(showWindowClicked:))
+            }
+            Phase::Running | Phase::Parked => ("Shut Down", sel!(stopClicked:)),
+            Phase::Suspended => ("Resume", sel!(startClicked:)),
+            Phase::Stopped => ("Start", sel!(startClicked:)),
         };
-        b.setTag(tag as isize);
-        b.setToolTip(Some(&NSString::from_str(tooltip)));
-        b
+        let b = view::button(mtm, target, title, action, tag);
+        if action == sel!(startClicked:)
+            && let Some(why) = &row.blocked
+        {
+            // Visible but disabled, carrying the reason: clicking a control that silently does
+            // nothing is the bug this path exists to prevent.
+            b.setEnabled(false);
+            b.setToolTip(Some(&NSString::from_str(&format!("Cannot start: {why}"))));
+        }
+        Some(b)
     }
 
-    /// The Settings… button of row `index`.
-    fn settings_button(&self, mtm: MainThreadMarker, index: usize) -> Retained<NSButton> {
-        // SAFETY: standard target/action wiring; self outlives the center window.
-        let b = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Settings…"),
-                Some(self.as_ref()),
-                Some(sel!(settingsClicked:)),
-                mtm,
-            )
+    /// The figures that move every second, the window's summary, the library note and the
+    /// memory bar: updated without a rebuild.
+    fn update_in_place(&self, rows: &[VmRow]) {
+        let iv = self.ivars();
+        let now = now();
+        let phases: Vec<Phase> = rows.iter().map(|r| self.phase(r)).collect();
+        for ((c, row), &phase) in iv.cards.borrow().iter().zip(rows).zip(&phases) {
+            set_text(&c.state, &cards::state_line(phase, row.since, now));
+            for (label, text) in c.figures.iter().zip(cards::figures(row)) {
+                set_text(label, &text);
+            }
+            c.held
+                .setToolTip(Some(&NSString::from_str(&cards::memory_tip(row))));
+        }
+        if let Some(window) = iv.window.borrow().as_ref() {
+            let summary = cards::summary(&phases);
+            if window.subtitle().to_string() != summary {
+                window.setSubtitle(&NSString::from_str(&summary));
+            }
+        }
+        if let Some(note) = iv.library_note.borrow().as_ref() {
+            let used: u64 = rows.iter().map(|r| r.disk_used).sum();
+            let dir = vmlib::bundle::library_dir();
+            let home = std::env::var("HOME").unwrap_or_default();
+            let shown = match dir.strip_prefix(&home) {
+                Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
+                _ => dir.display().to_string(),
+            };
+            set_text(note, &format!("{shown} · {}", cards::bytes(used)));
+        }
+        if let Some(count) = iv.count_label.borrow().as_ref() {
+            set_text(count, &rows.len().to_string());
+        }
+        self.update_memory(rows);
+    }
+
+    fn update_memory(&self, rows: &[VmRow]) {
+        let iv = self.ivars();
+        let Some(slot) = iv.memory_slot.borrow().clone() else {
+            return;
         };
-        b.setTag(index as isize);
-        b
+        let Some((total, used)) = cards::mac_memory() else {
+            slot.setHidden(true);
+            return;
+        };
+        let holding: Vec<(usize, String, u64)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.running)
+            .filter_map(|(i, r)| {
+                let u = r.usage?;
+                (u.held_mib > 0).then(|| (i, r.name.clone(), u.held_mib * 1024 * 1024))
+            })
+            .collect();
+        let segments = cards::memory_bar(total, used, &holding);
+        let suspended: Vec<(String, u64)> = rows
+            .iter()
+            .filter(|r| r.suspended && !r.running)
+            .map(|r| (r.name.clone(), r.mem_max_mib))
+            .collect();
+        let note = cards::resume_note(&suspended);
+        // Rebuilt only when what it says changes: macOS's own count moves every second, the
+        // labels much less often.
+        let labels: Vec<cards::Segment> = segments
+            .iter()
+            .map(|s| cards::Segment {
+                share: (s.share * 200.0).round() / 200.0,
+                ..s.clone()
+            })
+            .collect();
+        let shown = Some((labels.clone(), note.clone()));
+        if *iv.memory_shown.borrow() == shown {
+            return;
+        }
+        *iv.memory_shown.borrow_mut() = shown;
+        clear(&slot);
+        let mtm = self.mtm();
+        let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+        let title = view::label(mtm, "Your Mac's memory", 13.0, true);
+        let about = view::secondary(
+            mtm,
+            &format!(
+                "{} · machines grow into the free part and give it back",
+                cards::bytes(total)
+            ),
+            12.0,
+        );
+        let head = view::stack(mtm, false, 10.0, &[&title, &about]);
+        let bar = view::memory_bar(mtm, &labels, &names);
+        let inner = view::stack(mtm, true, 10.0, &[&head, &bar]);
+        if let Some(note) = note {
+            let n = view::secondary(mtm, &note, 11.5);
+            inner.addView_inGravity(&n, NSStackViewGravity::Top);
+        }
+        view::same_width(&bar, &inner, 0.0);
+        let boxed = NSBox::new(mtm);
+        view::hold(&boxed, &inner, 14.0, 12.0);
+        view::style_card(&boxed, false);
+        slot.addView_inGravity(&boxed, NSStackViewGravity::Top);
+        view::same_width(&boxed, &slot, 0.0);
+        slot.setHidden(false);
+    }
+
+    /// A suspended VM's saved frame, decoded once per version of the file.
+    fn frame(&self, path: &Path) -> Option<Retained<NSImage>> {
+        let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+        let mut frames = self.ivars().frames.borrow_mut();
+        if let Some((at, img)) = frames.get(path)
+            && *at == modified
+        {
+            return Some(img.clone());
+        }
+        let img =
+            NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))?;
+        frames.insert(path.to_path_buf(), (modified, img.clone()));
+        Some(img)
     }
 
     /// Show `row`'s Settings window, opening it if it is not open yet.
@@ -897,10 +1387,20 @@ impl CenterController {
         }
     }
 
-    /// The row a clicked button belongs to (its `tag` indexes the applied snapshot).
-    fn row_for(&self, sender: &NSButton) -> Option<VmRow> {
-        let idx = usize::try_from(sender.tag()).ok()?;
-        self.ivars().rows.borrow().get(idx).cloned()
+    /// The VM a sender acts on: the one in its `tag`, or the selection for a tag of -1 (the
+    /// main menu's Machine items).
+    fn row_for(&self, sender: &AnyObject) -> Option<VmRow> {
+        // SAFETY: every sender here is an NSControl or an NSMenuItem, both of which have `tag`.
+        let tag: isize = unsafe { msg_send![sender, tag] };
+        let rows = self.ivars().rows.borrow();
+        match usize::try_from(tag) {
+            Ok(i) => rows.get(i).cloned(),
+            Err(_) => {
+                let selected = self.ivars().selected.borrow();
+                let path = selected.as_ref()?;
+                rows.iter().find(|r| &r.bundle.path == path).cloned()
+            }
+        }
     }
 
     fn alert(&self, title: &str, text: &str) {
@@ -1209,17 +1709,36 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-fn small_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
-    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    l
+/// Empty a stack view.
+fn clear(stack: &NSStackView) {
+    for v in stack.arrangedSubviews().iter() {
+        stack.removeArrangedSubview(&v);
+        v.removeFromSuperview();
+    }
 }
 
-fn separator(mtm: MainThreadMarker) -> Retained<NSView> {
-    let sep = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, 0.0, 100.0, 1.0));
-    sep.setBoxType(NSBoxType::Separator);
-    Retained::into_super(sep)
+/// Set a label's text only when it changes, so an unchanged figure costs no redraw.
+fn set_text(label: &NSTextField, text: &str) {
+    if label.stringValue().to_string() != text {
+        label.setStringValue(&NSString::from_str(text));
+    }
+}
+
+/// Now, in Unix seconds.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The sidebar dot's colour for a VM's phase.
+fn phase_colour(phase: Phase) -> Retained<NSColor> {
+    match phase {
+        Phase::Broken => NSColor::systemRedColor(),
+        Phase::Running | Phase::Stopping | Phase::Busy => NSColor::systemGreenColor(),
+        Phase::Parked | Phase::Suspended => NSColor::systemOrangeColor(),
+        Phase::Stopped => NSColor::tertiaryLabelColor(),
+    }
 }
 
 /// Move a path to the macOS Trash (recoverable — the UI never hard-deletes).

@@ -16,12 +16,14 @@
 //! name, summary, per-row action buttons) rebuilt only when the model snapshot
 //! changes, refreshed by a 1 s timer. No table-view data sources, no daemon.
 
+mod cards;
 mod controller;
 mod live;
 mod model;
 mod settings;
 mod settings_window;
 mod spawn;
+mod view;
 
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -216,16 +218,15 @@ pub fn run() -> ! {
     edit_item.setSubmenu(Some(&edit_menu));
     app.setMainMenu(Some(&menubar));
 
-    // Size the first-launch window to the library (≈116 pt per row + chrome) so a
-    // small library doesn't open into mostly empty space; afterwards the frame
-    // autosave restores whatever size/position the user chose.
-    let vms = crate::vmlib::bundle::list().map(|v| v.len()).unwrap_or(0);
-    let height = (90.0 + 116.0 * vms.max(1) as f64).clamp(240.0, 640.0);
-    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(560.0, height));
+    // A first launch opens two cards abreast with room for a few rows; afterwards the frame
+    // autosave restores whatever size and position the user chose.
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1000.0, 640.0));
+    // Full-size content: the sidebar runs up under the title bar, as in Finder and Mail.
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable;
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -238,11 +239,16 @@ pub fn run() -> ! {
     // The window outlives every scope here (the controller retains it); created
     // outside a window controller, so opt out of release-when-closed.
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setTitle(&NSString::from_str("Limina"));
+    window.setTitle(&NSString::from_str("Machines"));
+    window.setContentMinSize(NSSize::new(560.0, 360.0));
     window.center();
-    window.setFrameAutosaveName(&NSString::from_str("LiminaCenterWindow"));
 
     let controller = CenterController::new(mtm, &window);
+    // After the controller: it sets the content view controller, which sizes the window.
+    // A new autosave name: frames saved for the old single-column list are far too narrow.
+    window.setFrameAutosaveName(&NSString::from_str("LiminaMachinesWindow"));
+    menubar.insertItem_atIndex(&controller.file_menu(mtm), 1);
+    menubar.insertItem_atIndex(&controller.machine_menu(mtm), 3);
     app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     controller.refresh(true);
     window.makeKeyAndOrderFront(None);
