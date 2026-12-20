@@ -951,6 +951,15 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         Err(vmm::builder::StartMicrovmError::Internal(vmm::Error::RestoreRefused(_))) => {
             crate::exit_flushing_logs(WORKER_EXIT_RESTORE_REFUSED)
         }
+        // Any other failure to build a restoring VM is a snapshot this machine cannot take: other
+        // vCPUs or memory than it was saved with, or a damaged file. The guest has not run, so
+        // its disk is as the suspend left it and the snapshot is still good for a resume with
+        // the hardware it was saved with: refuse, so the supervisor keeps it and the user is
+        // told, rather than exiting as a crash that costs them the session.
+        Err(e) if spec.restore_file.is_some() => {
+            log::error!("restore refused: the snapshot cannot be restored into this VM: {e:?}");
+            crate::exit_flushing_logs(WORKER_EXIT_RESTORE_REFUSED)
+        }
         Err(e) => return Err(anyhow!("build_microvm: {e:?}")),
     };
     if let Some(path) = &spec.restore_file {

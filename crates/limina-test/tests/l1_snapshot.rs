@@ -551,3 +551,94 @@ fn l1_resume_into_different_devices_is_refused_and_keeps_the_snapshot() {
     assert!(kept, "the refused snapshot must be back at {snap:?}\n{log}");
     assert!(!left_consumed, "no .consumed copy may be left behind");
 }
+
+/// A snapshot holds the vCPUs and memory it was taken with, and libkrun cannot restore it into
+/// others: the worker fails in `build_microvm` before the guest runs. That must be a refused
+/// resume like a device mismatch, keeping the snapshot so resuming with the saved hardware
+/// still works, not a crash that deletes the user's session (a vCPU count changed while the VM
+/// was suspended once did exactly that, with nothing said).
+#[test]
+fn l1_resume_with_other_vcpus_is_refused_and_keeps_the_snapshot() {
+    if !limina_test::require_hvf_or_skip(
+        "l1_resume_with_other_vcpus_is_refused_and_keeps_the_snapshot",
+    ) {
+        return;
+    }
+    let base = |cpus| {
+        let mut c = GuestConfig::l1_from_env()
+            .expect("resolving L1 guest config")
+            .append_cmdline("limina.counter")
+            .with_supervisor_log();
+        c.cpus = cpus;
+        c.ram_mib = 512;
+        c
+    };
+
+    let suspend_cfg = base(2)
+        .with_snapshot()
+        .with_env("LIMINA_RAW_SNAPSHOT_SEAM", "1");
+    let mut g1 = Guest::boot(&suspend_cfg).expect("spawning the first limina supervisor");
+    g1.wait_for("LIMINA_COUNTER_READY", Duration::from_secs(20))
+        .expect("counter guest did not reach userspace");
+    g1.snapshot().expect("triggering the snapshot");
+    let outcome = g1
+        .wait_supervisor_exit(Duration::from_secs(30))
+        .expect("supervisor did not exit after the snapshot trigger");
+    assert_eq!(outcome.code, Some(126), "the first VM should suspend");
+    let snap = std::env::temp_dir().join(format!("limina-vcpus-{}.bin", std::process::id()));
+    std::fs::copy(g1.snapshot_path().expect("snapshot path configured"), &snap)
+        .expect("copying the snapshot out of the suspended VM's scratch");
+    drop(g1);
+    assert_refused_and_kept(base(3).restore_from(&snap), &snap);
+}
+
+/// A snapshot the worker cannot read at all (a damaged file) is refused the same way: the user
+/// is told and decides, rather than the session vanishing with nothing said.
+#[test]
+fn l1_resume_from_a_damaged_snapshot_is_refused_and_keeps_it() {
+    if !limina_test::require_hvf_or_skip(
+        "l1_resume_from_a_damaged_snapshot_is_refused_and_keeps_it",
+    ) {
+        return;
+    }
+    let snap = std::env::temp_dir().join(format!("limina-damaged-{}.bin", std::process::id()));
+    std::fs::write(
+        &snap,
+        (0..4096u32)
+            .map(|i| i.wrapping_mul(2654435761) as u8)
+            .collect::<Vec<u8>>(),
+    )
+    .expect("writing the damaged snapshot");
+    let mut cfg = GuestConfig::l1_from_env()
+        .expect("resolving L1 guest config")
+        .with_supervisor_log();
+    cfg.cpus = 2;
+    cfg.ram_mib = 512;
+    assert_refused_and_kept(cfg.restore_from(&snap), &snap);
+}
+
+/// Resume `cfg` from `snap` and require the refusal: exit 124, the refusal in the log, the
+/// snapshot back at its own name and no `.consumed` copy left. Cleans `snap` up either way.
+fn assert_refused_and_kept(cfg: GuestConfig, snap: &std::path::Path) {
+    let consumed = snap.with_extension("bin.consumed");
+    let mut g = Guest::boot(&cfg).expect("spawning the resuming supervisor");
+    let outcome = g.wait_supervisor_exit(Duration::from_secs(60));
+    let log = g.supervisor_log();
+    let kept = snap.exists();
+    let left_consumed = consumed.exists();
+    let _ = std::fs::remove_file(snap);
+    let _ = std::fs::remove_file(&consumed);
+
+    let outcome = outcome.unwrap_or_else(|e| panic!("the resume was not refused: {e}\n{log}"));
+    assert_eq!(
+        outcome.code,
+        Some(124),
+        "the supervisor should exit 'restore refused' (124); got {outcome:?}\n{log}"
+    );
+    assert!(
+        log.contains("resume refused"),
+        "no refusal in the log:\n{log}"
+    );
+    assert!(kept, "the refused snapshot must be back at {snap:?}\n{log}");
+    assert!(!left_consumed, "no .consumed copy may be left behind");
+}

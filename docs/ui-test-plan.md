@@ -237,13 +237,10 @@ a field) to another port: `limina ssh-port "<name>"` prints it, the copied comma
 old port refuses connections.
 
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
-suspended machine Memory pages and Machine (Advanced) are disabled with "Locked while the VM is
-suspended", the name can change, and Resume afterwards restores the session (marker check). With a
-TPM reset armed, suspending or starting the machine disarms it and `tpm.state` survives.
-**Undecided:** Virtual CPUs and Memory stay editable while suspended. Saving a new vCPU count and
-then resuming makes the worker refuse the snapshot (`build_microvm: Internal(Snapshot)`), the
-session is deleted, and the card goes to Stopped with nothing said. Run this on a scratch machine
-only; the user decides whether those controls lock or the resume uses the session's own hardware.
+suspended machine Virtual CPUs, Memory, Memory pages and Machine are disabled, each with "Locked
+while the VM is suspended", and show the saved values; the name and the reclaim settings can
+still change, and Resume afterwards restores the session (marker check). With a TPM reset armed,
+suspending or starting the machine disarms it and `tpm.state` survives.
 
 ### D. Broken machines
 
@@ -273,10 +270,12 @@ nothing else on the card mentions it.
 **D4. A saved frame that is not an image.** Bad Frame is Suspended with the tinted tile in place of
 a picture.
 
-**D5. A session that cannot be restored.** Resume Bad Snapshot. The worker refuses it
-(`snapshot: bad magic` in the log), `snapshot.bin` is gone, and the next Start is a cold boot.
-**Undecided:** the card goes from Suspended to Stopped with nothing said; whether the user is told,
-and whether the snapshot is kept aside rather than deleted.
+**D5. A session that cannot be restored.** Resume Bad Snapshot. The worker refuses it (`restore
+refused: … bad magic` in the log) and `snapshot.bin` stays where it was. The VM window says
+"“Bad Snapshot” can't resume" with the reason and what to do; after OK the control center reports
+the same failure, and the card is back to Suspended. Discard Suspended Session…, then Start, is a
+cold boot. A hand-edited `vm.toml` with another vCPU count than the session's is refused the same
+way, and the session is kept.
 
 **D6. Move to Trash.** Move Bad Toml to the Trash: the alert names it, the bundle leaves the
 library for the user's own `~/.Trash`, its card goes, and nothing outside the bundle is touched.
