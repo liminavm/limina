@@ -744,6 +744,7 @@ impl Inner {
                 .mem_total_kib
                 .saturating_sub(report.mem_available_kib);
             *self.guest_mem_in_use.lock().unwrap() = Some((Instant::now(), used));
+            crate::runtime_ctl::note_guest_mem_in_use(used);
         }
     }
 

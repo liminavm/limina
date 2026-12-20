@@ -27,6 +27,12 @@
 //! an interface vmnet will not take, say. It is the one way to reach a bridged guest, whose address
 //! the LAN's DHCP server hands out; `limina address` is its command-line client.
 //!
+//! `mem-held-mib`, `mem-in-use-mib` and `cpu-permille` say what the VM costs the Mac right now,
+//! sampled every [`USAGE_EVERY`]: the worker's physical footprint (what Activity Monitor bills it),
+//! the memory Linux says it is using (`none` until a guest reports it), and the worker's CPU in
+//! thousandths of the whole Mac. All three are absent while there is no worker (parked, or between
+//! a reset's two workers), and from a supervisor too old to report them.
+//!
 //! `ssh-port none` means the VM has no network with a forward, or it is not up yet. `parked yes`
 //! means the guest is suspended and its window is waiting for a play click: the supervisor is
 //! still up, but there is no worker behind it. After `watch`
@@ -80,6 +86,12 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a push may block on a watcher that stopped reading before it is dropped.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How often the usage lines are sampled. Matches the control center's own refresh pace.
+pub const USAGE_EVERY: Duration = Duration::from_secs(2);
+
+/// How long the guest's own memory reading stays good: a few of its reports.
+const GUEST_MEM_FRESH: Duration = Duration::from_secs(30);
+
 /// The VM's SSH forward, once `run_vm` has started one.
 static FORWARD: Mutex<Option<SshForward>> = Mutex::new(None);
 
@@ -94,6 +106,12 @@ static ADDRESS: Mutex<GuestAddress> = Mutex::new(GuestAddress::None);
 
 /// The run's boot disk, canonicalized: what `limina <verb> <disk>` matches a run by.
 static DISK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// What the VM costs the Mac, as the sampler last saw it.
+static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
+
+/// The memory the guest last said it uses, in KiB, and when.
+static GUEST_MEM: Mutex<Option<(std::time::Instant, u64)>> = Mutex::new(None);
 
 /// Connections that sent `watch`, each owed every change.
 static WATCHERS: Mutex<Vec<UnixStream>> = Mutex::new(Vec::new());
@@ -215,6 +233,17 @@ impl GuestAddress {
     }
 }
 
+/// What a running VM costs the Mac.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// The worker's physical footprint, MiB.
+    pub held_mib: u64,
+    /// What Linux says it is using, MiB; `None` until a guest reports it.
+    pub in_use_mib: Option<u64>,
+    /// The worker's CPU since the previous sample, in thousandths of the whole Mac.
+    pub cpu_permille: u32,
+}
+
 /// A running VM as its supervisor reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Info {
@@ -226,6 +255,8 @@ pub struct Info {
     pub parked: bool,
     /// The address the guest's NIC holds. A supervisor too old to say reads as none.
     pub address: GuestAddress,
+    /// What it costs the Mac; `None` without a worker, or from a supervisor too old to say.
+    pub usage: Option<Usage>,
 }
 
 impl Info {
@@ -234,18 +265,28 @@ impl Info {
             ssh_port: lock(&FORWARD).as_ref().map(SshForward::port),
             parked: PARKED.load(std::sync::atomic::Ordering::SeqCst),
             address: lock(&ADDRESS).clone(),
+            usage: *lock(&USAGE),
         }
     }
 
     fn to_lines(&self) -> Vec<String> {
-        vec![
+        let mut lines = vec![
             match self.ssh_port {
                 Some(p) => format!("ssh-port {p}"),
                 None => "ssh-port none".into(),
             },
             format!("parked {}", if self.parked { "yes" } else { "no" }),
             format!("address {}", self.address.word()),
-        ]
+        ];
+        if let Some(u) = self.usage {
+            lines.push(format!("mem-held-mib {}", u.held_mib));
+            lines.push(match u.in_use_mib {
+                Some(m) => format!("mem-in-use-mib {m}"),
+                None => "mem-in-use-mib none".into(),
+            });
+            lines.push(format!("cpu-permille {}", u.cpu_permille));
+        }
+        lines
     }
 
     /// Fold one report line in. Lines this build does not know are skipped, so a newer
@@ -257,6 +298,14 @@ impl Info {
             self.parked = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("address ") {
             self.address = GuestAddress::parse(v);
+        } else if let Some(v) = line.strip_prefix("mem-held-mib ") {
+            // A report starts afresh: one without usage lines leaves `usage` as `None`.
+            self.usage.get_or_insert_with(Usage::default).held_mib = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("mem-in-use-mib ") {
+            self.usage.get_or_insert_with(Usage::default).in_use_mib = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("cpu-permille ") {
+            self.usage.get_or_insert_with(Usage::default).cpu_permille =
+                v.trim().parse().unwrap_or(0);
         }
     }
 
@@ -375,6 +424,71 @@ fn report() -> Vec<String> {
         lines.push(format!("disk {}", disk.display()));
     }
     lines
+}
+
+/// Note the memory the guest says it uses (total less available), for the next usage sample.
+pub fn note_guest_mem_in_use(kib: u64) {
+    *lock(&GUEST_MEM) = Some((std::time::Instant::now(), kib));
+}
+
+/// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
+/// lifetime, telling every watcher when it changes.
+pub fn sample_usage() {
+    let spawned = std::thread::Builder::new()
+        .name("runtime-usage".into())
+        .spawn(|| {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+            let mut last: Option<(i32, std::time::Instant, Duration)> = None;
+            loop {
+                let pid = crate::supervisor::worker_pid();
+                let now = std::time::Instant::now();
+                let usage = (pid > 0)
+                    .then(|| {
+                        let held = crate::vcpu_policy::process_footprint(pid)?;
+                        let cpu = crate::vcpu_policy::process_cpu_time(pid)?;
+                        let permille = match last {
+                            Some((p, at, was)) if p == pid => {
+                                cpu_permille(cpu.saturating_sub(was), now - at, cores)
+                            }
+                            _ => 0,
+                        };
+                        last = Some((pid, now, cpu));
+                        let in_use = lock(&GUEST_MEM)
+                            .filter(|(at, _)| at.elapsed() < GUEST_MEM_FRESH)
+                            .map(|(_, kib)| kib / 1024);
+                        Some(Usage {
+                            held_mib: held / (1024 * 1024),
+                            in_use_mib: in_use,
+                            cpu_permille: permille,
+                        })
+                    })
+                    .flatten();
+                let changed = {
+                    let mut was = lock(&USAGE);
+                    let changed = *was != usage;
+                    *was = usage;
+                    changed
+                };
+                if changed {
+                    push();
+                }
+                std::thread::sleep(USAGE_EVERY);
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("runtime: no usage reports for this run: {e}");
+    }
+}
+
+/// `used` CPU over `over` wall time, in thousandths of `cores` cores.
+fn cpu_permille(used: Duration, over: Duration, cores: u32) -> u32 {
+    let wall = over.as_secs_f64() * f64::from(cores.max(1));
+    if wall <= 0.0 {
+        return 0;
+    }
+    ((used.as_secs_f64() / wall) * 1000.0)
+        .round()
+        .clamp(0.0, 1000.0) as u32
 }
 
 /// Publish whether the window is parked on a suspended guest (and tell every watcher).
@@ -874,11 +988,13 @@ pub(crate) mod tests {
                 ssh_port: Some(2223),
                 parked: false,
                 address: GuestAddress::At(Ipv4Addr::new(192, 168, 13, 77)),
+                usage: None,
             },
             Info {
                 ssh_port: None,
                 parked: true,
                 address: GuestAddress::None,
+                usage: None,
             },
             Info {
                 ssh_port: None,
@@ -886,6 +1002,7 @@ pub(crate) mod tests {
                 address: GuestAddress::Failed(
                     "vmnet_start_interface failed with VMNET_NOT_AUTHORIZED (1010)".into(),
                 ),
+                usage: None,
             },
         ] {
             let lines = info.to_lines();
@@ -897,6 +1014,47 @@ pub(crate) mod tests {
         assert_eq!(Identity::from_lines(["parked no"]).disk, None);
         let newer = ["vcpus 4", "ssh-port 2400"];
         assert_eq!(Info::from_lines(newer).ssh_port, Some(2400));
+        assert_eq!(
+            Info::from_lines(newer).usage,
+            None,
+            "no usage lines, no usage"
+        );
+    }
+
+    #[test]
+    fn usage_survives_the_wire() {
+        for usage in [
+            Usage {
+                held_mib: 5222,
+                in_use_mib: Some(3400),
+                cpu_permille: 70,
+            },
+            Usage {
+                held_mib: 812,
+                in_use_mib: None,
+                cpu_permille: 0,
+            },
+        ] {
+            let info = Info {
+                usage: Some(usage),
+                ..Info::default()
+            };
+            let lines = info.to_lines();
+            assert_eq!(Info::from_lines(lines.iter().map(String::as_str)), info);
+        }
+    }
+
+    #[test]
+    fn cpu_is_a_share_of_the_whole_mac() {
+        let s = Duration::from_secs;
+        assert_eq!(cpu_permille(s(2), s(2), 10), 100, "one core of ten");
+        assert_eq!(cpu_permille(s(20), s(2), 10), 1000, "every core");
+        assert_eq!(cpu_permille(s(0), s(2), 10), 0);
+        assert_eq!(
+            cpu_permille(s(1), Duration::ZERO, 10),
+            0,
+            "no time, no reading"
+        );
     }
 
     #[test]

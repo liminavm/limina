@@ -118,7 +118,7 @@ struct HostCpu {
 /// Works on another process we own with no privileges and no entitlement — the same call
 /// `limina-test` already uses to read the worker's `phys_footprint`. `None` when the process is
 /// gone or the call fails, which the policy treats as "no host signal" rather than as idle.
-fn process_cpu_time(pid: libc::pid_t) -> Option<Duration> {
+pub(crate) fn process_cpu_time(pid: libc::pid_t) -> Option<Duration> {
     // SAFETY: zeroed POD; proc_pid_rusage fills it. The buffer arg is `rusage_info_t` (a void*
     // alias), so the concrete struct is cast to it, exactly as elsewhere in the tree.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
@@ -137,6 +137,21 @@ fn process_cpu_time(pid: libc::pid_t) -> Option<Duration> {
     Some(Duration::from_nanos(
         crate::window::vsync::Timebase::host().ns_from_ticks(ticks),
     ))
+}
+
+/// The process's physical footprint in bytes (Activity Monitor's "Memory"), via
+/// `proc_pid_rusage`. `None` when the process is gone or the call fails.
+pub(crate) fn process_footprint(pid: libc::pid_t) -> Option<u64> {
+    // SAFETY: as in `process_cpu_time`.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V2,
+            &mut info as *mut libc::rusage_info_v2 as *mut libc::rusage_info_t,
+        )
+    };
+    (rc == 0).then_some(info.ri_phys_footprint)
 }
 
 /// The shortest interval between two host CPU readings that yields a usable rate. Shorter than

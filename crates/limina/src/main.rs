@@ -2004,6 +2004,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     if let Err(e) = runtime_ctl::serve() {
         log::warn!("runtime: no runtime socket for this run: {e:#}");
     }
+    runtime_ctl::sample_usage();
 
     // Balloon control (M6): an explicit socket path wins (the harness drives it); else a link
     // when --memory is given.
