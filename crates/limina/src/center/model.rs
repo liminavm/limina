@@ -87,7 +87,10 @@ pub fn snapshot() -> Vec<VmRow> {
             let live = if running { live::info(pid) } else { None };
             let suspended = !running && b.snapshot_bin().exists();
             let parked = live.as_ref().is_some_and(|i| i.parked);
-            let since = if running {
+            // A parked VM is suspended for the user, whatever its supervisor's age.
+            let since = if parked {
+                modified(&b.snapshot_bin())
+            } else if running {
                 process_start(pid)
             } else if suspended {
                 modified(&b.snapshot_bin())
@@ -247,7 +250,7 @@ fn disk_bytes(bundle: &bundle::VmBundle, cfg: &schema::VmConfig) -> (u64, u64) {
 }
 
 /// When `path` was last written, in Unix seconds.
-fn modified(path: &std::path::Path) -> Option<i64> {
+pub(super) fn modified(path: &std::path::Path) -> Option<i64> {
     let t = std::fs::metadata(path).ok()?.modified().ok()?;
     let secs = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     i64::try_from(secs).ok()

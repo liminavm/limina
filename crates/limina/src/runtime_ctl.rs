@@ -28,10 +28,13 @@
 //! the LAN's DHCP server hands out; `limina address` is its command-line client.
 //!
 //! `mem-held-mib`, `mem-in-use-mib` and `cpu-permille` say what the VM costs the Mac right now,
-//! sampled every [`USAGE_EVERY`]: the worker's physical footprint (what Activity Monitor bills it),
-//! the memory Linux says it is using (`none` until a guest reports it), and the worker's CPU in
-//! thousandths of the whole Mac. All three are absent while there is no worker (parked, or between
-//! a reset's two workers), and from a supervisor too old to report them.
+//! sampled every [`USAGE_EVERY`]: the physical footprint of the worker and its helpers (a Metal
+//! transport's GPU host) — what Activity Monitor bills them —
+//! the memory Linux says it is using (`none` until a guest reports it), and their CPU in
+//! thousandths of the whole Mac. While there is no worker (parked, or between a reset's two
+//! workers) the report says `mem-held-mib none` and leaves the other two out: a watcher folds
+//! pushes into what it already has, so usage that ends has to be said to have ended. A supervisor
+//! too old to report usage sends none of the three.
 //!
 //! `ssh-port none` means the VM has no network with a forward, or it is not up yet. `parked yes`
 //! means the guest is suspended and its window is waiting for a play click: the supervisor is
@@ -67,6 +70,7 @@
 //! Like the debug socket it is reachable by any process of the same user. Moving the SSH forward
 //! binds a different loopback port on the host; the guest and its network are untouched.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -285,6 +289,8 @@ impl Info {
                 None => "mem-in-use-mib none".into(),
             });
             lines.push(format!("cpu-permille {}", u.cpu_permille));
+        } else {
+            lines.push("mem-held-mib none".into());
         }
         lines
     }
@@ -299,8 +305,11 @@ impl Info {
         } else if let Some(v) = line.strip_prefix("address ") {
             self.address = GuestAddress::parse(v);
         } else if let Some(v) = line.strip_prefix("mem-held-mib ") {
-            // A report starts afresh: one without usage lines leaves `usage` as `None`.
-            self.usage.get_or_insert_with(Usage::default).held_mib = v.trim().parse().unwrap_or(0);
+            // `none`: the worker is gone, and with it whatever usage a watcher last folded in.
+            match v.trim().parse() {
+                Ok(held) => self.usage.get_or_insert_with(Usage::default).held_mib = held,
+                Err(_) => self.usage = None,
+            }
         } else if let Some(v) = line.strip_prefix("mem-in-use-mib ") {
             self.usage.get_or_insert_with(Usage::default).in_use_mib = v.trim().parse().ok();
         } else if let Some(v) = line.strip_prefix("cpu-permille ") {
@@ -433,26 +442,60 @@ pub fn note_guest_mem_in_use(kib: u64) {
 
 /// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
 /// lifetime, telling every watcher when it changes.
+/// The direct children of `pid`.
+fn child_pids(pid: i32) -> Vec<i32> {
+    let mut pids = vec![0 as libc::pid_t; 64];
+    // SAFETY: the buffer is as large as we say; the call fills at most that many pids.
+    let n = unsafe {
+        libc::proc_listchildpids(
+            pid,
+            pids.as_mut_ptr().cast(),
+            (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    // Counts pids on macOS, despite the man page's bytes.
+    pids.truncate(usize::try_from(n).unwrap_or(0).min(pids.len()));
+    pids.retain(|&p| p > 0);
+    pids
+}
+
 pub fn sample_usage() {
     let spawned = std::thread::Builder::new()
         .name("runtime-usage".into())
         .spawn(|| {
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
-            let mut last: Option<(i32, std::time::Instant, Duration)> = None;
+            // Each process's CPU time at the last sample: one that appears between two counts
+            // only from its first sample, not with all it used before.
+            let mut last: Option<(std::time::Instant, HashMap<i32, Duration>)> = None;
             loop {
                 let pid = crate::supervisor::worker_pid();
                 let now = std::time::Instant::now();
                 let usage = (pid > 0)
                     .then(|| {
                         let held = crate::vcpu_policy::process_footprint(pid)?;
-                        let cpu = crate::vcpu_policy::process_cpu_time(pid)?;
-                        let permille = match last {
-                            Some((p, at, was)) if p == pid => {
-                                cpu_permille(cpu.saturating_sub(was), now - at, cores)
+                        crate::vcpu_policy::process_cpu_time(pid)?;
+                        // The worker's helpers (a Metal transport's GPU host) are this VM's too.
+                        let procs: Vec<i32> = std::iter::once(pid).chain(child_pids(pid)).collect();
+                        let held = held
+                            + procs[1..]
+                                .iter()
+                                .filter_map(|&c| crate::vcpu_policy::process_footprint(c))
+                                .sum::<u64>();
+                        let times: HashMap<i32, Duration> = procs
+                            .iter()
+                            .filter_map(|&p| Some((p, crate::vcpu_policy::process_cpu_time(p)?)))
+                            .collect();
+                        let permille = match &last {
+                            Some((at, was)) => {
+                                let used = times
+                                    .iter()
+                                    .filter_map(|(p, t)| Some(t.saturating_sub(*was.get(p)?)))
+                                    .sum();
+                                cpu_permille(used, now - *at, cores)
                             }
-                            _ => 0,
+                            None => 0,
                         };
-                        last = Some((pid, now, cpu));
+                        last = Some((now, times));
                         let in_use = lock(&GUEST_MEM)
                             .filter(|(at, _)| at.elapsed() < GUEST_MEM_FRESH)
                             .map(|(_, kib)| kib / 1024);
@@ -463,6 +506,9 @@ pub fn sample_usage() {
                         })
                     })
                     .flatten();
+                if usage.is_none() {
+                    last = None;
+                }
                 let changed = {
                     let mut was = lock(&USAGE);
                     let changed = *was != usage;
@@ -1042,6 +1088,29 @@ pub(crate) mod tests {
             let lines = info.to_lines();
             assert_eq!(Info::from_lines(lines.iter().map(String::as_str)), info);
         }
+    }
+
+    /// A watcher folds each push into the report it already holds, so a VM that parks must
+    /// lose its usage there too, not keep the last figures the worker gave.
+    #[test]
+    fn a_watcher_forgets_usage_when_the_worker_goes() {
+        let running = Info {
+            usage: Some(Usage {
+                held_mib: 5222,
+                in_use_mib: Some(3400),
+                cpu_permille: 70,
+            }),
+            ..Info::default()
+        };
+        let parked = Info {
+            parked: true,
+            ..Info::default()
+        };
+        let mut held = Info::from_lines(running.to_lines().iter().map(String::as_str));
+        for line in parked.to_lines() {
+            held.apply(&line);
+        }
+        assert_eq!(held, parked);
     }
 
     #[test]

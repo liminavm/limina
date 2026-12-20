@@ -96,8 +96,9 @@ struct CardShape {
     phase: Phase,
     config: String,
     ssh: Option<String>,
-    /// When its state began: a suspended VM's picture is saved with it.
     since: Option<i64>,
+    /// The saved frame and when it was written: it can land after the card is drawn.
+    frame: Option<(PathBuf, Option<i64>)>,
     blocked: Option<String>,
 }
 
@@ -1000,6 +1001,7 @@ impl CenterController {
             self.sync_settings(rows);
         }
         let force = fresh.is_some() && iv.force_next.take();
+        let new = fresh.is_some();
         let snap = fresh.unwrap_or_else(|| iv.rows.borrow().clone());
         // A bundle that is no longer running is done "stopping".
         iv.stopping
@@ -1017,11 +1019,16 @@ impl CenterController {
 
         *iv.rows.borrow_mut() = snap.clone();
         let shape = self.shape_of(&snap);
-        if force || iv.shape.borrow().as_ref() != Some(&shape) {
+        let rebuilt = force || iv.shape.borrow().as_ref() != Some(&shape);
+        if rebuilt {
             self.rebuild(&snap, shape.columns);
             *iv.shape.borrow_mut() = Some(shape);
         }
-        self.update_in_place(&snap);
+        // The figures change only with a snapshot; redoing them every tick would reset an open
+        // tooltip and read the Mac's memory four times a second for nothing.
+        if new || rebuilt {
+            self.update_in_place(&snap);
+        }
     }
 
     fn columns(&self) -> usize {
@@ -1045,6 +1052,10 @@ impl CenterController {
                     config: cards::config_line(r),
                     ssh: r.ssh.clone(),
                     since: r.since,
+                    frame: r
+                        .thumbnail
+                        .as_ref()
+                        .map(|p| (p.clone(), super::model::modified(p))),
                     blocked: r.blocked.clone(),
                 })
                 .collect(),
@@ -1153,6 +1164,18 @@ impl CenterController {
                 );
                 cmd.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
                 bottom.addView_inGravity(&cmd, NSStackViewGravity::Leading);
+            }
+            // The only place a NIC that would not start says why.
+            Some(failed) if failed.starts_with("network failed") => {
+                let why = view::secondary(mtm, failed, 11.0);
+                why.setTextColor(Some(&NSColor::systemRedColor()));
+                why.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+                why.setToolTip(Some(&NSString::from_str(failed)));
+                why.setContentCompressionResistancePriority_forOrientation(
+                    250.0,
+                    objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+                );
+                bottom.addView_inGravity(&why, NSStackViewGravity::Leading);
             }
             // A port still to be assigned, or an address still to come, is not worth a line.
             _ => {}
@@ -1285,7 +1308,8 @@ impl CenterController {
         let segments = cards::memory_bar(total, used, &holding);
         let suspended: Vec<(String, u64)> = rows
             .iter()
-            .filter(|r| r.suspended && !r.running)
+            // A parked window's guest is suspended too, and takes its memory back the same way.
+            .filter(|r| (r.suspended && !r.running) || r.parked)
             .map(|r| (r.name.clone(), r.mem_max_mib))
             .collect();
         let note = cards::resume_note(&suspended);

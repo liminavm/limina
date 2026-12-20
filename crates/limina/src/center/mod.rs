@@ -12,9 +12,10 @@
 //! pidfile, so a relaunched center — or one looking at VMs started from a terminal —
 //! controls them all the same way.
 //!
-//! The UI is deliberately simple AppKit: a vertical stack of VM rows (status dot,
-//! name, summary, per-row action buttons) rebuilt only when the model snapshot
-//! changes, refreshed by a 1 s timer. No table-view data sources, no daemon.
+//! The UI is plain AppKit: a sidebar, the Mac's memory bar and a card per machine
+//! (`controller`, built from `view`'s pieces and `cards`' text), rebuilt when what they
+//! show changes shape and updated in place otherwise, from a library snapshot taken off
+//! the main thread once a second. No table-view data sources, no daemon.
 
 mod cards;
 mod controller;
