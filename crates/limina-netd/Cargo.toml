@@ -11,6 +11,7 @@ license.workspace = true
 [dependencies]
 limina-netd-wire = { workspace = true }
 limina-ring      = { workspace = true }
+limina-debug     = { workspace = true }
 libc             = { workspace = true }
 log              = { workspace = true }
 env_logger       = { workspace = true }

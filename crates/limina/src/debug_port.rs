@@ -328,7 +328,7 @@ impl Lines {
 /// [`disabled`] while the `debug-port` lever is off). The printed copy goes to the worker log on
 /// the host whatever the lever says.
 ///
-/// Printed rather than logged: the worker log runs at `warn` by default, and a build stamp
+/// Printed rather than logged: a release build's worker log runs at `warn`, and a build stamp
 /// that only shows up when someone remembered to raise the filter is the provenance gap this
 /// exists to close (the same reason the SSH forward line is printed).
 pub fn serve(host_fd: OwnedFd, identity: Identity) {

@@ -1004,13 +1004,22 @@ fn main() -> Result<()> {
     // (see `limina_paniclog`). `supervisor::install_panic_kill_hook` chains on top of this later.
     limina_paniclog::install(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 
-    // Default to warn-and-up so a production run is quiet; RUST_LOG overrides it (RUST_LOG=info
-    // restores the lifecycle log), and a running VM can change it (`limina debug`, the Debug
-    // menu). User-facing output (e.g. the SSH-forward hint below) is printed directly, not via
-    // the logger, so it survives the default level.
-    limina_debug::logger::init(|_| {});
-
     let mut cli = Cli::parse();
+
+    // The control center and a VM's supervisor log at the build's default (info, or warn in a
+    // release build); a command that answers and exits stays at warn. RUST_LOG overrides both,
+    // and a running VM can change it (`limina debug`, the Debug menu). User-facing output (e.g.
+    // the SSH-forward hint below) is printed directly, not via the logger, so it survives any
+    // level.
+    let long_lived = matches!(cli.cmd, None | Some(Cmd::Center) | Some(Cmd::Start(_)));
+    limina_debug::logger::init_with(
+        if long_lived {
+            limina_debug::logger::DEFAULT_SPEC
+        } else {
+            limina_debug::logger::QUIET_SPEC
+        },
+        |_| {},
+    );
     match cli.cmd.take() {
         Some(Cmd::Center) => center::run(),
         Some(Cmd::Create(args)) => cmd_create(args),

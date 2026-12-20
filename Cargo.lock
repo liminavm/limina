@@ -1434,6 +1434,7 @@ dependencies = [
  "dispatch2",
  "env_logger",
  "libc",
+ "limina-debug",
  "limina-gpu-wire",
  "log",
  "objc2",
@@ -1469,6 +1470,7 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "libc",
+ "limina-debug",
  "limina-netd-wire",
  "limina-ring",
  "log",

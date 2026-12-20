@@ -657,8 +657,9 @@ fn raise_fd_limit() {
     }
 }
 
-/// Worker logging. Default filter is warn-and-up so a production run is quiet (the
-/// per-frame GPU device chatter lives at trace/debug); RUST_LOG overrides it — e.g.
+/// Worker logging. The default filter is the build's (`limina_debug::logger::DEFAULT_SPEC`:
+/// info, or warn in a release build; per-frame GPU device chatter lives at trace/debug either
+/// way); RUST_LOG overrides it — e.g.
 /// RUST_LOG=debug for venus host-init, RUST_LOG=trace for the present-path DIAGs.
 ///
 /// The sink is NON-BLOCKING by default: log writes land in a large bounded channel

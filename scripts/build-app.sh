@@ -20,6 +20,9 @@
 #
 # Usage: scripts/build-app.sh [release|debug]
 #
+# LIMINA_RELEASE_BUILD=1 in the environment marks a build for release: its processes log at
+# `warn` unless RUST_LOG says otherwise. Every other build, dogfood included, logs at `info`.
+#
 # DEFAULT IS RELEASE: the .app is the deployable artifact, and a debug default once
 # shipped a debug build to the dogfood Mac (2026-07-20) — debug assertions + unoptimized
 # lz4 made suspend/resume look 5-10x slower than the product actually is. Pass `debug`

@@ -276,8 +276,8 @@ video). `docs/research/GAPS-and-verification.md` tracks claims still needing ver
   pkg-config steering in `crates/limina-vmm/build.rs` are all gone. A path dependency and not a
   git one, because virglrs generates code from a C tree its own `scripts/vendor.sh` fetches, and
   a cargo git checkout has no step that could run it.
-  To debug venus host init, run with `RUST_LOG=debug` (the worker + supervisor default to `warn`
-  and honor `RUST_LOG` — `RUST_LOG=limina_vmm=debug` for just the worker, `RUST_LOG=trace` adds
+  To debug venus host init, run with `RUST_LOG=debug` (the long-lived processes default to `info`,
+  `warn` in a release build marked `LIMINA_RELEASE_BUILD=1`, and honor `RUST_LOG` — `RUST_LOG=limina_vmm=debug` for just the worker, `RUST_LOG=trace` adds
   the per-frame GPU present DIAGs `[FLUSH2]`/`[FENCEPRESENT]`).
 - **fmt + clippy stay clean.** A pre-commit hook (`.githooks/pre-commit`, enabled via
   `scripts/setup-hooks.sh` → `core.hooksPath`) runs `cargo fmt --check` on every workspace
@@ -429,9 +429,10 @@ directly observed.
   and it needs no Screen Recording permission. Point it somewhere durable — a visual symptom is the
   one kind that cannot be reconstructed from a log afterwards. Most of what we chase is intermittent
   and shows up while doing something else; a boot without the channels turns a sighting into a
-  re-run, and some sightings do not come back. The supervisor and worker both default to `warn`, so the lines
-  that explain a symptom are simply absent unless asked for — `display: the guest reports its
-  monitors as …` is `info`. Both streams land in the worker log the boot vehicle names.
+  re-run, and some sightings do not come back. Development and dogfood builds already log `info`;
+  a release build (`LIMINA_RELEASE_BUILD=1`) defaults to `warn`, where the lines that explain a
+  symptom (`display: the guest reports its monitors as …`) are absent unless asked for. Both
+  streams land in the worker log the boot vehicle names.
   The script sets all the host KK/zink env (VK_ICD_FILENAMES →
   KosmicKrisp + the zink-on-KK DYLD/Mesa selectors); a *bare* `target/debug/limina --window` with
   NONE of that env **aborts on GPU init** (`Couldn't open libEGL.dylib` → SIGABRT) — that's the

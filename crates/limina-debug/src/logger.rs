@@ -11,13 +11,33 @@
 //! ceiling (`log::max_level`) before they reach any logger, and init leaves that at the starting
 //! filter's level — `warn` by default — so an `info!` would be discarded before the new filter
 //! saw it. Every change sets the ceiling to the new filter's own level.
+//!
+//! What an unset `RUST_LOG` means depends on the build: `info` in development and dogfood builds,
+//! so the lifecycle lines that explain an incident are already there when one happens, and `warn`
+//! in a release build, which `LIMINA_RELEASE_BUILD=1` at build time marks. Short CLI commands
+//! (`ls`, `check`, …) ask for [`QUIET_SPEC`] instead.
 
 use std::sync::{OnceLock, RwLock};
 
 use log::{LevelFilter, Log, Metadata, Record};
 
-/// What `RUST_LOG` means when it is unset or empty, in both host processes.
-pub const DEFAULT_SPEC: &str = "warn";
+/// What `RUST_LOG` means when it is unset or empty, in every long-lived host process: the
+/// supervisor and control center, the worker, the GPU host and netd.
+pub const DEFAULT_SPEC: &str = default_spec(option_env!("LIMINA_RELEASE_BUILD"));
+
+/// The default for a process that does one thing and exits, whatever the build: its output is
+/// the answer, and lifecycle lines would bury it.
+pub const QUIET_SPEC: &str = "warn";
+
+/// `info`, unless the build is marked a release (`LIMINA_RELEASE_BUILD` set, not empty or `0`).
+/// Always a bare level: a directive list with none would turn every unnamed crate off.
+const fn default_spec(release: Option<&str>) -> &'static str {
+    match release {
+        None => "info",
+        Some(v) if v.is_empty() || matches!(v.as_bytes(), [b'0']) => "info",
+        Some(_) => "warn",
+    }
+}
 
 /// The installed filter and the text it was parsed from.
 struct Current {
@@ -28,17 +48,23 @@ struct Current {
 static CURRENT: RwLock<Option<Current>> = RwLock::new(None);
 static STARTUP: OnceLock<String> = OnceLock::new();
 
-/// Install the logger, starting from `RUST_LOG` (or [`DEFAULT_SPEC`]).
+/// Install the logger, starting from `RUST_LOG` (or [`DEFAULT_SPEC`]). [`init_with`] names another
+/// default.
 ///
 /// `configure` sets everything but the filter on the `env_logger` builder — format, timestamps,
 /// target — exactly as the caller set it before. Its filter is left wide open on purpose: this
 /// one does the filtering, and a module directive left on the inner logger would cap that module
 /// below whatever [`set_filter`] later asks for.
 pub fn init(configure: impl FnOnce(&mut env_logger::Builder)) {
+    init_with(DEFAULT_SPEC, configure);
+}
+
+/// [`init`], with `default` standing for an unset or empty `RUST_LOG`.
+pub fn init_with(default: &str, configure: impl FnOnce(&mut env_logger::Builder)) {
     let spec = std::env::var("RUST_LOG")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SPEC.to_string());
+        .unwrap_or_else(|| default.to_string());
     // Lenient, as `env_logger` was: a bad directive in the environment is reported on stderr and
     // skipped, never fatal at startup.
     let filter = env_filter::Builder::new().parse(&spec).build();
@@ -155,6 +181,15 @@ mod tests {
         assert!(!enabled(&f, "krun_devices::virtio", log::Level::Info));
         // The ceiling the macros check has to admit the raised module.
         assert_eq!(f.filter(), LevelFilter::Debug);
+    }
+
+    #[test]
+    fn only_a_release_build_defaults_to_warn() {
+        assert_eq!(default_spec(None), "info");
+        assert_eq!(default_spec(Some("")), "info");
+        assert_eq!(default_spec(Some("0")), "info");
+        assert_eq!(default_spec(Some("1")), "warn");
+        assert!(parse(DEFAULT_SPEC).is_ok());
     }
 
     #[test]

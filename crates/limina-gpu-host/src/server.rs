@@ -79,9 +79,11 @@ const MAX_FILLS: usize = 64;
 
 /// The GPU host's `main`. Never returns.
 pub fn main() -> ! {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-        .format_timestamp_micros()
-        .init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or(limina_debug::logger::DEFAULT_SPEC),
+    )
+    .format_timestamp_micros()
+    .init();
     exit_with_parent();
     // A thread that unwound alone would leave whatever it served looking alive with nothing
     // behind it: a ring thread's context would never progress or fail, and its fences would wait

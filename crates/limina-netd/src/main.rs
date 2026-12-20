@@ -42,9 +42,11 @@ const RING_FULL_RETRY: Duration = Duration::from_millis(1);
 const FDS_WANTED: u64 = (tcp::MAX_CONNS + udp::MAX_FLOWS + dns::MAX_PENDING + 64) as u64;
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
-        .format_timestamp_millis()
-        .init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or(limina_debug::logger::DEFAULT_SPEC),
+    )
+    .format_timestamp_millis()
+    .init();
     raise_fd_limit();
     // SAFETY: descriptors 3 and 4 are the worker's handover, and nothing else in this process
     // owns them; 4 is taken only if it is open.
