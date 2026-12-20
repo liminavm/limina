@@ -208,10 +208,11 @@ holds no snapshot.
 and the next start is a cold boot (the guest's `/proc/uptime` is small and the marker is gone).
 
 **B5a. Suspend from the Machine menu.** Machine ▸ Suspend on a running machine: the card says
-Working… until the snapshot is written, then Suspended with its frame, as B5. A suspend the guest
-refuses ends in an alert naming the machine, and the machine keeps running.
+Working… until the snapshot is written and the machine's process has gone, then Suspended with its
+frame, as B5: straight from Working… to Suspended, never back to Running in between. A suspend the
+guest refuses ends in an alert naming the machine, and the machine keeps running.
 
-**B5. Suspend from the command line.** `limina suspend "<name>"`. The card goes Suspended with the
+**B5. Suspend from the command line.** `limina suspend "<name>"`. When it returns, `limina ls` no longer says running. The card goes Suspended with the
 guest's last frame as its tile (it may land a second after the state), the bar note says the machine
 "takes up to N GB on resume", and `run/` holds `snapshot.bin` and a non-empty `splash.png`.
 

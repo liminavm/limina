@@ -152,18 +152,34 @@ pub fn signal_suspend(pid: i32) -> Result<()> {
 /// ([`signal_suspend`]), then wait for a `[suspended]` record whose snapshot is newer than any
 /// there before. The bracket is bounded (worker quiesce ≤45 s + the snapshot; the supervisor
 /// gives up at 60 s), so 75 s covers it with margin. Blocking: never on a UI thread.
+///
+/// It returns once the supervisor has also settled: exited, or parked on the suspended guest.
+/// The record lands while the supervisor is still winding down (a window saves its restore
+/// splash first), and a caller acting on "suspended" — the control center showing it, a
+/// `limina start` taking the run lock — would otherwise meet a VM that still reads as running.
+/// A supervisor that does neither within [`SETTLE_GRACE`] is left to it: the suspend landed.
 pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
     // A snapshot already on disk before the request must not read as this suspend's success.
     let before = suspend_stamp(bundle);
     signal_suspend(pid)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
+    let mut landed_at = None;
     loop {
         // Lock first: the record is written before the supervisor exits, so reading it second
         // cannot miss a suspend that landed just before the exit.
         let running = status(bundle).is_running();
         let landed = suspend_stamp(bundle).is_some_and(|s| Some(s) != before);
         let expired = std::time::Instant::now() >= deadline;
-        match suspend_verdict(landed, running, expired) {
+        let settled = landed && {
+            let since = *landed_at.get_or_insert_with(std::time::Instant::now);
+            !running
+                || since.elapsed() >= SETTLE_GRACE
+                || u32::try_from(pid)
+                    .ok()
+                    .and_then(|p| crate::runtime_ctl::identity(p).ok())
+                    .is_some_and(|i| i.parked)
+        };
+        match suspend_verdict(landed, running, settled, expired) {
             SuspendVerdict::Suspended => return Ok(()),
             SuspendVerdict::StoppedWithout => anyhow::bail!(
                 "{} stopped without recording a snapshot (it may have powered off instead)",
@@ -183,6 +199,10 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
 /// What a suspend's wait concludes from one look at a managed VM. Pure so the order is pinned:
 /// a recorded suspend wins over everything, because the supervisor may well still be running
 /// (a windowed one keeps its window after a suspend) or may have exited a moment ago.
+/// How long [`suspend_and_wait`] waits, after the suspend lands, for the supervisor to exit or
+/// park. A windowed one takes about 1.6 s to save its splash and go.
+const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[derive(Debug, PartialEq, Eq)]
 enum SuspendVerdict {
     Suspended,
@@ -191,9 +211,11 @@ enum SuspendVerdict {
     Wait,
 }
 
-fn suspend_verdict(landed: bool, running: bool, expired: bool) -> SuspendVerdict {
+/// `settled`: the supervisor has exited, parked, or had its grace since the suspend landed.
+fn suspend_verdict(landed: bool, running: bool, settled: bool, expired: bool) -> SuspendVerdict {
     match (landed, running, expired) {
-        (true, _, _) => SuspendVerdict::Suspended,
+        (true, _, _) if settled => SuspendVerdict::Suspended,
+        (true, _, _) => SuspendVerdict::Wait,
         (false, false, _) => SuspendVerdict::StoppedWithout,
         (false, true, true) => SuspendVerdict::NotSuspended,
         (false, true, false) => SuspendVerdict::Wait,
@@ -240,17 +262,22 @@ mod tests {
     use crate::vmlib::bundle::tests::{basic_opts, scratch_library};
     use crate::vmlib::import::create;
 
-    /// A windowed supervisor keeps running after a suspend it completed, so a held run lock says
-    /// nothing about whether the suspend landed; the recorded snapshot does.
+    /// A supervisor may keep running after a suspend it completed (parked, or still winding
+    /// down), so a held run lock says nothing about whether the suspend landed; the recorded
+    /// snapshot does. Once it has, the wait lasts only until the supervisor settles.
     #[test]
-    fn a_recorded_suspend_is_success_whether_or_not_the_supervisor_lives() {
+    fn a_recorded_suspend_is_success_once_the_supervisor_settles() {
         use SuspendVerdict::*;
-        assert_eq!(suspend_verdict(true, true, false), Suspended);
-        assert_eq!(suspend_verdict(true, true, true), Suspended);
-        assert_eq!(suspend_verdict(true, false, false), Suspended);
-        assert_eq!(suspend_verdict(false, false, false), StoppedWithout);
-        assert_eq!(suspend_verdict(false, true, false), Wait);
-        assert_eq!(suspend_verdict(false, true, true), NotSuspended);
+        // Landed, the supervisor still winding down: not yet.
+        assert_eq!(suspend_verdict(true, true, false, false), Wait);
+        assert_eq!(suspend_verdict(true, true, false, true), Wait);
+        // Landed and settled (exited, parked, or its grace over).
+        assert_eq!(suspend_verdict(true, true, true, false), Suspended);
+        assert_eq!(suspend_verdict(true, true, true, true), Suspended);
+        assert_eq!(suspend_verdict(true, false, true, false), Suspended);
+        assert_eq!(suspend_verdict(false, false, false, false), StoppedWithout);
+        assert_eq!(suspend_verdict(false, true, false, false), Wait);
+        assert_eq!(suspend_verdict(false, true, false, true), NotSuspended);
     }
 
     /// flock conflicts even between two fds in one process, so fail-fast and the

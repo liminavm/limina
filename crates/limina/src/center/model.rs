@@ -9,6 +9,8 @@
 use super::live;
 use crate::runtime_ctl::{GuestAddress, Info};
 use crate::vmlib::{bundle, preflight, runtime, schema};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmRow {
@@ -203,6 +205,44 @@ pub fn snapshot() -> Vec<VmRow> {
     rows
 }
 
+/// The machines a background operation (suspend, reset) is working on, for the card's
+/// "Working…".
+///
+/// An operation's end is not the moment its card may change: the snapshot on screen may have
+/// been taken while the operation still ran, and would show the machine as it was before (a
+/// suspended machine as running, for the second until the next snapshot). So an ended operation
+/// stays busy until a snapshot started after its end has landed.
+#[derive(Default)]
+pub struct Operations {
+    /// Each machine at work, and when its operation ended (`None` while it runs).
+    on: std::sync::Mutex<HashMap<PathBuf, Option<std::time::Instant>>>,
+}
+
+impl Operations {
+    pub fn start(&self, path: &Path) {
+        self.lock().insert(path.to_path_buf(), None);
+    }
+
+    pub fn end(&self, path: &Path) {
+        self.lock()
+            .insert(path.to_path_buf(), Some(std::time::Instant::now()));
+    }
+
+    pub fn is_busy(&self, path: &Path) -> bool {
+        self.lock().contains_key(path)
+    }
+
+    /// A snapshot started at `taken` has landed: what ended before it, it shows.
+    pub fn seen(&self, taken: std::time::Instant) {
+        self.lock()
+            .retain(|_, ended| ended.is_none_or(|e| e >= taken));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Option<std::time::Instant>>> {
+        self.on.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 /// Takes [`snapshot`]s off the main thread, one at a time.
 ///
 /// A snapshot `stat()`s every VM's disks, and a dead network mount can block one for seconds;
@@ -217,7 +257,8 @@ pub struct Snapshotter {
 #[derive(Default)]
 struct SnapshotSlot {
     busy: std::sync::atomic::AtomicBool,
-    done: std::sync::Mutex<Option<Vec<VmRow>>>,
+    /// The finished snapshot, and when it was started.
+    done: std::sync::Mutex<Option<(std::time::Instant, Vec<VmRow>)>>,
 }
 
 /// Frees the slot for the next request however the snapshot thread ends, panics included.
@@ -246,15 +287,16 @@ impl Snapshotter {
         std::thread::Builder::new()
             .name("center-snapshot".into())
             .spawn(move || {
+                let started = std::time::Instant::now();
                 let rows = take();
-                *busy.0.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(rows);
+                *busy.0.done.lock().unwrap_or_else(|p| p.into_inner()) = Some((started, rows));
                 drop(busy);
             })
             .is_ok()
     }
 
-    /// The newest finished snapshot not yet taken.
-    pub fn take(&self) -> Option<Vec<VmRow>> {
+    /// The newest finished snapshot not yet taken, with when it was started.
+    pub fn take(&self) -> Option<(std::time::Instant, Vec<VmRow>)> {
         self.inner
             .done
             .lock()
@@ -430,7 +472,7 @@ mod tests {
         release.send(()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let rows = loop {
-            if let Some(r) = s.take() {
+            if let Some((_, r)) = s.take() {
                 break r;
             }
             assert!(
@@ -447,6 +489,31 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the slot never freed");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// An operation that ends between a snapshot's start and its landing must not let that
+    /// snapshot's stale row show: the machine stays busy until a later snapshot lands.
+    #[test]
+    fn an_ended_operation_stays_busy_until_a_later_snapshot_lands() {
+        let ops = Operations::default();
+        let vm = Path::new("/lib/a.liminavm");
+        assert!(!ops.is_busy(vm));
+        ops.start(vm);
+        let before = std::time::Instant::now();
+        ops.seen(before);
+        assert!(ops.is_busy(vm), "running operations stay busy");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        ops.end(vm);
+        ops.seen(before);
+        assert!(
+            ops.is_busy(vm),
+            "a snapshot from before the end shows the old state"
+        );
+        ops.seen(std::time::Instant::now());
+        assert!(
+            !ops.is_busy(vm),
+            "a snapshot from after the end shows the new one"
+        );
     }
 
     #[test]

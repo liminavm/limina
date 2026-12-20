@@ -703,6 +703,14 @@ fn managed_windowed_vm_cli_suspend_reports_success() {
         "a successful `limina suspend` must leave the record and the snapshot:\n{state}"
     );
     eprintln!("limina suspend reported success after {took:?}");
+    // Done means done: the supervisor has gone too. It writes the record while it is still
+    // winding down, and a caller acting on the success (the control center's card, a start
+    // taking the run lock) must not meet a VM that still reads as running.
+    let ls = run_ok(limina_cmd(&cfg.limina_bin, &scratch).arg("ls"), "limina ls");
+    assert!(
+        !ls.contains("running"),
+        "`limina suspend` returned while the VM still reads as running:\n{ls}"
+    );
 
     // Whatever the supervisor does next, one SIGTERM must end it.
     unsafe { libc::kill(boot.0.id() as i32, libc::SIGTERM) };

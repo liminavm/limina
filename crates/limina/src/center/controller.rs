@@ -161,7 +161,7 @@ pub struct CenterIvars {
     frames: RefCell<HashMap<PathBuf, (SystemTime, Retained<NSImage>)>>,
     /// Bundles with an in-flight background operation (reset/import): their cards say so and
     /// offer nothing. Arc: background threads clear it.
-    busy: Arc<Mutex<HashSet<PathBuf>>>,
+    busy: Arc<model::Operations>,
     /// Bundles the user asked to stop (graceful ladder in flight): their main button becomes
     /// Force Stop. Main-thread only; pruned when the VM is no longer running.
     stopping: RefCell<HashSet<PathBuf>>,
@@ -358,7 +358,7 @@ define_class!(
                 return;
             }
             let ivars = self.ivars();
-            ivars.busy.lock().unwrap().insert(row.bundle.path.clone());
+            ivars.busy.start(&row.bundle.path);
             let busy = ivars.busy.clone();
             let errors = ivars.errors.clone();
             let bundle = row.bundle.clone();
@@ -370,7 +370,7 @@ define_class!(
                         .unwrap()
                         .push(format!("Resetting {}: {e:#}", bundle.dir_name()));
                 }
-                busy.lock().unwrap().remove(&bundle.path);
+                busy.end(&bundle.path);
             });
             self.refresh(true);
         }
@@ -497,7 +497,7 @@ define_class!(
         fn suspend_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
             let ivars = self.ivars();
-            ivars.busy.lock().unwrap().insert(row.bundle.path.clone());
+            ivars.busy.start(&row.bundle.path);
             let busy = ivars.busy.clone();
             let errors = ivars.errors.clone();
             let (bundle, pid, name) = (row.bundle.clone(), row.pid, row.name.clone());
@@ -506,7 +506,7 @@ define_class!(
                 if let Err(e) = vmlib::runtime::suspend_and_wait(&bundle, pid) {
                     errors.lock().unwrap().push(format!("Suspending {name}: {e:#}"));
                 }
-                busy.lock().unwrap().remove(&bundle.path);
+                busy.end(&bundle.path);
             });
             self.refresh(true);
         }
@@ -738,7 +738,7 @@ impl CenterController {
             memory_shown: RefCell::new(None),
             selected: RefCell::new(None),
             frames: RefCell::new(HashMap::new()),
-            busy: Arc::new(Mutex::new(HashSet::new())),
+            busy: Arc::new(model::Operations::default()),
             stopping: RefCell::new(HashSet::new()),
             errors: Arc::new(Mutex::new(Vec::new())),
             snapshotter: model::Snapshotter::default(),
@@ -1050,7 +1050,7 @@ impl CenterController {
         let iv = self.ivars();
         Phase::of(
             row,
-            iv.busy.lock().unwrap().contains(&row.bundle.path),
+            iv.busy.is_busy(&row.bundle.path),
             iv.stopping.borrow().contains(&row.bundle.path),
         )
     }
@@ -1424,7 +1424,10 @@ impl CenterController {
         if (force || due) && iv.snapshotter.request() {
             iv.last_request.set(Some(std::time::Instant::now()));
         }
-        let fresh = iv.snapshotter.take();
+        let fresh = iv.snapshotter.take().map(|(taken, rows)| {
+            iv.busy.seen(taken);
+            rows
+        });
         if let Some(rows) = &fresh {
             self.sync_settings(rows);
         }
