@@ -51,7 +51,7 @@ build with the host GPU environment its VMs need and two test levers on:
   the directory lists what is on screen. Menus and other processes' windows (the VM window) are not
   captured. The capture draws the window's views itself, so materials can differ from the screen:
   in light mode, a Settings sidebar row that is selected while a text field has the focus comes out
-  as a black bar with its label missing. Whether the screen shows that too is not established; a
+  as a black bar with its label missing (in dark mode too, label kept). Whether the screen shows that too is not established; a
   person has to look before it is filed as a bug.
 - **`LIMINA_APPEARANCE=light|dark`**: pins the center's appearance whatever the Mac's setting is.
 
@@ -59,12 +59,12 @@ build with the host GPU environment its VMs need and two test levers on:
 
 | To | Do |
 |---|---|
-| Click a point of a captured window | `scripts/ui/click $S/a/shots/Machines <px> <py>` (pixel coordinates in that PNG; `2` after them for a double click, `1 right` for a right click). Make the center frontmost first. |
+| Click a point of a captured window | `scripts/ui/click $S/a/shots/Machines <px> <py>` (pixel coordinates in that PNG; `2` after them for a double click, `1 right` for a right click). Make the center frontmost first; with several center windows open, also raise the target (`perform action "AXRaise" of window "<title>"`). |
 | Bring the center forward | `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to set frontmost to true'` |
 | Use a menu item | `… to click menu item "Shut Down" of menu "Machine" of menu bar 1` (menus: limina, File, Edit, Machine) |
 | Read which items are enabled | `… to get {name, enabled} of every menu item of menu "Machine" of menu bar 1` |
 | Type into a field | double-click it, then ⌘A, `delay 0.3`, `keystroke "4G"`, `key code 48` (Tab). Without the delay the first character can be lost. |
-| Pick from a popup | click it open, then `key code 125`/`126` (down/up) and `key code 36` (Return). Typing a choice's name does not pick it. |
+| Pick from a popup | click it open, then `key code 125`/`126` (down/up) and `key code 36` (Return). Typing a choice's name does not pick it. A disabled popup does not open, and the Return then lands on the default button (Save): check it is enabled first. |
 | Resize the Machines window | `… to set size of (first window whose name starts with "Machines") to {620, 700}`: the window's name carries its subtitle, and `window 1` is not always this one. |
 | Dismiss a menu or alert | `key code 53` (Escape) |
 | The VM window's Suspend/Resume button | `… to click button 1 of toolbar 1 of window 1` on the **supervisor's** pid. Read its state from `value of every static text of window 1` ("Running · …", "Suspended · …"); the button's accessibility description says "Suspend" in both states. A headless machine's supervisor has no windows and is not an accessibility process at all. |
@@ -77,8 +77,8 @@ item acts on the **selected** card: click the card's body (not a button) first.
 
 | What | Where |
 |---|---|
-| The VM's state | `limina ls` (with `LIMINA_VM_LIBRARY`); the bundle's `run/`: `supervisor.pid` (running), `snapshot.bin` + `splash.png` (suspended), `snapshot.bin.consumed` (a resume took it) |
-| Why it changed | `<bundle>/logs/supervisor.log`: `VM powered off cleanly (worker exit 0)`, `guest snapshotted (worker exit 126); VM suspended`, `resume pending: restoring from …`, `VM stopped — worker exited with code N` |
+| The VM's state | the card; `limina ls` (with `LIMINA_VM_LIBRARY`) tells running from not, but shows a suspended VM as "stopped"; the bundle's `run/`: a live `supervisor.pid` (the file can outlive its process), `snapshot.bin` + `splash.png` (suspended), `snapshot.bin.consumed` (a resume took it) |
+| Why it changed | `<bundle>/logs/supervisor.log`: `VM powered off cleanly (worker exit 0)`, `guest snapshotted (worker exit 126); VM suspended`, `resume pending: restoring from …`, `VM stopped — worker exited with code N`. A refused resume (exit 124) shows as `resume refused:` here and `restore refused:` with the reason in the worker's lines; the code itself is only visible as `$?` of a `limina start` run from the command line |
 | The guest | `P=$(scripts/wait-guest-ssh.sh "<bundle>/logs/supervisor.log" 180)` then `ssh -p $P -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null claude@127.0.0.1 …` |
 | The live picture | `$TMPDIR/limina-vm-<supervisor pid>.png` |
 
@@ -105,7 +105,7 @@ readable, the memory bar's segments and legend swatches visible against the box 
 on every page.
 
 **A4. Selection.** Click a card's body. The card gets an accent ring, the sidebar row is selected,
-and the card's inside is pixel-identical before and after (crop the card minus a 4 px rim from two
+and the card's inside is pixel-identical before and after (crop the card minus a 6 px rim (4 px lets the ring's rounded corners through) from two
 captures and diff them). Clicking the sidebar row selects the card the same way. Double-click opens
 the machine (Show Window when running, Start when stopped).
 
@@ -135,7 +135,7 @@ the user decides which.
 Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:
 `echo m-$(date +%s) > /tmp/marker` (`/tmp` is tmpfs, so only a real resume keeps it).
 
-**B1. Start from the card.** Click Start. The card goes Starting, then Running with a running
+**B1. Start from the card.** Click Start. The card goes Running (a cold start may show "Working…" first, or nothing between) with a running
 time; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
 bar gains a segment in the machine's colour with its name in the legend. The guest answers SSH.
 
@@ -165,7 +165,7 @@ memory held goes to a dash. Click it again: "Running · …", the marker survive
 figures come back.
 
 **B8. Close the window.** With `on_window_close = "suspend"` (the default), close the VM window. The
-title reads "Suspending", the supervisor exits within ~10 s, and the card is Suspended with a frame.
+title reads "Suspending", the supervisor exits within ~20 s (writing a 6 GB guest's snapshot takes ~13 s), and the card is Suspended with a frame.
 
 **B9. Discard.** From Suspended, Machine ▸ Discard Suspended Session…: the alert names the machine.
 Discard removes `snapshot.bin` and `splash.png`, the card goes Stopped with the tinted tile, and the
@@ -219,7 +219,8 @@ keeps the center open.
 **Undecided:** the tile's colour follows the name, so a rename recolours the machine on its card and
 in the memory bar.
 
-**C6. A machine without a window.** Create one with `limina create --no-window` (Settings has no
+**C6. A machine without a window.** Create one with `limina create --no-window` and add `[boot]
+firmware` naming `target/firmware/efi.fd` to its `vm.toml` (Settings has no
 switch for it). Its card offers Shut Down where a windowed one offers Show Window, its second config
 line says "no window", and it starts with no window, no tile picture and answers SSH.
 **Undecided:** such a machine cannot start until `[boot] firmware` names an image in `vm.toml`
@@ -240,7 +241,11 @@ old port refuses connections.
 suspended machine Virtual CPUs, Memory, Memory pages and Machine are disabled, each with "Locked
 while the VM is suspended", and show the saved values; the name and the reclaim settings can
 still change, and Resume afterwards restores the session (marker check). With a TPM reset armed,
-suspending or starting the machine disarms it and `tpm.state` survives.
+starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
+the suspend half of that rule has no UI path).
+**Undecided:** the TPM's Enabled box and the Network popup stay editable while suspended. Turning
+the TPM off makes the next Resume refused ("suspended with a TPM and has none now"), with the
+session kept; whether they should lock like the vCPUs.
 
 ### D. Broken machines
 
