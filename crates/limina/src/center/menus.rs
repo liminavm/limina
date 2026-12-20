@@ -107,6 +107,7 @@ pub const MACHINE: &[Item] = &[
     SEP,
     c("Move SSH…", "sshPortClicked:", ""),
     SEP,
+    c("Show Details", "showDetailsClicked:", ""),
     c("Settings…", "settingsClicked:", "i"),
     SEP,
     c("Show Window", "showWindowClicked:", "\r"),

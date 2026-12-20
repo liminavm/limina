@@ -247,7 +247,7 @@ pub fn bytes(n: u64) -> String {
 }
 
 /// Thousandths of the Mac as a percentage: "7%", "0.4%", "0%".
-fn percent(permille: u32) -> String {
+pub fn percent(permille: u32) -> String {
     if permille == 0 || permille >= 10 {
         format!("{}%", (permille + 5) / 10)
     } else {

@@ -112,8 +112,8 @@ on every page.
 
 **A4. Selection.** Click a card's body. The card gets an accent ring, the sidebar row is selected,
 and the card's inside is pixel-identical before and after (crop the card minus a 6 px rim (4 px lets the ring's rounded corners through) from two
-captures and diff them). Clicking the sidebar row selects the card the same way. Double-click opens
-the machine (Show Window when running, Start when stopped).
+captures and diff them). The sidebar's Machines item stays marked: the window still shows the
+Machines view. Double-click opens the machine (Show Window when running, Start when stopped).
 
 **A5. Narrow and wide.** Ask for a 620-point-wide window: it stops at its minimum width, the cards
 fall to one column, and nothing overlaps or clips. At 1000 points they go back to two, and a
@@ -126,12 +126,14 @@ are:
 
 | State | Enabled |
 |---|---|
-| Stopped | Open Machine, Start, Settings…, Show in Finder, Move to Trash… |
-| Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset…, Copy SSH Command, Move SSH…, Settings…, Show in Finder |
+| Stopped | Open Machine, Start, Show Details, Settings…, Show in Finder, Move to Trash… |
+| Running (windowed, shared network) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Reset…, Copy SSH Command, Move SSH…, Show Details, Settings…, Show in Finder |
 | Suspended from the window (supervisor still up) | as Running, less Suspend |
-| Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Settings…, Show in Finder, Move to Trash… |
+| Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Show Details, Settings…, Show in Finder, Move to Trash… |
 | Cannot start (a disk is missing) | as Stopped, less Open Machine and Start |
-| Cannot be read | Show in Finder, Move to Trash… |
+| Cannot be read | Show Details, Show in Finder, Move to Trash… |
+
+Show Details is disabled while that machine's details are the page on screen.
 
 Copy SSH Command is also enabled at rest when the machine's SSH port is pinned. A disagreement is a
 finding either way: either the table or the code (`allowed` in `center/controller.rs`) is wrong, and
@@ -160,6 +162,24 @@ a running one's memory held; then New Machine…, Open Limina, Show Icon in Menu
 Limina. Clicking a machine does what double-clicking its card does. Open Limina brings the window
 back after ⌘W. Show Icon in Menu Bar removes the icon; View ▸ Show Icon in Menu Bar brings it back.
 Without the variable a test center shows no icon.
+
+**A10. Machine details.** Click a machine in the sidebar. The body becomes its Overview, and the
+sidebar marks that machine instead of Machines: its picture (176×110: the last frame, or the tinted
+tile), a swatch in its colour and its name, its state line, and buttons: the card's main one, then
+Suspend, Shut Down and Settings… where they apply and differ from it, and the "…" menu. Under them,
+boxes for Memory (held on the Mac, in use by Linux, the most it can take, and a line for its
+state), CPU (a percentage of the Mac and its vCPUs), SSH, Configuration (Processors, Memory,
+Display, Disk, Network, Location) and Disks (one line each). Running, the memory and CPU figures and
+the state line update in place; at rest they read "—". The SSH box's command is a button: a click
+puts the command on the clipboard and flips to "Copied ✓" for a moment; without a command it says
+why (the port is picked at start, an address is awaited) or, red, why the network failed. A machine
+that cannot start says why in red under its state, and its Start is greyed out; one that cannot be
+read shows its error in red, Move to Trash… and only its Location. Wide, the boxes stand in two
+columns; at the narrowest window, one. The buttons act on that machine, and the page follows its
+state (Resume → Running with Show Window, Suspend, Shut Down). Machine ▸ Show Details (or the card's
+"…" menu) shows the selected machine's details. The sidebar's Machines item, ⌘1, the Cards/List
+switch, View ▸ As Cards or As List, and typing in Find each go back to the Machines view, with the
+memory bar. Moving the machine to the Trash from its details goes back too.
 
 ### B. Lifecycle
 

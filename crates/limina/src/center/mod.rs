@@ -23,6 +23,7 @@ mod controller;
 mod live;
 mod menus;
 mod model;
+mod overview;
 mod settings;
 mod settings_window;
 mod spawn;

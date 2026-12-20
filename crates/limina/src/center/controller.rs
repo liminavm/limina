@@ -64,7 +64,7 @@ use objc2_foundation::{
 use super::cards::{self, Phase};
 use super::settings_window::SettingsWindow;
 use super::view::{self, Pick, Target};
-use super::{model, model::VmRow, spawn};
+use super::{model, model::VmRow, overview, spawn};
 use crate::vmlib;
 
 /// How often the center re-reads the library while nothing asks it to.
@@ -110,6 +110,8 @@ struct Shape {
     columns: usize,
     list: bool,
     find: String,
+    /// The machine whose details are shown instead of the Machines view.
+    detail: Option<PathBuf>,
 }
 
 /// One card's part of the [`Shape`]: what is drawn once and not updated in place.
@@ -187,6 +189,11 @@ pub struct CenterIvars {
     find_item: RefCell<Option<Retained<NSSearchToolbarItem>>>,
     /// The menu-bar icon while it is shown.
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
+    /// The selected machine's details are shown in place of the Machines view, in this slot;
+    /// the parts of them that change in place.
+    details: Cell<bool>,
+    detail_slot: RefCell<Option<Retained<NSStackView>>>,
+    overview: RefCell<Option<overview::OverviewRefs>>,
 }
 
 define_class!(
@@ -521,7 +528,13 @@ define_class!(
 
         #[unsafe(method(findChanged:))]
         fn find_changed(&self, sender: &NSSearchField) {
-            *self.ivars().find.borrow_mut() = sender.stringValue().to_string();
+            let find = sender.stringValue().to_string();
+            // Finding a machine is done in the Machines view.
+            if !find.trim().is_empty() {
+                self.ivars().details.set(false);
+                self.show_selection();
+            }
+            *self.ivars().find.borrow_mut() = find;
             self.refresh(false);
         }
 
@@ -538,6 +551,16 @@ define_class!(
         fn machines_clicked(&self, _sender: Option<&AnyObject>) {
             self.show_window();
             self.picked(Target::All, false);
+        }
+
+        // Machine ▸ Show Details, and the card's menu: the machine's details page.
+        #[unsafe(method(showDetailsClicked:))]
+        fn show_details_clicked(&self, sender: &AnyObject) {
+            if let Some(row) = self.row_for(sender) {
+                self.show_window();
+                self.select(Some(&row.bundle.path));
+                self.show_details(true);
+            }
         }
 
         #[unsafe(method(showCenterClicked:))]
@@ -680,6 +703,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("Copy SSH Command", "copySshClicked:", "c"),
     ("Move SSH…", "sshPortClicked:", ""),
     ("", "", ""),
+    ("Show Details", "showDetailsClicked:", ""),
     ("Settings…", "settingsClicked:", "i"),
     ("Show in Finder", "showInFinderClicked:", "R"),
     ("", "", ""),
@@ -724,6 +748,9 @@ impl CenterController {
             find: RefCell::new(String::new()),
             find_item: RefCell::new(None),
             status_item: RefCell::new(None),
+            details: Cell::new(false),
+            detail_slot: RefCell::new(None),
+            overview: RefCell::new(None),
         });
         // SAFETY: NSObject's init signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -747,6 +774,9 @@ impl CenterController {
     fn set_list(&self, list: bool) {
         let iv = self.ivars();
         iv.list.set(list);
+        // Cards or a list are ways of showing the Machines view: asking for one goes there.
+        iv.details.set(false);
+        self.show_selection();
         if let Some(switch) = iv.mode_switch.borrow().as_ref() {
             switch.setSelectedSegment(isize::from(list));
         }
@@ -996,6 +1026,9 @@ impl CenterController {
             !matches!(phase, Phase::Broken | Phase::Busy)
         } else if action == sel!(showInFinderClicked:) {
             true
+        } else if action == sel!(showDetailsClicked:) {
+            // Not the page already on screen.
+            self.detail_path().as_ref() != Some(&row.bundle.path)
         } else if action == sel!(deleteClicked:) {
             at_rest || phase == Phase::Broken
         } else {
@@ -1013,14 +1046,31 @@ impl CenterController {
     }
 
     /// A card or sidebar row was clicked: select it, and on a double click open it.
+    /// A sidebar machine shows its details as well; the sidebar's Machines item goes back to the
+    /// Machines view.
     pub fn picked(&self, target: Target, open: bool) {
         let row = match target {
             Target::All => None,
-            Target::Vm(i) => self.ivars().rows.borrow().get(i).cloned(),
+            Target::Vm(i) | Target::Details(i) => self.ivars().rows.borrow().get(i).cloned(),
         };
         self.select(row.as_ref().map(|r| &r.bundle.path));
+        match target {
+            Target::All => self.show_details(false),
+            Target::Details(_) => self.show_details(row.is_some()),
+            Target::Vm(_) => {}
+        }
         if let (Some(row), true) = (row, open) {
             self.open(&row);
+        }
+    }
+
+    /// Show the selected machine's details in place of the Machines view, or go back to it.
+    fn show_details(&self, on: bool) {
+        let iv = self.ivars();
+        let on = on && iv.selected.borrow().is_some();
+        if iv.details.replace(on) != on {
+            self.show_selection();
+            self.refresh(false);
         }
     }
 
@@ -1063,11 +1113,13 @@ impl CenterController {
                 view::style_card(&c.card, is(c.index));
             }
         }
+        // The sidebar marks the page shown: the Machines view, or one machine's details.
+        let details = iv.details.get();
         for (i, r) in iv.sidebar_rows.borrow().iter().enumerate() {
-            view::style_sidebar_row(r, is(i));
+            view::style_sidebar_row(r, details && is(i));
         }
         if let Some(all) = iv.machines_item.borrow().as_ref() {
-            view::style_sidebar_row(all, selected.is_none());
+            view::style_sidebar_row(all, !details);
         }
     }
 
@@ -1224,6 +1276,8 @@ impl CenterController {
         content.addSubview(&scroll);
 
         let memory_slot = view::stack(mtm, true, 0.0, &[]);
+        let detail_slot = view::stack(mtm, true, 0.0, &[]);
+        detail_slot.setHidden(true);
         let grid = view::stack(mtm, true, GAP, &[]);
         // Only for a Find that matches nothing; an empty library has the welcome.
         let empty = view::secondary(mtm, "", 13.0);
@@ -1242,6 +1296,7 @@ impl CenterController {
             right: MARGIN,
         });
         for v in [
+            Retained::into_super(detail_slot.clone()),
             Retained::into_super(memory_slot.clone()),
             Retained::into_super(Retained::into_super(empty.clone())),
             welcome.clone(),
@@ -1287,6 +1342,7 @@ impl CenterController {
         ]));
         let iv = self.ivars();
         *iv.memory_slot.borrow_mut() = Some(memory_slot);
+        *iv.detail_slot.borrow_mut() = Some(detail_slot);
         *iv.grid.borrow_mut() = Some(grid);
         *iv.scroll.borrow_mut() = Some(scroll);
         *iv.empty_label.borrow_mut() = Some(empty);
@@ -1377,6 +1433,7 @@ impl CenterController {
             .is_some_and(|p| !snap.iter().any(|r| &r.bundle.path == p));
         if gone {
             *iv.selected.borrow_mut() = None;
+            iv.details.set(false);
         }
 
         *iv.rows.borrow_mut() = snap.clone();
@@ -1400,7 +1457,7 @@ impl CenterController {
             .borrow()
             .as_ref()
             .map_or(0.0, |s| s.contentView().bounds().size.width);
-        if self.ivars().list.get() {
+        if self.ivars().list.get() && !self.ivars().details.get() {
             view::list_level(width, 2.0 * MARGIN)
         } else if width >= TWO_COLUMNS_FROM {
             2
@@ -1432,7 +1489,17 @@ impl CenterController {
             columns: self.columns(),
             list: self.ivars().list.get(),
             find: self.ivars().find.borrow().clone(),
+            detail: self.detail_path(),
         }
+    }
+
+    /// The machine whose details are on screen, if they are.
+    fn detail_path(&self) -> Option<PathBuf> {
+        let iv = self.ivars();
+        iv.details
+            .get()
+            .then(|| iv.selected.borrow().clone())
+            .flatten()
     }
 
     /// Rebuild the cards and the sidebar's machine list.
@@ -1448,7 +1515,7 @@ impl CenterController {
                 dot.setTextColor(Some(&phase_colour(self.phase(row))));
                 let name = view::label(mtm, &row.name, 13.0, false);
                 let line = view::stack(mtm, false, 6.0, &[&dot, &name]);
-                let pick = Pick::new(mtm, self, Target::Vm(i), &line, 4.0);
+                let pick = Pick::new(mtm, self, Target::Details(i), &line, 4.0);
                 pick.setToolTip(Some(&NSString::from_str(&cards::state_line(
                     self.phase(row),
                     row.since,
@@ -1464,6 +1531,28 @@ impl CenterController {
             return;
         };
         clear(&grid);
+        let detail = self
+            .detail_path()
+            .and_then(|p| rows.iter().position(|r| r.bundle.path == p));
+        self.build_details(rows, detail, columns);
+        if detail.is_some() {
+            // The details stand alone: none of the Machines view's notes apply to them.
+            *iv.cards.borrow_mut() = Vec::new();
+            if let Some(w) = iv.welcome.borrow().as_ref() {
+                w.setHidden(true);
+            }
+            for l in [iv.hint.borrow().clone(), iv.empty_label.borrow().clone()]
+                .into_iter()
+                .flatten()
+            {
+                l.setHidden(true);
+            }
+            if let Some(h) = iv.machines_heading.borrow().as_ref() {
+                h.setHidden(false);
+            }
+            self.show_selection();
+            return;
+        }
         // Find narrows the view to the machines it picks out; each keeps its index in `rows`.
         let find = iv.find.borrow().clone();
         let shown: Vec<(usize, &VmRow)> = rows
@@ -1495,6 +1584,83 @@ impl CenterController {
             }
         }
         self.show_selection();
+    }
+
+    /// The details of the machine at `detail` in place of the Machines view; with none, the
+    /// Machines view back.
+    fn build_details(&self, rows: &[VmRow], detail: Option<usize>, columns: usize) {
+        let iv = self.ivars();
+        let mtm = self.mtm();
+        let Some(slot) = iv.detail_slot.borrow().clone() else {
+            return;
+        };
+        clear(&slot);
+        *iv.overview.borrow_mut() = None;
+        if let Some(grid) = iv.grid.borrow().as_ref() {
+            grid.setHidden(detail.is_some());
+        }
+        // The memory bar is drawn again when the Machines view is.
+        if let Some(bar) = iv.memory_slot.borrow().as_ref() {
+            bar.setHidden(true);
+        }
+        *iv.memory_shown.borrow_mut() = None;
+        slot.setHidden(detail.is_none());
+        let Some(i) = detail else {
+            return;
+        };
+        let row = &rows[i];
+        let phase = self.phase(row);
+        let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
+        let (page, refs) = overview::build(
+            mtm,
+            self.as_ref(),
+            row,
+            overview::Parts {
+                index: i,
+                phase,
+                frame: frame.as_deref(),
+                buttons: self.detail_buttons(mtm, row, phase, i as isize),
+                columns,
+                location: tilde(&row.bundle.path),
+            },
+        );
+        slot.addView_inGravity(&page, NSStackViewGravity::Top);
+        view::same_width(&page, &slot, 0.0);
+        *iv.overview.borrow_mut() = Some(refs);
+    }
+
+    /// The details page's buttons: the card's main one, then Suspend, Shut Down and Settings…
+    /// when they apply and it is not one of them, then the "…" menu with everything else.
+    fn detail_buttons(
+        &self,
+        mtm: MainThreadMarker,
+        row: &VmRow,
+        phase: Phase,
+        tag: isize,
+    ) -> Vec<Retained<NSButton>> {
+        let target: &AnyObject = self.as_ref();
+        let mut buttons = Vec::new();
+        let main = self.main_button(mtm, row, phase, tag);
+        let main_action = main.as_ref().and_then(|b| b.action());
+        buttons.extend(main);
+        for (title, action) in [
+            ("Suspend", sel!(suspendClicked:)),
+            ("Shut Down", sel!(stopClicked:)),
+            ("Settings…", sel!(settingsClicked:)),
+        ] {
+            if Some(action) != main_action && self.allowed(action, row) {
+                buttons.push(view::button(mtm, target, title, action, tag));
+            }
+        }
+        buttons.push(view::icon_button(
+            mtm,
+            target,
+            "ellipsis.circle",
+            "More actions",
+            sel!(moreClicked:),
+            tag,
+        ));
+        buttons
     }
 
     /// The cards, `columns` abreast.
@@ -1615,8 +1781,14 @@ impl CenterController {
         let tag = index as isize;
         let phase = self.phase(row);
         let frame = row.thumbnail.as_deref().and_then(|p| self.frame(p));
-        let (picture, shown) =
-            view::thumbnail(mtm, &row.bundle.dir_name(), frame.as_deref(), row.windowed);
+        let (picture, shown) = view::thumbnail(
+            mtm,
+            &row.bundle.dir_name(),
+            frame.as_deref(),
+            row.windowed,
+            128.0,
+            80.0,
+        );
         let live = shown
             .filter(|_| row.running && !row.parked)
             .zip(row.thumbnail.clone());
@@ -1780,6 +1952,25 @@ impl CenterController {
                 shown.setImage(Some(&img));
             }
         }
+        if let Some(o) = iv.overview.borrow().as_ref()
+            && let (Some(row), Some(&phase)) = (rows.get(o.index), phases.get(o.index))
+        {
+            set_text(&o.state, &cards::state_line(phase, row.since, now));
+            for (label, (text, _)) in o.memory.iter().zip(overview::memory_figures(row)) {
+                set_text(label, &text);
+            }
+            set_text(&o.memory_note, &overview::memory_note(row, phase));
+            set_text(&o.cpu, &overview::cpu_figure(row).0);
+            if let Some(disk) = &o.disk {
+                set_text(disk, &overview::disk_value(row));
+            }
+            if let Some((shown, path)) = &o.picture
+                && let Some(img) = self.frame(path)
+                && shown.image().as_deref() != Some(&*img)
+            {
+                shown.setImage(Some(&img));
+            }
+        }
         if let Some(window) = iv.window.borrow().as_ref() {
             let summary = cards::summary(&phases);
             if window.subtitle().to_string() != summary {
@@ -1788,12 +1979,7 @@ impl CenterController {
         }
         if let Some(note) = iv.library_note.borrow().as_ref() {
             let used: u64 = rows.iter().map(|r| r.disk_used).sum();
-            let dir = vmlib::bundle::library_dir();
-            let home = std::env::var("HOME").unwrap_or_default();
-            let shown = match dir.strip_prefix(&home) {
-                Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
-                _ => dir.display().to_string(),
-            };
+            let shown = tilde(&vmlib::bundle::library_dir());
             set_text(note, &format!("{shown} · {}", cards::bytes(used)));
         }
         if let Some(count) = iv.count_label.borrow().as_ref() {
@@ -1807,6 +1993,9 @@ impl CenterController {
         let Some(slot) = iv.memory_slot.borrow().clone() else {
             return;
         };
+        if iv.overview.borrow().is_some() {
+            return;
+        }
         let Some((total, used)) = cards::mac_memory() else {
             slot.setHidden(true);
             return;
@@ -2281,6 +2470,15 @@ fn clear(stack: &NSStackView) {
 fn set_text(label: &NSTextField, text: &str) {
     if label.stringValue().to_string() != text {
         label.setStringValue(&NSString::from_str(text));
+    }
+}
+
+/// `path` as the Finder's Go menu would write it: "~/Virtual Machines" under the home folder.
+fn tilde(path: &Path) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
     }
 }
 

@@ -26,8 +26,10 @@ use super::controller::CenterController;
 pub enum Target {
     /// The sidebar's Machines item: the whole library, nothing selected.
     All,
-    /// The VM at this index of the rows on screen.
+    /// The VM at this index of the rows on screen, as a card or a list row.
     Vm(usize),
+    /// The same, from the sidebar's machine list: a click shows its details.
+    Details(usize),
 }
 
 pub struct PickIvars {
@@ -61,7 +63,7 @@ define_class!(
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
             match self.ivars().target.get() {
-                Target::Vm(i) => self.ivars().controller.card_menu(i),
+                Target::Vm(i) | Target::Details(i) => self.ivars().controller.card_menu(i),
                 Target::All => None,
             }
         }
@@ -540,6 +542,8 @@ pub fn thumbnail(
     key: &str,
     frame: Option<&NSImage>,
     windowed: bool,
+    width: f64,
+    height: f64,
 ) -> (Retained<NSView>, Option<Retained<NSImageView>>) {
     let tile = NSBox::new(mtm);
     tile.setBoxType(NSBoxType::Custom);
@@ -547,7 +551,7 @@ pub fn thumbnail(
     tile.setCornerRadius(7.0);
     tile.setBorderWidth(0.0);
     tile.setContentViewMargins(NSSize::new(0.0, 0.0));
-    fixed_size(&tile, 128.0, 80.0);
+    fixed_size(&tile, width, height);
     let mut shown = None;
     let view = match frame {
         Some(img) => {
@@ -559,8 +563,11 @@ pub fn thumbnail(
         }
         None => {
             tile.setFillColor(&tint(key).colorWithAlphaComponent(0.28));
-            let img =
-                symbol(if windowed { "display" } else { "server.rack" }, 30.0).unwrap_or_default();
+            let img = symbol(
+                if windowed { "display" } else { "server.rack" },
+                height * 0.375,
+            )
+            .unwrap_or_default();
             let v = NSImageView::imageViewWithImage(&img, mtm);
             v.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
             v
