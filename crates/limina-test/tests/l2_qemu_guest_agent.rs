@@ -245,39 +245,29 @@ fn a_stock_guest_agent_corrects_a_skewed_clock() {
          plane, so a green here would say nothing about the guest agent"
     );
 
-    let before = guest_epoch(&guest);
-    ssh_soft(
-        &guest,
-        &format!("sudo date -s '@{}'", before - SKEW.as_secs() as i64),
-    );
-    let skewed = (guest_epoch(&guest) - host_epoch()).abs();
-    assert!(
-        skewed > 3600,
-        "the guest clock did not actually move (off by {skewed}s); `date -s` failed, so the \
-         rest of this test would assert nothing"
-    );
+    let steps_before = step_lines(&guest);
+    skew_guest_clock(&guest);
 
     // Wait on the SUPERVISOR's own account of what it did, not on the clock: the guest's
     // clock is already right the instant `guest-set-time` returns, so a test that polls the
     // clock first can see agreement a beat before the line explaining it lands in the log —
     // which reads exactly like "something else corrected it" (it did, twice, on 2026-08-26).
-    guest
-        .wait_for_supervisor_log("stepped it to the host's", CORRECT_WITHIN)
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "guest-side time state: {}",
-                ssh_soft(
-                    &guest,
-                    "systemctl is-active limina-agent chronyd systemd-timesyncd; timedatectl",
-                )
-            );
-            panic!(
-                "the supervisor never stepped the guest clock ({e}); with limina-agent and \
+    // Count the lines rather than look for one: a step taken before the skew must not pass.
+    wait_for_step(&guest, steps_before).unwrap_or_else(|e| {
+        eprintln!(
+            "guest-side time state: {}",
+            ssh_soft(
+                &guest,
+                "systemctl is-active limina-agent chronyd systemd-timesyncd; timedatectl",
+            )
+        );
+        panic!(
+            "the supervisor never stepped the guest clock ({e}); with limina-agent and \
                  chronyd both stopped, the guest agent is the only corrector left. \
                  qga log lines: {}",
-                supervisor_qga_lines(&guest)
-            )
-        });
+            supervisor_qga_lines(&guest)
+        )
+    });
 
     let off = wait_for_agreement(&guest, Duration::from_secs(20));
     assert!(
@@ -295,22 +285,16 @@ fn a_stock_guest_agent_corrects_a_skewed_clock() {
             Duration::from_secs(60),
         )
         .expect("qemu-guest-agent did not come back after a restart");
-    let before = guest_epoch(&guest);
-    ssh_soft(
-        &guest,
-        &format!("sudo date -s '@{}'", before - SKEW.as_secs() as i64),
-    );
     let steps_before = step_lines(&guest);
-    let deadline = std::time::Instant::now() + CORRECT_WITHIN;
-    while step_lines(&guest) == steps_before && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_secs(2));
+    skew_guest_clock(&guest);
+    if let Err(e) = wait_for_step(&guest, steps_before) {
+        panic!(
+            "after `systemctl restart qemu-guest-agent` the supervisor never stepped the clock \
+             again ({e}) — the client did not resynchronize across the port reopen. qga log \
+             lines: {}",
+            supervisor_qga_lines(&guest)
+        );
     }
-    assert!(
-        step_lines(&guest) > steps_before,
-        "after `systemctl restart qemu-guest-agent` the supervisor never stepped the clock \
-         again — the client did not resynchronize across the port reopen. qga log lines: {}",
-        supervisor_qga_lines(&guest)
-    );
     let off = wait_for_agreement(&guest, Duration::from_secs(20));
     assert!(
         off <= 2,
@@ -368,6 +352,59 @@ fn step_lines(guest: &Guest) -> usize {
         .lines()
         .filter(|l| l.contains("stepped it to the host's"))
         .count()
+}
+
+/// Shove the guest's clock back by [`SKEW`] and prove it moved.
+///
+/// The proof is read in the same guest command as the set. The supervisor checks the clock
+/// every `LIMINA_TIMESYNC_SECS`, so a readback over a second ssh can land after it has already
+/// stepped the clock back, and a set that worked reads as one that failed.
+fn skew_guest_clock(guest: &Guest) {
+    let target = guest_epoch(guest) - SKEW.as_secs() as i64;
+    let out = ssh_soft(
+        guest,
+        &format!("sudo date -s '@{target}' >/dev/null && date +%s"),
+    );
+    let moved = out
+        .lines()
+        .last()
+        .and_then(|l| l.trim().parse::<i64>().ok())
+        .map(|g| (g - host_epoch()).abs());
+    assert!(
+        moved.is_some_and(|off| off > 3600),
+        "the guest clock did not move (off by {moved:?}s after `date -s`, which said {out:?}), so \
+         the rest of this test would assert nothing"
+    );
+}
+
+/// Wait for the supervisor to log a step past the first `before` of them, and check the step
+/// it logged undid [`SKEW`] rather than some ordinary drift.
+fn wait_for_step(guest: &Guest, before: usize) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + CORRECT_WITHIN;
+    while step_lines(guest) <= before {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("no new step within {CORRECT_WITHIN:?}"));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let log = guest.supervisor_log();
+    let line = log
+        .lines()
+        .filter(|l| l.contains("stepped it to the host's"))
+        .nth(before)
+        .unwrap_or_default();
+    // "qga: the guest clock was 7200.3s behind; stepped it to the host's"
+    let secs = line
+        .split("clock was ")
+        .nth(1)
+        .and_then(|rest| rest.split('s').next())
+        .and_then(|n| n.parse::<f64>().ok());
+    match secs {
+        Some(s) if s > 3600.0 && line.contains("behind") => Ok(()),
+        _ => Err(format!(
+            "the step after the skew was not the skew being undone: {line:?}"
+        )),
+    }
 }
 
 /// Everything the supervisor said about this transport, for a failure message.
