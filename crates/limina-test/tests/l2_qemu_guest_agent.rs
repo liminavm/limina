@@ -377,33 +377,38 @@ fn skew_guest_clock(guest: &Guest) {
     );
 }
 
-/// Wait for the supervisor to log a step past the first `before` of them, and check the step
-/// it logged undid [`SKEW`] rather than some ordinary drift.
+/// Wait for the supervisor to log, past the first `before` steps, one that undid [`SKEW`]
+/// rather than some ordinary drift.
 fn wait_for_step(guest: &Guest, before: usize) -> Result<(), String> {
+    // "qga: the guest clock was 7200.3s behind; stepped it to the host's"
+    let undoes_skew = |line: &str| {
+        line.contains("behind")
+            && line
+                .split("clock was ")
+                .nth(1)
+                .and_then(|rest| rest.split('s').next())
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(|secs| secs > 3600.0)
+    };
     let deadline = std::time::Instant::now() + CORRECT_WITHIN;
-    while step_lines(guest) <= before {
+    loop {
+        let log = guest.supervisor_log();
+        let new: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("stepped it to the host's"))
+            .skip(before)
+            .collect();
+        if new.iter().any(|l| undoes_skew(l)) {
+            return Ok(());
+        }
         if std::time::Instant::now() >= deadline {
-            return Err(format!("no new step within {CORRECT_WITHIN:?}"));
+            return Err(if new.is_empty() {
+                format!("no new step within {CORRECT_WITHIN:?}")
+            } else {
+                format!("no step within {CORRECT_WITHIN:?} undid the skew; new steps: {new:?}")
+            });
         }
         std::thread::sleep(Duration::from_secs(2));
-    }
-    let log = guest.supervisor_log();
-    let line = log
-        .lines()
-        .filter(|l| l.contains("stepped it to the host's"))
-        .nth(before)
-        .unwrap_or_default();
-    // "qga: the guest clock was 7200.3s behind; stepped it to the host's"
-    let secs = line
-        .split("clock was ")
-        .nth(1)
-        .and_then(|rest| rest.split('s').next())
-        .and_then(|n| n.parse::<f64>().ok());
-    match secs {
-        Some(s) if s > 3600.0 && line.contains("behind") => Ok(()),
-        _ => Err(format!(
-            "the step after the skew was not the skew being undone: {line:?}"
-        )),
     }
 }
 

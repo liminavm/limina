@@ -360,20 +360,22 @@ fn page_reporting_returns_free_memory_in_plugged_blocks() {
         )
         .expect("touching guest memory after the unplug");
     // A stray fault the tracker retried is the heal race, not a failure: another vCPU healed the
-    // chunk while this one waited on the lock, and the retry finds it mapped. A real hole never
-    // resolves on retry, so it reaches the consecutive-stray cap and logs an error instead.
+    // chunk while this one waited on the lock, and the retry finds it mapped. A hole that never
+    // resolves keeps faulting, so the count is read after the touch, and bounded.
+    let end = guest.balloon_stats().expect("reading the worker's stats");
     let log = guest.supervisor_log();
-    let failed: Vec<&str> = log
+    let (retried, failed): (Vec<&str>, Vec<&str>) = log
         .lines()
         .filter(|l| l.contains("released-ram:") || l.contains("keeps its pages"))
-        .filter(|l| !l.contains("lost heal race); retrying"))
-        .collect();
+        .partition(|l| l.contains("lost heal race); retrying"));
     eprintln!(
-        "unplugged to {} MiB; strays {}; heals {}; guest says {}; tracker errors:\n{}",
+        "unplugged to {} MiB; strays {}; heals {}; guest says {}; retried strays:\n{}\n\
+         tracker errors:\n{}",
         mib(unplugged.mem_plugged),
-        unplugged.strays,
-        unplugged.heals,
+        end.strays,
+        end.heals,
         after.trim(),
+        retried.join("\n"),
         failed.join("\n")
     );
     assert!(
@@ -382,11 +384,11 @@ fn page_reporting_returns_free_memory_in_plugged_blocks() {
         mib(unplugged.mem_plugged)
     );
     assert!(failed.is_empty(), "the release tracker failed: {failed:?}");
-    // The tracker logs its first 8 retries, so within this bound every stray is on record above.
+    // The tracker logs its first 8 retries, so within this bound every stray is printed above.
     assert!(
-        unplugged.strays <= 8,
+        end.strays <= 8,
         "{} stage-2 faults outside the released set — more than the heal race explains",
-        unplugged.strays
+        end.strays
     );
     assert_eq!(after.trim(), "alive");
 
