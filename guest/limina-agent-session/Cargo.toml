@@ -7,7 +7,7 @@
 # advertises the `clipboard` capability.
 [package]
 name = "limina-agent-session"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "GPL-2.0-only WITH LicenseRef-limina-exception"
 
@@ -20,7 +20,7 @@ libc = "0.2"
 limina-proto = { path = "../../crates/limina-proto" }
 # The session D-Bus client (mutter RemoteDesktop, fd passing included). Pure Rust, so
 # the no-C-toolchain musl cross-build keeps working.
-zbus = "5"
+zbus = "6"
 # The Wayland client for the ext-data-control-v1 clipboard path (compositors that
 # ship the protocol: KDE, wlroots; GNOME is served by the clipboard@limina shell
 # extension instead). Default backend = pure Rust, no libwayland.

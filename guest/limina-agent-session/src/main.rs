@@ -52,8 +52,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::FromRawFd;
+use std::pin::Pin;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use zbus::export::futures_core::Stream;
 
 use limina_proto::{
     CHANNEL_CLIPBOARD, CHANNEL_CONTROL, CONTROL_PORT, ClipData, ClipOffer, ClipRequest, Heartbeat,
@@ -892,36 +895,47 @@ const RD_PATH: &str = "/org/gnome/Mutter/RemoteDesktop";
 const RD_IFACE: &str = "org.gnome.Mutter.RemoteDesktop";
 const SESSION_IFACE: &str = "org.gnome.Mutter.RemoteDesktop.Session";
 
+/// The next item of a zbus stream, waiting on this thread. zbus 6 has no blocking API: the wait
+/// runs in `zbus::block_on`, which drives the stream's connection on this thread meanwhile (and
+/// hands it to a helper thread of zbus's between calls).
+fn next_blocking<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    zbus::block_on(std::future::poll_fn(|cx| {
+        Pin::new(&mut *stream).poll_next(cx)
+    }))
+}
+
 struct ClipSession {
-    session: zbus::blocking::Proxy<'static>,
+    session: zbus::Proxy<'static>,
 }
 
 impl ClipSession {
     /// Create + start a RemoteDesktop session and enable the clipboard (monitor mode:
     /// no mime-types — SetSelection comes later, per host offer).
     fn connect() -> zbus::Result<ClipSession> {
-        let conn = zbus::blocking::Connection::session()?;
-        let rd = zbus::blocking::Proxy::new(&conn, RD_BUS, RD_PATH, RD_IFACE)?;
-        let session_path: zbus::zvariant::OwnedObjectPath = rd.call("CreateSession", &())?;
-        let session =
-            zbus::blocking::Proxy::new(&conn, RD_BUS, session_path.clone(), SESSION_IFACE)?;
-        session.call::<_, _, ()>("Start", &())?;
-        let no_options: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
-        session.call::<_, _, ()>("EnableClipboard", &(no_options,))?;
-        Ok(ClipSession { session })
+        zbus::block_on(async {
+            let conn = zbus::Connection::session().await?;
+            let rd = zbus::Proxy::new(&conn, RD_BUS, RD_PATH, RD_IFACE).await?;
+            let session_path: zbus::OwnedObjectPath = rd.call("CreateSession", &()).await?;
+            let session =
+                zbus::Proxy::new(&conn, RD_BUS, session_path.clone(), SESSION_IFACE).await?;
+            session.call::<_, _, ()>("Start", &()).await?;
+            let no_options: HashMap<&str, zbus::Variant> = HashMap::new();
+            session
+                .call::<_, _, ()>("EnableClipboard", &(no_options,))
+                .await?;
+            Ok(ClipSession { session })
+        })
     }
 
     /// Subscribe SelectionOwnerChanged + SelectionTransfer, each pumped into the main
-    /// event queue from its own thread (zbus blocking signal streams are iterators).
+    /// event queue from its own thread.
     fn spawn_signal_threads(&self, tx: mpsc::Sender<Event>) {
-        let owner = self
-            .session
-            .receive_signal("SelectionOwnerChanged")
+        let mut owner = zbus::block_on(self.session.receive_signal("SelectionOwnerChanged"))
             .expect("subscribing SelectionOwnerChanged");
         let tx_owner = tx.clone();
         std::thread::spawn(move || {
-            for msg in owner {
-                type Options = HashMap<String, zbus::zvariant::OwnedValue>;
+            while let Some(msg) = next_blocking(&mut owner) {
+                type Options = HashMap<String, zbus::OwnedVariant>;
                 let (options,) = match msg.body().deserialize::<(Options,)>() {
                     Ok(o) => o,
                     Err(e) => {
@@ -949,12 +963,10 @@ impl ClipSession {
             }
         });
 
-        let transfers = self
-            .session
-            .receive_signal("SelectionTransfer")
+        let mut transfers = zbus::block_on(self.session.receive_signal("SelectionTransfer"))
             .expect("subscribing SelectionTransfer");
         std::thread::spawn(move || {
-            for msg in transfers {
+            while let Some(msg) = next_blocking(&mut transfers) {
                 let Ok((_mime, serial)) = msg.body().deserialize::<(String, u32)>() else {
                     continue;
                 };
@@ -968,7 +980,7 @@ impl ClipSession {
     /// Read the current guest selection content for `mime` (the spike: the fd arrives
     /// O_NONBLOCK — make it blocking and read to EOF).
     fn selection_read(&self, mime: &str) -> zbus::Result<Vec<u8>> {
-        let fd: zbus::zvariant::OwnedFd = self.session.call("SelectionRead", &(mime,))?;
+        let fd: zbus::OwnedFd = zbus::block_on(self.session.call("SelectionRead", &(mime,)))?;
         let mut file = File::from(std::os::fd::OwnedFd::from(fd));
         set_blocking(&file);
         let mut data = Vec::new();
@@ -980,14 +992,14 @@ impl ClipSession {
     /// Own the guest selection with our text formats (content served on transfers).
     fn set_selection(&self) -> zbus::Result<()> {
         let mimes: Vec<String> = OFFER_MIMES.iter().map(|m| m.to_string()).collect();
-        let mut options: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+        let mut options: HashMap<&str, zbus::Variant> = HashMap::new();
         options.insert("mime-types", mimes.into());
-        self.session.call("SetSelection", &(options,))
+        zbus::block_on(self.session.call("SetSelection", &(options,)))
     }
 
     /// Answer a SelectionTransfer: get the write fd and push the content through it.
     fn selection_write(&self, serial: u32, data: &[u8]) -> zbus::Result<()> {
-        let fd: zbus::zvariant::OwnedFd = self.session.call("SelectionWrite", &(serial,))?;
+        let fd: zbus::OwnedFd = zbus::block_on(self.session.call("SelectionWrite", &(serial,)))?;
         let mut file = File::from(std::os::fd::OwnedFd::from(fd));
         set_blocking(&file);
         write_ignoring_epipe(&mut file, data)
@@ -995,32 +1007,32 @@ impl ClipSession {
     }
 
     fn selection_write_done(&self, serial: u32, success: bool) -> zbus::Result<()> {
-        self.session.call("SelectionWriteDone", &(serial, success))
+        zbus::block_on(self.session.call("SelectionWriteDone", &(serial, success)))
     }
 }
 
 /// Strip the wrapping layers mutter's GVariant marshalling puts around `a{sv}` values:
 /// variant nesting AND a single-field tuple (the same `(['…'],)` shape the Python spike
 /// saw — the value of `mime-types` arrives as a Structure holding the array).
-fn unwrap_value<'a>(mut val: &'a zbus::zvariant::Value<'a>) -> &'a zbus::zvariant::Value<'a> {
-    use zbus::zvariant::Value;
+fn unwrap_value<'a>(mut val: &'a zbus::Variant<'a>) -> &'a zbus::Variant<'a> {
+    use zbus::Variant;
     loop {
         match val {
-            Value::Value(inner) => val = inner,
-            Value::Structure(s) if s.fields().len() == 1 => val = &s.fields()[0],
+            Variant::Variant(inner) => val = inner,
+            Variant::Structure(s) if s.fields().len() == 1 => val = &s.fields()[0],
             _ => return val,
         }
     }
 }
 
 /// Pull a `Vec<String>` out of an `a{sv}` option value (see [`unwrap_value`]).
-fn value_to_strings(v: &zbus::zvariant::OwnedValue) -> Vec<String> {
-    use zbus::zvariant::Value;
+fn value_to_strings(v: &zbus::OwnedVariant) -> Vec<String> {
+    use zbus::Variant;
     match unwrap_value(v) {
-        Value::Array(arr) => arr
+        Variant::Array(arr) => arr
             .iter()
             .filter_map(|item| match unwrap_value(item) {
-                Value::Str(s) => Some(s.to_string()),
+                Variant::Str(s) => Some(s.to_string()),
                 _ => None,
             })
             .collect(),
@@ -1029,8 +1041,8 @@ fn value_to_strings(v: &zbus::zvariant::OwnedValue) -> Vec<String> {
 }
 
 /// Pull a bool out of an `a{sv}` option value (see [`unwrap_value`]).
-fn value_to_bool(v: &zbus::zvariant::OwnedValue) -> bool {
-    matches!(unwrap_value(v), zbus::zvariant::Value::Bool(true))
+fn value_to_bool(v: &zbus::OwnedVariant) -> bool {
+    matches!(unwrap_value(v), zbus::Variant::Bool(true))
 }
 
 /// Clear O_NONBLOCK (mutter hands out non-blocking pipe ends; see the spike notes).

@@ -17,4 +17,4 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
-zbus = "5"
+zbus = "6"

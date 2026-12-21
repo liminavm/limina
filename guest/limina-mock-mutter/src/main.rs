@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedFd, OwnedObjectPath, Value};
+use zbus::{OwnedFd, OwnedObjectPath, Variant};
 use zbus::{fdo, interface};
 
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
@@ -103,7 +103,7 @@ impl Session {
         log_line("STOP");
     }
 
-    fn enable_clipboard(&self, _options: HashMap<String, Value<'_>>) {
+    fn enable_clipboard(&self, _options: HashMap<String, Variant<'_>>) {
         log_line("ENABLE_CLIPBOARD");
     }
 
@@ -115,7 +115,7 @@ impl Session {
     /// immediately play a pasting guest app: SelectionTransfer for the text.
     async fn set_selection(
         &self,
-        options: HashMap<String, Value<'_>>,
+        options: HashMap<String, Variant<'_>>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
         let mimes = options
@@ -164,7 +164,7 @@ impl Session {
     #[zbus(signal)]
     async fn selection_owner_changed(
         emitter: &SignalEmitter<'_>,
-        options: HashMap<&str, Value<'_>>,
+        options: HashMap<&str, Variant<'_>>,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]
@@ -203,15 +203,15 @@ impl SessionManager {
 
 const SESSION_MANAGER_PATH: &str = "/org/gnome/SessionManager";
 
-fn value_to_strings(v: &Value<'_>) -> Vec<String> {
+fn value_to_strings(v: &Variant<'_>) -> Vec<String> {
     match v {
-        Value::Value(inner) => value_to_strings(inner),
-        Value::Array(arr) => arr
+        Variant::Variant(inner) => value_to_strings(inner),
+        Variant::Array(arr) => arr
             .iter()
             .filter_map(|item| match item {
-                Value::Str(s) => Some(s.to_string()),
-                Value::Value(inner) => match &**inner {
-                    Value::Str(s) => Some(s.to_string()),
+                Variant::Str(s) => Some(s.to_string()),
+                Variant::Variant(inner) => match &**inner {
+                    Variant::Str(s) => Some(s.to_string()),
                     _ => None,
                 },
                 _ => None,
@@ -226,47 +226,52 @@ fn main() {
     let read_content: Shared = Arc::new(Mutex::new(Vec::new()));
     eprintln!("limina-mock-mutter: starting (id {id})");
 
-    zbus::block_on(async {
-        // The session bus may still be coming up (init spawns dbus-daemon just before us).
-        let conn = loop {
-            match zbus::connection::Builder::session().and_then(|b| {
-                b.name("org.gnome.Mutter.RemoteDesktop")?
-                    .serve_at(
-                        "/org/gnome/Mutter/RemoteDesktop",
-                        RemoteDesktop {
-                            read_content: read_content.clone(),
-                        },
-                    )?
-                    .name("org.gnome.SessionManager")?
-                    .serve_at(SESSION_MANAGER_PATH, SessionManager { actions: 0 })
-            }) {
-                Ok(builder) => match builder.build().await {
-                    Ok(conn) => break conn,
-                    Err(e) => eprintln!("limina-mock-mutter: bus not ready ({e}); retrying"),
-                },
-                Err(e) => eprintln!("limina-mock-mutter: builder failed ({e}); retrying"),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        };
-        log_line("CLAIMED_NAME");
+    // The session bus may still be coming up (init spawns dbus-daemon just before us).
+    let conn = loop {
+        let built = zbus::block_on(
+            zbus::connection::Builder::session()
+                .name("org.gnome.Mutter.RemoteDesktop")
+                .serve_at(
+                    "/org/gnome/Mutter/RemoteDesktop",
+                    RemoteDesktop {
+                        read_content: read_content.clone(),
+                    },
+                )
+                .name("org.gnome.SessionManager")
+                .serve_at(SESSION_MANAGER_PATH, SessionManager { actions: 0 })
+                .build(),
+        );
+        match built {
+            Ok(conn) => break conn,
+            Err(e) => eprintln!("limina-mock-mutter: bus not ready ({e}); retrying"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    log_line("CLAIMED_NAME");
 
-        // Watch the host-written trigger file; new content = a scripted guest app copy.
-        let trigger = format!("/mock-{id}.copy");
-        let inhibit_trigger = format!("/mock-{id}.inhibit");
-        let mut last: Vec<u8> = Vec::new();
-        let mut last_actions: u32 = 0;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            // A scripted change of the session's inhibitors.
-            if let Some(actions) = std::fs::read_to_string(&inhibit_trigger)
-                .ok()
-                .and_then(|t| t.trim().parse::<u32>().ok())
-                && actions != last_actions
-                && let Ok(iface) = conn
+    // The polling below sleeps on this thread, so it stays outside `zbus::block_on`, which
+    // drives the connection on the thread that calls it: in between calls a helper thread of
+    // zbus's serves the helper's method calls, and each step that emits is a call of its own.
+    let trigger = format!("/mock-{id}.copy");
+    let inhibit_trigger = format!("/mock-{id}.inhibit");
+    let mut last: Vec<u8> = Vec::new();
+    let mut last_actions: u32 = 0;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // A scripted change of the session's inhibitors.
+        if let Some(actions) = std::fs::read_to_string(&inhibit_trigger)
+            .ok()
+            .and_then(|t| t.trim().parse::<u32>().ok())
+            && actions != last_actions
+        {
+            zbus::block_on(async {
+                let Ok(iface) = conn
                     .object_server()
                     .interface::<_, SessionManager>(SESSION_MANAGER_PATH)
                     .await
-            {
+                else {
+                    return;
+                };
                 last_actions = actions;
                 iface.get_mut().await.actions = actions;
                 match iface
@@ -278,27 +283,30 @@ fn main() {
                     Ok(()) => log_line(&format!("INHIBITED_ACTIONS {actions}")),
                     Err(e) => eprintln!("limina-mock-mutter: emit failed: {e}"),
                 }
-            }
-            let Ok(content) = std::fs::read(&trigger) else {
-                continue;
-            };
-            if content.is_empty() || content == last {
-                continue;
-            }
-            last = content.clone();
-            *read_content.lock().unwrap() = content;
+            });
+        }
+        // Watch the host-written trigger file; new content = a scripted guest app copy.
+        let Ok(content) = std::fs::read(&trigger) else {
+            continue;
+        };
+        if content.is_empty() || content == last {
+            continue;
+        }
+        last = content.clone();
+        *read_content.lock().unwrap() = content;
+        zbus::block_on(async {
             let server = conn.object_server();
             let Ok(iface) = server.interface::<_, Session>(SESSION_PATH).await else {
-                continue; // no session yet — the helper hasn't connected
+                return; // no session yet — the helper hasn't connected
             };
             let mimes = vec![TEXT_MIME, "text/plain"];
-            let mut options: HashMap<&str, Value> = HashMap::new();
+            let mut options: HashMap<&str, Variant> = HashMap::new();
             options.insert("mime-types", mimes.into());
             options.insert("session-is-owner", false.into());
             match Session::selection_owner_changed(iface.signal_emitter(), options).await {
                 Ok(()) => log_line("OWNER_CHANGED_EMITTED"),
                 Err(e) => eprintln!("limina-mock-mutter: emit failed: {e}"),
             }
-        }
-    });
+        });
+    }
 }

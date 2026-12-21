@@ -18,9 +18,12 @@
 //! alternative — polling the property from the tick — would put a D-Bus round trip on every idle
 //! second forever, in an agent whose surrounding workstream is about *removing* idle work.
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+
+use zbus::export::futures_core::Stream;
 
 use limina_proto::PowerProfileMsg;
 
@@ -90,7 +93,7 @@ fn watch_forever(cell: &AtomicU8) {
     loop {
         match watch_once(cell) {
             Ok(()) => {
-                // Defensive only — see the KNOWN LIMITATION on watch_once: in zbus 5.16 the
+                // Defensive only — see the KNOWN LIMITATION on watch_once: in zbus 6 the
                 // property stream never actually ends, it parks. If a future zbus starts ending
                 // it, this arm turns that into a re-watch instead of a dead thread.
                 eprintln!("limina-agent: power-profile stream ended; re-watching");
@@ -109,36 +112,51 @@ fn watch_forever(cell: &AtomicU8) {
 /// Connect, read the initial profile, then block on changes.
 ///
 /// KNOWN LIMITATION: if the bus connection itself dies (a dbus-broker restart — in practice a
-/// system update or session teardown), the iterator does NOT end: zbus 5.16's `PropertyStream`
+/// system update or session teardown), the stream does NOT end: zbus 6.8's `PropertyStream`
 /// returns `None` only when the proxy has no property cache (which the `get_property` below
 /// guarantees it has), and the cache's keep-updated task dies silently with the connection —
-/// nothing wakes the listener again (zbus-5.16.0 `src/proxy/mod.rs`, `poll_next` /
+/// nothing wakes the listener again (zbus-6.8.0 `src/proxy/mod.rs`, `poll_next` /
 /// `keep_updated`). So this thread parks on the last value until the agent restarts. That is the
 /// same stale-hold already accepted for a vanished daemon: the host keeps the last policy, and
 /// `balanced` is one toggle away for the user. A daemon restart while the bus stays up is fine —
 /// the signal stream tracks `NameOwnerChanged`, so the new instance's changes still match.
+///
+/// All of it runs in one `zbus::block_on`, which drives the connection on this thread while it
+/// waits: nothing in the future may block the thread.
 fn watch_once(cell: &AtomicU8) -> zbus::Result<()> {
-    let conn = zbus::blocking::Connection::system()?;
-    let proxy = zbus::blocking::Proxy::new(
-        &conn,
-        "net.hadess.PowerProfiles",
-        "/net/hadess/PowerProfiles",
-        "net.hadess.PowerProfiles",
-    )?;
-    // The initial Get doubles as the liveness probe: it fails fast when nothing owns the name.
-    let active: String = proxy.get_property("ActiveProfile")?;
-    eprintln!("limina-agent: watching power profile (active: {active})");
-    cell.store(PowerProfileMsg::wire_from_dbus(&active), Ordering::Relaxed);
-
-    for change in proxy.receive_property_changed::<String>("ActiveProfile") {
-        let Ok(active) = change.get() else {
-            // An unreadable change (the daemon went away mid-signal): keep the last value —
-            // it is still what the daemon most recently applied — and wait for the next.
-            continue;
-        };
+    zbus::block_on(async {
+        let conn = zbus::Connection::system().await?;
+        let proxy = zbus::Proxy::new(
+            &conn,
+            "net.hadess.PowerProfiles",
+            "/net/hadess/PowerProfiles",
+            "net.hadess.PowerProfiles",
+        )
+        .await?;
+        // The initial Get doubles as the liveness probe: it fails fast when nothing owns the
+        // name.
+        let active: String = proxy.get_property("ActiveProfile").await?;
+        eprintln!("limina-agent: watching power profile (active: {active})");
         cell.store(PowerProfileMsg::wire_from_dbus(&active), Ordering::Relaxed);
-    }
-    Ok(())
+
+        let mut changes = proxy
+            .receive_property_changed::<String>("ActiveProfile")
+            .await;
+        while let Some(change) = next(&mut changes).await {
+            let Ok(active) = change.get().await else {
+                // An unreadable change (the daemon went away mid-signal): keep the last value —
+                // it is still what the daemon most recently applied — and wait for the next.
+                continue;
+            };
+            cell.store(PowerProfileMsg::wire_from_dbus(&active), Ordering::Relaxed);
+        }
+        Ok(())
+    })
+}
+
+/// The next item of `stream` (zbus 6 hands out streams, and the agent has no stream adapters).
+async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
 }
 
 #[cfg(test)]

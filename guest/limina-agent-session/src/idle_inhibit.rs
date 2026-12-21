@@ -152,9 +152,9 @@ enum Live {
     /// A D-Bus object: `read` answers the question, and a change to the `changes` property is
     /// the cue to ask again.
     Bus {
-        proxy: zbus::blocking::Proxy<'static>,
+        proxy: zbus::Proxy<'static>,
         changes: &'static str,
-        read: fn(&zbus::blocking::Proxy<'static>) -> zbus::Result<bool>,
+        read: fn(&zbus::Proxy<'static>) -> zbus::Result<bool>,
     },
 }
 
@@ -176,14 +176,14 @@ impl Kind {
                 "/org/gnome/SessionManager",
                 "org.gnome.SessionManager",
                 "InhibitedActions",
-                |p| Ok(inhibits_idle(p.get_property("InhibitedActions")?)),
+                |p| zbus::block_on(p.get_property("InhibitedActions")).map(inhibits_idle),
             )?,
             Kind::PowerDevil => bus(
                 "org.kde.Solid.PowerManagement",
                 "/org/kde/Solid/PowerManagement/PolicyAgent",
                 "org.kde.Solid.PowerManagement.PolicyAgent",
                 "ActiveInhibitions",
-                |p| p.call("HasInhibition", &(CHANGE_SCREEN_SETTINGS,)),
+                |p| zbus::block_on(p.call("HasInhibition", &(CHANGE_SCREEN_SETTINGS,))),
             )?,
         };
         set(cell, Some(live.read()));
@@ -196,10 +196,13 @@ fn bus(
     path: &'static str,
     iface: &'static str,
     changes: &'static str,
-    read: fn(&zbus::blocking::Proxy<'static>) -> zbus::Result<bool>,
+    read: fn(&zbus::Proxy<'static>) -> zbus::Result<bool>,
 ) -> Result<Live, String> {
-    let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
-    let proxy = zbus::blocking::Proxy::new(&conn, name, path, iface).map_err(|e| e.to_string())?;
+    let proxy = zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        zbus::Proxy::new(&conn, name, path, iface).await
+    })
+    .map_err(|e| e.to_string())?;
     // The first read doubles as the liveness probe: it fails fast when nothing owns the name.
     read(&proxy).map_err(|e| e.to_string())?;
     Ok(Live::Bus {
@@ -228,10 +231,12 @@ impl Live {
                 changes,
                 read,
             } => {
-                // Same caveat as the root agent's power-profile watcher: in zbus 5.16 the stream
+                // Same caveat as the root agent's power-profile watcher: in zbus 6 the stream
                 // parks rather than ends when the bus dies, and a dead session bus ends this
                 // helper anyway. An ending stream is handled as a re-watch.
-                for _ in proxy.receive_property_changed::<zbus::zvariant::OwnedValue>(changes) {
+                let mut stream =
+                    zbus::block_on(proxy.receive_property_changed::<zbus::OwnedVariant>(changes));
+                while crate::next_blocking(&mut stream).is_some() {
                     match read(&proxy) {
                         Ok(inhibited) => set(cell, Some(inhibited)),
                         Err(e) => return format!("reading it failed: {e}"),
