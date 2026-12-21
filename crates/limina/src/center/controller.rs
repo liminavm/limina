@@ -127,6 +127,8 @@ struct CardShape {
     /// A running machine's live picture is renewed in place, so its time is left out.
     frame: Option<(PathBuf, Option<i64>)>,
     blocked: Option<String>,
+    /// The tile's tint and the swatch: Settings can change it.
+    colour: usize,
 }
 
 pub struct CenterIvars {
@@ -194,6 +196,8 @@ pub struct CenterIvars {
     details: Cell<bool>,
     detail_slot: RefCell<Option<Retained<NSStackView>>>,
     overview: RefCell<Option<overview::OverviewRefs>>,
+    /// The key monitor that takes Escape on a machine's details back to the Machines view.
+    escape: RefCell<Option<Retained<AnyObject>>>,
 }
 
 define_class!(
@@ -553,13 +557,6 @@ define_class!(
             self.picked(Target::All, false);
         }
 
-        // Escape (a hidden View item): from a machine's details back to the Machines view, Find's
-        // text kept.
-        #[unsafe(method(backClicked:))]
-        fn back_clicked(&self, _sender: Option<&AnyObject>) {
-            self.show_details(false);
-        }
-
         // Machine ▸ Show Details, and the card's menu: the machine's details page.
         #[unsafe(method(showDetailsClicked:))]
         fn show_details_clicked(&self, sender: &AnyObject) {
@@ -758,6 +755,7 @@ impl CenterController {
             details: Cell::new(false),
             detail_slot: RefCell::new(None),
             overview: RefCell::new(None),
+            escape: RefCell::new(None),
         });
         // SAFETY: NSObject's init signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -769,12 +767,52 @@ impl CenterController {
     /// The menu bar, and the menu-bar icon unless it was hidden (or this is a test center).
     pub fn install_menus(&self, mtm: MainThreadMarker, app: &NSApplication) {
         super::menus::install(mtm, app, self.as_ref());
+        self.watch_escape();
         let hidden = if is_test_center() {
             std::env::var("LIMINA_MENU_BAR_ICON").as_deref() != Ok("1")
         } else {
             NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(ICON_KEY))
         };
         self.show_menu_bar_icon(!hidden);
+    }
+
+    /// Escape on a machine's details goes back to the Machines view, Find's text kept, wherever
+    /// the focus is. A key monitor and not a key equivalent: AppKit hands a plain Escape to the
+    /// focused view as cancelOperation: (the Find field clears itself on it) before any menu
+    /// sees it. Off the details page Escape goes where it always did.
+    fn watch_escape(&self) {
+        const ESCAPE: u16 = 53;
+        let me = objc2::rc::Weak::from_retained(&self.retain());
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: the monitor hands over a valid event for the call's duration.
+            let ev = unsafe { event.as_ref() };
+            let plain =
+                (ev.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask).is_empty();
+            if let Some(me) = me.load()
+                && ev.keyCode() == ESCAPE
+                && plain
+                && me.detail_path().is_some()
+                && ev.window(MainThreadMarker::from(&*me)).is_some_and(|w| {
+                    me.ivars()
+                        .window
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|ours| std::ptr::eq(&*w, &**ours))
+                })
+            {
+                me.show_details(false);
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the handler returns the event or null, as the monitor requires.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                objc2_app_kit::NSEventMask::KeyDown,
+                &block,
+            )
+        };
+        *self.ivars().escape.borrow_mut() = monitor;
     }
 
     /// Show the machines as cards or as a list, and remember which.
@@ -987,9 +1025,6 @@ impl CenterController {
         if action == sel!(showCardsClicked:) || action == sel!(showListClicked:) {
             on(self.ivars().list.get() == (action == sel!(showListClicked:)));
             return true;
-        }
-        if action == sel!(backClicked:) {
-            return self.detail_path().is_some();
         }
         if action == sel!(toggleMenuBarIconClicked:) {
             on(self.ivars().status_item.borrow().is_some());
@@ -1497,6 +1532,7 @@ impl CenterController {
                         (p.clone(), stamp)
                     }),
                     blocked: r.blocked.clone(),
+                    colour: r.colour,
                 })
                 .collect(),
             columns: self.columns(),
