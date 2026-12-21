@@ -1816,7 +1816,12 @@ impl CapturedFrame {
         let mut reader = png::Decoder::new(BufReader::new(file))
             .read_info()
             .context("reading PNG header")?;
-        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let mut buf = vec![
+            0u8;
+            reader
+                .output_buffer_size()
+                .expect("the image fits in memory")
+        ];
         let info = reader.next_frame(&mut buf).context("decoding PNG frame")?;
         buf.truncate(info.buffer_size());
         anyhow::ensure!(

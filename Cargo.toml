@@ -84,7 +84,7 @@ env_logger        = "0.11"
 env_filter        = "2"
 libc              = "0.2"
 log               = "0.4"
-png               = "0.17"
+png               = "0.18"
 # VM definitions (docs/design/vm-definitions.md): vm.toml inside a .liminavm bundle.
 # Only the supervisor persists config; the control plane stays minicbor.
 serde             = { version = "1", features = ["derive"] }

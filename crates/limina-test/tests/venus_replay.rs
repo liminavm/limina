@@ -279,9 +279,14 @@ fn compare_snapshot_dirs(venus_dir: &Path, ref_dir: &Path, min_frames: usize) {
 /// Decode a PNG into (width, height, RGB8 pixels). Handles the RGB and RGBA layouts
 /// eglretrace snapshots use.
 fn load_png_rgb(path: &Path) -> anyhow::Result<(u32, u32, Vec<u8>)> {
-    let decoder = png::Decoder::new(std::fs::File::open(path)?);
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
     let mut reader = decoder.read_info()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let mut buf = vec![
+        0u8;
+        reader
+            .output_buffer_size()
+            .expect("the image fits in memory")
+    ];
     let info = reader.next_frame(&mut buf)?;
     buf.truncate(info.buffer_size());
     let rgb = match info.color_type {

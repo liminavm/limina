@@ -423,10 +423,16 @@ mod tests {
         assert_eq!((still.width, still.height), (8, 4));
         assert!(still.taken_t_realtime_ns >= still.t_realtime_ns);
         assert_eq!(still.file, png.to_string_lossy());
-        let mut reader = png::Decoder::new(std::fs::File::open(&png).unwrap())
-            .read_info()
-            .unwrap();
-        let mut buf = vec![0; reader.output_buffer_size()];
+        let mut reader =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png).unwrap()))
+                .read_info()
+                .unwrap();
+        let mut buf = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .expect("the image fits in memory")
+        ];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (8, 4));
         assert!(

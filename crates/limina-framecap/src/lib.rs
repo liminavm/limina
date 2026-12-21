@@ -71,7 +71,7 @@ pub fn encode_png_rgb(
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
-        enc.set_filter(png::FilterType::Sub);
+        enc.set_filter(png::Filter::Sub);
         enc.write_header()
             .and_then(|mut wr| wr.write_image_data(&rgb))
             .map_err(|e| e.to_string())?;
@@ -1150,8 +1150,15 @@ mod tests {
             (PixelOrder::Rgba, [0x10, 0x20, 0x30]),
         ] {
             let png = encode_png_rgb(&bgra, 2, 2, 12, order).unwrap();
-            let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-            let mut buf = vec![0; reader.output_buffer_size()];
+            let mut reader = png::Decoder::new(std::io::Cursor::new(&png[..]))
+                .read_info()
+                .unwrap();
+            let mut buf = vec![
+                0;
+                reader
+                    .output_buffer_size()
+                    .expect("the image fits in memory")
+            ];
             let info = reader.next_frame(&mut buf).unwrap();
             assert_eq!((info.width, info.height), (2, 2));
             assert_eq!(info.color_type, png::ColorType::Rgb);

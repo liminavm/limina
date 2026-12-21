@@ -511,9 +511,14 @@ mod tests {
         }
         encode_capture_png(&f);
 
-        let dec = png::Decoder::new(std::fs::File::open(&path).unwrap());
+        let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
         let mut reader = dec.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size()];
+        let mut buf = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .expect("the image fits in memory")
+        ];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (2, 2));
         assert_eq!(info.color_type, png::ColorType::Rgba);

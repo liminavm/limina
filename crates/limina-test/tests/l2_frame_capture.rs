@@ -91,7 +91,12 @@ fn decode(path: &Path) -> (u32, u32, usize) {
     let mut reader = png::Decoder::new(std::io::BufReader::new(file))
         .read_info()
         .unwrap_or_else(|e| panic!("reading {path:?}: {e}"));
-    let mut buf = vec![0; reader.output_buffer_size()];
+    let mut buf = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .expect("the image fits in memory")
+    ];
     let info = reader
         .next_frame(&mut buf)
         .unwrap_or_else(|e| panic!("decoding {path:?}: {e}"));
