@@ -55,7 +55,7 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 ash = "0.38.0"
 
 # KMS. drm-rs for the mode/plane/framebuffer objects; we drive the flips ourselves.
-drm = "0.14"
+drm = "0.15"
 drm-ffi = "0.9.1"
 
 anyhow = "1.0"
