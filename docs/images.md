@@ -57,7 +57,7 @@ produced/refreshed. All images live in the repo root and are **gitignored** (`*.
 memories before anyone noticed. Verify by reading an image's rpmdb directly (loop-mount the btrfs
 root offline → `btrfs restore -r 256` the `root` subvol → `rpm --dbpath … -q`), or in a booted
 guest with `rpm -q`; the GPU drivers by `/opt/limina/<wire>/MESA_REV` and `dkms status`. The
-enhanced rows are what the payload installs (r52) and what `deliver-payload.sh`
+enhanced rows are what the payload installs (r53) and what `deliver-payload.sh`
 verifies on each image (agent hashes, the drivers' `MESA_REV`, no limina mesa RPM or
 driver-selection file, the 16k kernel's virtio-gpu resolving to DKMS's module). The F45 rows were
 read with `rpm -q`, `dkms status` and `MESA_REV` in clones of the images 2026-11-24, the kernel on
@@ -80,8 +80,8 @@ The F45 sessions on top: systemd `262.1-1.fc45` on every image; KWin and Plasma 
 Two facts the table cannot show:
 
 - **The guest agents are not RPMs and so are not in the table.** Every enhanced image carries
-  **`limina-agent` 0.6.2** and **`limina-agent-session` 0.1.4**, installed to `/usr/local/bin` with
-  their units (payload r52, built from r42's sources). The
+  **`limina-agent` 0.6.3** and **`limina-agent-session` 0.1.5**, installed to `/usr/local/bin` with
+  their units (payload r53, delivered and verified 2026-12-21). The
   dogfood guest:
   - is current on `limina-agent`: 0.6.2, the r39 binary installed by hand 2026-10-23, with 0.6.1
     kept beside it as `limina-agent.0.6.1.bak`;
@@ -97,7 +97,8 @@ Two facts the table cannot show:
     signal), and shuts a host channel down rather than dropping one half of it;
   - 0.1.1's drop-after-accept backoff (r27) stops a host that drops a channel within 5 s of
     opening it from turning into a connect storm.
-  Check the helper with `limina-agent-session --version`. 0.6.2 added the guest's file refault
+  Check the helper with `limina-agent-session --version`. 0.6.3 and 0.1.5 move both to zbus 6
+  and change no behaviour. 0.6.2 added the guest's file refault
   counter and page size to the memory report, which the host's balloon policy gives memory back
   on when the guest thrashes its page cache; 0.6.1 added
   the CPU utilisation and stall rates the host's vCPU grow rule needs; 0.6.0 added the
@@ -163,14 +164,15 @@ distro's Mesa; nothing of the distro's is replaced, locked or shadowed.
 **Current payload**, with the GPU drivers `/opt/limina/5` at `[kosmickrisp-guest]`
 `c1dfb57a55a`, DKMS `limina-virtio-gpu` `7095700484c5` (series 6.19 and 7.2 from stable tags, 7.1
 and 7.3 from the `[linux]` fork, whose 7.3 sources also serve stock 7.3 kernels), `limina-agent`
-0.6.2 and `limina-agent-session` 0.1.4; its `manifest.txt` lists the exact contents and
+0.6.3 and `limina-agent-session` 0.1.5; its `manifest.txt` lists the exact contents and
 hashes:
 
-- **F45: `payload/limina-guest-tools-f45-r52.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
-  (+ `-devel`, r51's RPMs). Applied to the four F45 enhanced images (`.bak-pre-r52.raw` CoW
-  backups); its GPU drivers alone to `metal.test`. The DKMS version is the limina commit the
-  module was packaged at, so it moves with every payload whose drivers are repackaged even when
-  the module sources do not (r52's are byte-identical to r51's), and each guest rebuilds it.
+- **F45: `payload/limina-guest-tools-f45-r53.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
+  (+ `-devel`, r51's RPMs) and r52's GPU drivers and DKMS module, repackaged as they were.
+  Applied to the four F45 enhanced images (`.bak-pre-r53.raw` CoW backups); r52's GPU drivers
+  alone to `metal.test`. The DKMS version is the limina commit the module was packaged at, so it
+  moves with every payload whose drivers are repackaged even when the module sources do not, and
+  each guest rebuilds it.
 
 What a payload contains (`scripts/package-enhanced.sh` writes it):
 
