@@ -19,4 +19,4 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap   = { version = "4", features = ["derive"] }
-toml   = "0.8"
+toml   = "1"
