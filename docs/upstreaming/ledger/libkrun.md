@@ -4,9 +4,9 @@
 126 patches audited (at base `07a3f40973ce`). Schema + protocol: `README.md`.
 Rows are keyed by SUBJECT; ordinals refer to the retired `patches/libkrun/` series.
 
-**Current state (2026-12-07):** `liminavm/libkrun` branch `limina` is pinned at
-`622f8ee6` on upstream base `7244f044` (`third_party/manifest.toml`): 352 commits in
-`7244f044..622f8ee6`. Of those, 143 have a row in the two tables below and 208 only a skeleton
+**Current state (2026-12-21):** `liminavm/libkrun` branch `limina` is pinned at
+`bf02fd20` on upstream base `7244f044` (`third_party/manifest.toml`): 353 commits in
+`7244f044..bf02fd20`. Of those, 144 have a row in the two tables below and 208 only a skeleton
 row under the *Unaudited commits* sections at the end of this file; the remaining one is 0043,
 whose subject was reworded and which matches through an alias. Every `checked`
 cell records a verdict made against
@@ -749,3 +749,9 @@ researched against upstream.
 | `f981f5dc` | display: give each basic-framebuffer backend an explicit impl | `examples/krun_gtk_display/src/display_backend.rs`, `examples/krun_gtk_display/src/lib.rs`, `src/devices/src/display/display_backend.rs` +2 |  | carry — follows upstream `e4bf2039` (no blanket `IntoDisplayBackend`); the `basic_framebuffer_backend` helper exists only because our vtable has eight more entries than upstream's. Fold into the hardware-cursor commit that grew the vtable. sec: no |
 | `a13aa5ce` | vmm/hvf: walk device_info for snapshot and quiesce | `src/libkrun/src/vmm/device_manager/hvf/mmio.rs` |  | carry, fold into the snapshot/quiesce commits — moves them onto upstream `e60a6721`'s `device_info`. sec: no |
 | `622f8ee6` | virtio/gpu: take upstream's capset API over the in-tree rutabaga | `.github/workflows/code-quality.yml`, `Makefile`, `bindings/libkrun-via-libc/Cargo.toml` +15 |  | carry with `a6f6b7d1` — upstream's `GpuCapset`/`GpuBackendConfig` API over the in-tree rutabaga; the limina-only setters are `virglrenderer_flags` and `software_2d`; an empty mask is the software-2D device, and gfxstream capsets are refused (the in-tree gfxstream does not build). Shrinks the revert to the rutabaga copy itself. sec: no |
+
+## Since the 2026-12-07 rebase
+
+| commit | subject | files | diag | first guess (unresearched) |
+|---|---|---|---|---|
+| `bf02fd20` | hvf: count consecutive stray faults per vCPU | `src/hvf/src/lib.rs`, `src/hvf/src/released_ram.rs` |  | carry, fold into `97b4ddeb` — the stray-retry cap counted one slot for the whole VM, so two vCPUs on two holes, or one stuck vCPU beside normal faults, never reached it; each vCPU now keeps its own `StrayGuard`. sec: no — it makes a stuck vCPU stop the VM instead of spinning. |

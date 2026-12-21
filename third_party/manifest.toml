@@ -28,7 +28,7 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "622f8ee62f0f2561d5ad5be9e2ff58ae3d4c50d2"
+rev = "bf02fd20e13ef864385d961f85f9240f7c357ef6"
 base = "7244f044dc879a7e8adceeefc0344fb14d59c4eb"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
