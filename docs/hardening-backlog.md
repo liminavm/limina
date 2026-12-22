@@ -180,14 +180,6 @@ redesigning, research how VNC/RDP servers solve capture (a real cursor-freeze AP
 an upstream RD capture). Overlaps the tap-free capture ladder (`docs/input-and-windows.md` §5b),
 which hinges on the same disassociate-freeze question.
 
-### A captured pointer found on a display we do not cover ends the VM
-`warp.rs` panics when a warp reads back on a display the target window is not on (`Landing::Fault`),
-and a supervisor panic kills the worker with it. Another process posting pointer motion between the
-warp and its readback is enough: measured 2026-12-22 on two displays, the readback was exactly the
-next point of a test script's path. A remote-desktop client posts the same kind of event. Next:
-release the grab and log the same line instead, so the guest survives; the readback alone cannot
-tell a clamped warp from a pointer someone else moved.
-
 ### The captured range does not follow a pointer the guest moves on its own
 While captured, `follow_guest_echo` re-bases the fit estimate (`capture_pos`) onto the guest's
 cursor echo, but the position we send (`capture_range`) keeps its running value. When the guest

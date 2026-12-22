@@ -6,7 +6,7 @@
 //!
 //! The single most-repeated fault in the pointer stack (five pre-arc instances, one in the
 //! restructure arc) is a warp or its echo becoming guest motion. Every warp carries obligations
-//! by convention: land where it was aimed (asserted, before and after), close the ~0.25 s
+//! by convention: aim at the right display (asserted) and land there (reported), close the ~0.25 s
 //! local-events suppression interval a warp opens, and re-assert the blank wear (the
 //! ghost-cursor class — AppKit/CG can strip it behind our back). Scattered call sites each
 //! remembering all of them is how the fault recurs, so the externs live here, module-private:
@@ -51,11 +51,11 @@ unsafe extern "C" {
     fn CGDisplayBounds(display: u32) -> objc2_foundation::NSRect;
 }
 
-/// What a warp is supposed to achieve, asserted before and after every warp the broker
-/// performs. The captured pointer is OUR integration — we tell the guest where its cursor is,
+/// What a warp is supposed to achieve: asserted of the target before every warp the broker
+/// performs, and compared with the readback after it. The captured pointer is OUR integration — we tell the guest where its cursor is,
 /// so we always know which guest slot it is on and which host displays that slot's window
-/// covers; a host cursor anywhere else is a fault, and a silent one becomes "the menu bar
-/// revealed on the other display" in dogfood. These crash instead (`assert!`, by design: the
+/// covers; aiming it anywhere else is a fault, and a silent one becomes "the menu bar
+/// revealed on the other display" in dogfood. A bad aim crashes instead (`assert!`, by design: the
 /// failure is a pointer on the wrong screen and the user wants it loud, not logged).
 #[derive(Clone, Debug)]
 pub(crate) struct Aim {
@@ -165,20 +165,21 @@ enum Landing {
     /// Within [`LANDING_TOLERANCE`] of the target.
     Hit,
     /// Off the target, but on a display the aim allows: the pointer is still on the user's
-    /// screen, so nothing the assert guards has happened.
+    /// screen.
     MissedOnAim(f64),
-    /// Off the target and off every display the aim allows — the clamp onto a neighbour.
-    Fault(f64),
+    /// Off the target and off every display the aim allows: moved by someone else, or clamped
+    /// onto a neighbour by an arrangement that changed under the warp.
+    Strayed(f64),
 }
 
-/// Pure, so the line between a tolerated miss and a fault is pinned by tests.
+/// Pure, so the line between the two misses is pinned by tests.
 fn landing(aimed: NSPoint, landed: NSPoint, landed_on: &[u32], allowed: &[u32]) -> Landing {
     match landing_verdict(aimed, landed) {
         Ok(()) => Landing::Hit,
         Err(miss) if !allowed.is_empty() && landed_on.iter().any(|d| allowed.contains(d)) => {
             Landing::MissedOnAim(miss)
         }
-        Err(miss) => Landing::Fault(miss),
+        Err(miss) => Landing::Strayed(miss),
     }
 }
 
@@ -192,9 +193,8 @@ fn cursor_now() -> NSPoint {
     NSPoint::new(ns.x, h - ns.y)
 }
 
-/// The one warp primitive: assert the target is on a display the aim allows, warp, and assert
-/// the cursor is now on one of those displays. A readback off the target but still on them is
-/// logged, not fatal ([`Landing::MissedOnAim`]). Every broker method's warp goes through here.
+/// The one warp primitive: assert the target is on a display the aim allows, warp, and report
+/// where the cursor is then ([`judge_landing`]). Every broker method's warp goes through here.
 fn warp_checked(target: NSPoint, aim: &Aim) {
     let on = hostdisplay::displays_at(target);
     assert!(
@@ -220,8 +220,13 @@ fn warp_checked(target: NSPoint, aim: &Aim) {
     // SAFETY: plain CoreGraphics call; the target was just shown to be a real display point.
     unsafe { CGWarpMouseCursorPosition(target) };
     let landed = cursor_now();
-    let landed_on = hostdisplay::displays_at(landed);
-    match landing(target, landed, &landed_on, &aim.displays) {
+    judge_landing(target, landed, &hostdisplay::displays_at(landed), aim);
+}
+
+/// Report a warp's readback. Never fatal: where we aimed is ours to get right and is asserted
+/// before the warp, but the pointer is not ours alone, and any process may move it in between.
+fn judge_landing(target: NSPoint, landed: NSPoint, landed_on: &[u32], aim: &Aim) {
+    match landing(target, landed, landed_on, &aim.displays) {
         Landing::Hit => {}
         Landing::MissedOnAim(miss) => {
             // Seen under heavy GPU load; whether the readback trails the warp or the warp did
@@ -243,20 +248,35 @@ fn warp_checked(target: NSPoint, aim: &Aim) {
                 );
             }
         }
-        Landing::Fault(miss) => panic!(
-            "pointer capture [{stage}]: warped to ({x:.1},{y:.1}) for slot {slot} but the cursor reads back at ({lx:.1},{ly:.1}) — {miss:.1} pt off, on displays {ld:?} (aimed at {on:?}, window covers {exp:?}); arrangement: {arr}",
-            stage = aim.stage,
-            x = target.x,
-            y = target.y,
-            slot = aim.slot,
-            lx = landed.x,
-            ly = landed.y,
-            ld = landed_on,
-            exp = aim.displays,
-            arr = hostdisplay::describe_arrangement(),
-        ),
+        Landing::Strayed(miss) => {
+            // The target was just shown to be on the right display, so nothing we aimed is
+            // wrong: another process moved the pointer before we read it (a remote-desktop
+            // client does), or the arrangement changed under the warp. The next motion event
+            // re-pins it, and derives a new park if this one's display has gone.
+            let n = STRAYED.fetch_add(1, Ordering::Relaxed);
+            if n.is_multiple_of(100) {
+                log::error!(
+                    "pointer capture [{stage}]: warped to ({x:.1},{y:.1}) for slot {slot} but \
+                     the cursor reads back at ({lx:.1},{ly:.1}) — {miss:.1} pt off, on displays \
+                     {landed_on:?}, window covers {exp:?} ({} such); something else moved the \
+                     pointer, or the displays changed; arrangement: {arr}",
+                    n + 1,
+                    stage = aim.stage,
+                    x = target.x,
+                    y = target.y,
+                    slot = aim.slot,
+                    lx = landed.x,
+                    ly = landed.y,
+                    exp = aim.displays,
+                    arr = hostdisplay::describe_arrangement(),
+                );
+            }
+        }
     }
 }
+
+/// Warp readbacks off every display the aim allows, for the rate-limited error.
+static STRAYED: AtomicU64 = AtomicU64::new(0);
 
 /// Warp readbacks that missed but stayed on the aimed displays, for the rate-limited warning.
 static MISSES_ON_AIM: AtomicU64 = AtomicU64::new(0);
@@ -705,32 +725,49 @@ mod tests {
     }
 
     #[test]
-    fn a_miss_that_stays_on_the_aimed_display_is_not_a_fault() {
+    fn a_miss_is_told_apart_by_the_display_it_lands_on() {
         // Dogfood, twice on 2026-10-08 under heavy GPU load, one display: a re-pin read the
         // cursor back 601 and 1752 pt from its target, on the very display the window covers.
-        // The pointer never left the user's screen, so that must not kill the VM.
+        // The pointer never left the user's screen.
         let aimed = NSPoint::new(693.0, 552.0);
         let landed = NSPoint::new(2387.0, 102.0);
         assert!(matches!(
             landing(aimed, landed, &[2], &[2]),
             Landing::MissedOnAim(_)
         ));
-        // Landing on a display the window does not cover is the clamp: still a fault.
+        // Landing on a display the window does not cover.
         assert!(matches!(
             landing(aimed, landed, &[1], &[2]),
-            Landing::Fault(_)
+            Landing::Strayed(_)
         ));
-        // On no display at all: a fault.
+        // On no display at all.
         assert!(matches!(
             landing(aimed, landed, &[], &[2]),
-            Landing::Fault(_)
+            Landing::Strayed(_)
         ));
-        // No window to judge by: a miss stays fatal, as before.
+        // No window to judge by.
         assert!(matches!(
             landing(aimed, landed, &[2], &[]),
-            Landing::Fault(_)
+            Landing::Strayed(_)
         ));
         assert_eq!(landing(aimed, aimed, &[2], &[2]), Landing::Hit);
+    }
+
+    /// Measured on two displays: a script moving the pointer put it on the other one between the
+    /// warp and its readback, and the supervisor took the VM down with it.
+    #[test]
+    fn a_pointer_someone_else_moved_away_does_not_end_the_vm() {
+        let aim = Aim {
+            stage: "repin",
+            slot: 1,
+            displays: vec![3],
+        };
+        judge_landing(
+            NSPoint::new(2520.0, 840.3),
+            NSPoint::new(-500.0, 1166.0),
+            &[1],
+            &aim,
+        );
     }
 
     #[test]

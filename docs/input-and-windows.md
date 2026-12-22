@@ -28,7 +28,7 @@ somewhere far from the change.
 | `window/gesture_tap.rs` | the HID-level `CGEventTap` that takes guest three-finger gestures from macOS; while installed, the trackpad's touch source |
 | `window/trackpad.rs` | *policy*: which trackpad touch sequences the guest's multitouch touchpad owns, and the scroll/click dedupe that follows (`docs/design/trackpad-gestures.md`) |
 | `window/grab_policy.rs` | *policy*: the grab, its releases, the chrome reveal, `WindowFacts` — pure, unit-tested, no AppKit |
-| `window/warp.rs` | the **warp broker**: the one owner of cursor warps, each asserted to land where it aimed |
+| `window/warp.rs` | the **warp broker**: the one owner of cursor warps, each asserted to aim at a display its window covers |
 | `window/cursor.rs` | the guest cursor, in both of its two presentations |
 | `window/overlay.rs` | the suspend/resume scrim, and the notch **strip** carrier |
 | `inject.rs` (crate root) | host-side injection: `limina input` verbs into the worker's input sockets (§9) |
@@ -373,13 +373,14 @@ load-bearing parts:
   panic hook SIGKILLs the worker's process group, so there is never a headless ghost guest):
   every broker warp carries an `Aim` (stage, slot, the displays that slot's window covers —
   `hostdisplay::displays_under_window`, a *set*, because a straddling window covers two) and
-  asserts the target is on one of them before warping and that the cursor reads back at the
-  target afterwards (`CGWarpMouseCursorPosition` is synchronous and lands on the target floored
-  to whole points, measured 2026-08-21; the window server's clamp into the display union is
-  what a miss means); a captured state with no park point is a violation (the old silent
+  asserts the target is on one of them before warping; a captured state with no park point is a violation (the old silent
   fallback to the main display's centre was the wrong-screen fault itself); the release asserts
   the step's slot is the capture slot and, for the in-place chrome release, that the target
-  lands on the capture window's displays. Every message dumps the full state (stage, slot,
+  lands on the capture window's displays. Where the cursor reads back **after** a warp is logged and
+  never fatal (`warp::judge_landing`): `CGWarpMouseCursorPosition` is synchronous and lands on the
+  target floored to whole points (measured 2026-08-21), but any process can move the pointer before
+  the readback, and the next motion event re-pins it. Assert what we aimed, not what another process
+  can change. Every message dumps the full state (stage, slot,
   target, aimed/landed displays, the arrangement). Unreadable facts skip the check (a
   windowless view, no displays for a slot); only a readable disagreement fires.
 - It is released by a **sustained edge press**, not by crossing a boundary — the predecessor design
