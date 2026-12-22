@@ -34,7 +34,7 @@
 //! `scripts/test-boot.sh`.
 
 use limina_test::VENUS_ICD;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use limina_test::{Guest, GuestConfig};
 
@@ -105,6 +105,7 @@ fn fence_present_chain_presents_and_never_wedges() {
     // session's environ shows zink and gnome-shell maps libvulkan_virtio. Detached
     // (systemd-run) because stopping gdm tears down our own ssh session's scope.
     // The Vulkan list names venus alone, so zink runs on venus even on the Metal transport.
+    let lines_before = guest.supervisor_log().lines().count();
     guest
         .ssh_exec(&format!(
             "printf 'GALLIUM_DRIVER=zink\\nMESA_LOADER_DRIVER_OVERRIDE=zink\\n\
@@ -114,23 +115,35 @@ fn fence_present_chain_presents_and_never_wedges() {
              'systemctl stop gdm; systemctl stop user@1000; systemctl start gdm'"
         ))
         .expect("flipping the session env to zink→venus");
+    // Everything below must be about the new session. The first one keeps its gnome-shell, its
+    // venus context and its log lines while it winds down, which takes 45 s when one of its
+    // services ignores the stop (spice-vdagent, stopped while it starts, can). Only the new
+    // session's shell has the override in its environment.
+    let restarted = "p=$(pgrep -n -u claude -x gnome-shell) && \
+                     sudo grep -qzx GALLIUM_DRIVER=zink /proc/$p/environ";
     guest
-        .ssh_poll("pgrep -x gnome-shell >/dev/null", Duration::from_secs(180))
+        .ssh_poll(restarted, Duration::from_secs(180))
         .expect("gnome-shell never came back after the zink→venus gdm restart");
 
-    // `pgrep gnome-shell` is satisfied by the GREETER's shell (llvmpipe/sw2d) too, and gdm
-    // autologin is the slow, occasionally-flaky step — so gate on the SESSION shell's venus
-    // context (init=0x4) appearing in the worker log before judging the present chain. A
-    // failure here means "the seated session never went venus", which is an image/session
-    // problem, not a fence-present one.
-    guest
-        .wait_for_supervisor_log("init=0x4 name=Some(\"gnome-shell", Duration::from_secs(180))
-        .expect(
+    // The new shell's venus context (init=0x4), so a session that never went venus reads as the
+    // image or session problem it is, not as a fence-present one.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while !guest
+        .supervisor_log()
+        .lines()
+        .skip(lines_before)
+        .any(|l| l.contains("init=0x4 name=Some(\"gnome-shell"))
+    {
+        assert!(
+            Instant::now() < deadline,
             "no venus gnome-shell context appeared — the seated session never came up on \
-             zink→venus (autologin flake or image problem; not a fence-present failure)",
+             zink→venus (autologin flake or image problem; not a fence-present failure)"
         );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
-    // Liveness oracle: the first parked frame logs the INFO engagement line. Without
+    // Liveness oracle: the worker's first parked frame, in either session, logs the INFO
+    // engagement line. Without
     // it the chain silently degraded to immediate presents and this guard would be
     // testing nothing.
     guest
@@ -145,7 +158,9 @@ fn fence_present_chain_presents_and_never_wedges() {
     // FATAL) — so "still seated + still responsive after frames flowed" is the check.
     std::thread::sleep(Duration::from_secs(10));
     let shell = guest
-        .ssh_exec("pgrep -x gnome-shell >/dev/null && echo ALIVE")
+        .ssh_exec(&format!(
+            "if {restarted}; then echo ALIVE; else echo GONE; fi"
+        ))
         .expect("ssh died after fence-present frames flowed");
     assert_eq!(
         shell.trim(),
