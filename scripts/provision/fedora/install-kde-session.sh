@@ -14,6 +14,9 @@
 #   - no screen autolock, no lock on resume and no display-off when idle: an idle test otherwise
 #     ends at the lock screen after five minutes, and nothing can map a window behind it;
 #   - Firefox may autoplay audible media, because Firefox inhibits idle only for audible video;
+#   - no boot splash: Plasma does not register with GDM, so GDM keeps the splash until ten seconds
+#     into the session, and when it quits then the console can switch back to tty1, where GDM
+#     starts a greeter over the desktop;
 #   - swayidle and wayland-utils, the idle-inhibit probes (spikes/idle-inhibit-sources/).
 set -euo pipefail
 USER_NAME="$(id -un)"
@@ -27,6 +30,9 @@ echo "-- autologin into Plasma"
 sudo install -d -m 0700 /var/lib/AccountsService/users
 printf '[User]\nSession=plasma\nSystemAccount=false\n' \
   | sudo tee "/var/lib/AccountsService/users/$USER_NAME" >/dev/null
+
+echo "-- no boot splash"
+sudo grubby --update-kernel=ALL --args=plymouth.enable=0
 
 echo "-- no lock, no display-off when idle"
 mkdir -p "$HOME/.config"

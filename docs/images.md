@@ -449,6 +449,10 @@ GNOME stays installed; set the session back to switch.
   `96a7b3d` and libkrun `e493221a` or later: an older one never answers a GL query that was not
   ready when first asked, KWin blocks on its render-time query after the first page flip and
   Plasma never finishes starting (`spikes/kde-kwin-gl-hang/`).
+- **No boot splash** (`plymouth.enable=0`). Plasma does not register with GDM, so GDM quits the
+  splash only ten seconds into the session. Depending on how fast the session started, the console
+  then switches from tty2 to tty1 and GDM starts a greeter over the desktop. Measured 2026-12-22 on
+  clones of the F45 image after one more boot and driver install: 22 of 30 boots.
 - **Test conveniences, not KDE defaults**: no screen autolock, no lock on resume and no display-off
   when idle (an idle test otherwise ends at the lock screen, and nothing can map a window behind
   it); Firefox may autoplay audible media, because it inhibits idle only for audible video.
