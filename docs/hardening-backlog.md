@@ -180,6 +180,14 @@ redesigning, research how VNC/RDP servers solve capture (a real cursor-freeze AP
 an upstream RD capture). Overlaps the tap-free capture ladder (`docs/input-and-windows.md` §5b),
 which hinges on the same disassociate-freeze question.
 
+### A captured pointer found on a display we do not cover ends the VM
+`warp.rs` panics when a warp reads back on a display the target window is not on (`Landing::Fault`),
+and a supervisor panic kills the worker with it. Seen once (2026-12-22, two displays, a script
+posting pointer motion while the pointer was captured): warped to one display, read back on the
+other. Whether anything but another process moving the pointer can cause it is not established.
+Next: decide what a fault does in a shipped build; releasing the grab and logging the same line
+would keep the guest.
+
 ### The captured range does not follow a pointer the guest moves on its own
 While captured, `follow_guest_echo` re-bases the fit estimate (`capture_pos`) onto the guest's
 cursor echo, but the position we send (`capture_range`) keeps its running value. When the guest
@@ -201,6 +209,16 @@ fn+F3–F6 (Mission Control, Spotlight, Dictation, Do Not Disturb) are ordinary 
 (0xA0/0xB1/0xB0/0xB2, Globe 0xB3), not aux keys: promoting one is a `keymap.rs` entry, and
 `macos_special_action_keycodes_have_no_guest_mapping` fails at that moment so the routing gets
 decided deliberately (`spikes/fn-key-probe/RESULTS.md`).
+
+### The cursor can keep its old shape until the pointer moves again
+Moving onto a text field and stopping there leaves the arrow up until the next motion, in roughly
+two tries out of five on the enhanced F45 image (measured 2026-12-22: 37 of 80). In the cases
+traced the guest never sent the new shape. Next: the same probe in a guest on another hypervisor,
+to say whether it is the guest's compositor.
+
+### `limina input type` outruns the guest
+Text sent with `limina input type` arrives with characters missing. Next: pace the keystrokes, with
+an L2 check that types a long line and reads it back.
 
 ### CapsLock/NumLock LED parity
 The guest's LED state never reaches the host: libkrun's virtio-input status queue is a no-op
@@ -365,6 +383,23 @@ as online (the comment at the bracket, task #41), yet nothing stops `on_pressure
 from answering the next report with a shrink before the worker snapshots, or while it is still
 saving after the timeout. Next: freeze the vCPU policy from the bracket's start until the worker
 answers (saved, or resumed); an L1 test with a deliberately slow save that pins both halves.
+
+### A suspend asked for seconds after boot times out
+About 7 s after the guest came up, 5 suspends of 8 ran into the supervisor's bracket timeout and the
+VM kept running (measured 2026-12-22, enhanced F45). What the guest is still doing then is not
+known. Next: the guest's journal across a failed one, then either wait for the guest to be ready or
+say in the window why it cannot suspend yet.
+
+### A shutdown after a resume can take 46 s
+Intermittent. `spice-vdagentd` in the guest ignores SIGTERM until systemd's 45 s stop timeout aborts
+it (`journalctl -b -1`, "stop-sigterm' timed out"). Where it is stuck is not known; the restored
+console port `com.redhat.spice.0` is the suspect, unproven. Next: its stack from the core that the
+timeout leaves (`coredumpctl`).
+
+### A renamed VM is not found by its new name on the command line
+After a rename in Settings `limina ls` shows the new name, but `limina check` finds the machine only
+by its bundle directory's name, which a rename keeps. Next: one name lookup that reads `vm.toml`,
+used by every command that takes a name.
 
 ### `limina ls` and the control center show a parked VM as running
 A supervisor parked behind the play button after a window-menu suspend holds the run lock, so
@@ -1007,6 +1042,11 @@ otherwise.
 
 ---
 
+### `--gpu-software-2d` freezes the desktop on the enhanced image
+The enhanced F45 desktop stops updating under `--gpu-software-2d` (2 of 2 boots, measured
+2026-12-22). The flag is for the capture oracle and hosts with no GPU, and a stock guest has to stay
+usable on it. Next: whether a stock image freezes too, then which side stops presenting.
+
 ## GPU perf
 
 ### vrend's cold shader and pipeline compiles run on the virtio-gpu worker thread
@@ -1108,7 +1148,10 @@ birth and every op; `[LIMINA-CTX]` report; the op is skipped instead of faulting
 the crash, silence is not evidence — the oracle is
 `grep -E 'LIMINA-ENC|LIMINA-CTX|is stale|refusing to close'` in the worker log, and the dispatch ring
 at `<LIMINA_KK_POOL_SNAPSHOT>.dispatch.<pid>`. AGX reusing one ComputeContext across successive
-encoders is normal; two live on one is the signal. If the hook names AGX, a Radar is owed. Full
+encoders is normal; two live on one is the signal. The hook knows AGX's layout by the driver's UUID
+(`limina_ctx_known`) and is off for one it does not list: macOS 27.0.1's
+(`00B55E63-2C95-333C-A1FB-011998810142`) is missing, so nothing is watching there until its layout is
+checked and added. If the hook names AGX, a Radar is owed. Full
 record: `spikes/kk-alloc-pool/RESULTS.md`.
 
 ### The kernel logs a shared-event fault continuously while any VM runs
