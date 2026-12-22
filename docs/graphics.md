@@ -414,13 +414,16 @@ window: it holds its panel, its style and its fullscreen. Only the slot table ta
 its Space at every logout, and the re-entry meant to give it back is a `toggleFullScreen` that
 does not always land.
 
-**A secondary with nothing of its own mirrors the primary.** The table opens a window for each
-panel it gives a slot, whether or not the guest drives that slot yet, and while the slot has no
-mode the window shows the primary's current frame, letterboxed, with no ack (`SecondaryWindow::mirror`):
-the firmware and the early boot drive only the first display, and a restarting guest disables
-them all. Keeping the slot's own last frame instead froze the window on whatever the guest last
-drew there, a boot splash's spinner mid-turn, for as long as the slot stayed dark. The slot's
-first present after a modeset replaces the mirror.
+**A dark slot shows the primary's picture, or keeps its own** (`windows::DarkSlot`, unit-tested).
+The table opens a window for each panel it gives a slot, whether or not the guest drives that slot.
+While the guest leaves it alone the window mirrors the primary's current frame, letterboxed, with no
+ack (`SecondaryWindow::mirror`): the firmware and the early boot drive only the first display, and
+the slot's own last frame would be whatever the previous boot left there, a splash's spinner
+mid-turn. A guest going to sleep turns every display off too, and there each window keeps its own
+frame, through the suspend, the parked window and the resume, until its slot is driven again. What
+tells the two apart is that the primary is dark as well, or that a suspend is under way; a slot the
+guest comes back without is mirrored after `DarkSlot::WAKE`. The slot's first present replaces
+either picture.
 
 Not done yet:
 

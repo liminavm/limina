@@ -154,6 +154,52 @@ pub(crate) struct Layout<'a> {
     /// usable box (the guest is, or will be, driven to its shape), host and fixed letterbox
     /// the guest's mode into it.
     pub(crate) mode: DisplayResolution,
+    /// The VM is being suspended, is parked, or is coming back from it.
+    pub(crate) suspending: bool,
+}
+
+/// What a dark slot's window shows: its own last frame, or the primary's.
+///
+/// The guest turns every display off on its way into a suspend and drives them again, one after
+/// the other, on its way out. Across that each window keeps its own picture. The primary's is for
+/// a slot the guest is not driving at all, as the firmware does not.
+#[derive(Clone, Copy, Default, Debug)]
+struct DarkSlot {
+    /// The slot went dark with the whole guest, and has not been driven since.
+    asleep: bool,
+    /// When the primary was first seen back with this slot still dark.
+    awake_since: Option<std::time::Instant>,
+}
+
+impl DarkSlot {
+    /// Longest a slot may take to follow the primary back before it counts as not driven.
+    const WAKE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Whether the window keeps its own frame this tick. `booted` is whether the guest's own
+    /// driver has the displays; a restarting guest begins again without it.
+    fn keeps_own(
+        &mut self,
+        suspending: bool,
+        primary_live: bool,
+        booted: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        if suspending || !primary_live {
+            *self = Self {
+                asleep: true,
+                awake_since: None,
+            };
+            return true;
+        }
+        if self.asleep && booted {
+            let since = *self.awake_since.get_or_insert(now);
+            if now.duration_since(since) < Self::WAKE {
+                return true;
+            }
+        }
+        *self = Self::default();
+        false
+    }
 }
 
 /// One slot's present state, read out from under the shared lock in one pass.
@@ -188,7 +234,7 @@ enum Fate {
     /// The window stays, and shows the slot's frame.
     Show,
     /// The window stays — holding its panel, its style and its fullscreen — but the slot has
-    /// nothing to present, so it mirrors the primary.
+    /// nothing to present. [`DarkSlot`] says what it shows.
     Dark,
 }
 
@@ -738,6 +784,10 @@ struct SecondaryWindow {
     /// The primary frame on the layer while this slot has nothing of its own to show
     /// ([`Self::mirror`]), so a tick with no new primary frame writes nothing.
     mirrored: Option<(usize, u64)>,
+    /// Which picture the window shows while its slot is dark.
+    dark: DarkSlot,
+    /// The mode of the slot's own last frame, for when it goes back up over a mirror.
+    own_geom: (u32, u32),
     /// The host panel this window belongs to, so a restyle can find its screen again. Mutable
     /// because a slot can be recycled to a different panel under a window that stays open.
     panel: Option<u64>,
@@ -862,6 +912,7 @@ impl GuestWindows {
             notch,
             mode,
             reveal_ask,
+            suspending,
         } = *layout;
         // The primary's own facts, read off its entry: which slot it shows (the control
         // plane assigned it just before this call), and whether the VM is fullscreen — the
@@ -880,7 +931,7 @@ impl GuestWindows {
 
         // Snapshot every slot under one lock — a per-slot lock/unlock would let the reader
         // interleave and give this pass an inconsistent view of the desktop.
-        let (exited, slots): (bool, Vec<SlotSnapshot>) = {
+        let (exited, booted, slots): (bool, bool, Vec<SlotSnapshot>) = {
             let s = shared.lock().unwrap();
             let slots = (0..MAX_SCANOUTS)
                 .map(|slot| {
@@ -899,8 +950,11 @@ impl GuestWindows {
                     }
                 })
                 .collect();
-            (s.worker_exited, slots)
+            (s.worker_exited, s.guest_driver_ready, slots)
         };
+        let primary_live = slots
+            .iter()
+            .any(|s| s.slot == primary && s.width != 0 && s.height != 0);
 
         // The primary's walk first, the same shape every window below gets: strip reconcile
         // → refit → gen gate/modeset follow/present. Its window LIFECYCLE stays `run()`'s
@@ -1034,12 +1088,24 @@ impl GuestWindows {
                     entry.last_gen = generation;
                     entry.core.clear_frame_cache();
                 }
-                entry.mirror(primary_frame.as_ref(), primary_geom, mode);
+                let now = std::time::Instant::now();
+                if entry.dark.keeps_own(suspending, primary_live, booted, now) {
+                    entry.show_own(slot, epoch, mode);
+                } else {
+                    if entry.mirrored.is_none() && primary_frame.is_some() {
+                        log::info!(
+                            "window: guest display {slot} is dark; showing the main window's"
+                        );
+                    }
+                    entry.mirror(slot, epoch, primary_frame.as_ref(), primary_geom, mode);
+                }
                 continue;
             }
             // The guest drives the slot again. The mirror stays on the layer until the slot's
             // own first frame replaces it, as the last frame used to across a modeset.
             entry.mirrored = None;
+            entry.dark = DarkSlot::default();
+            entry.own_geom = (width, height);
             if entry.last_gen == generation {
                 continue;
             }
@@ -1327,6 +1393,8 @@ impl SecondaryWindow {
             last_gen: 0,
             geom: (width, height),
             mirrored: None,
+            dark: DarkSlot::default(),
+            own_geom: (width, height),
             panel,
             covering: false,
             native_space: false,
@@ -1494,11 +1562,13 @@ impl SecondaryWindow {
         }
     }
 
-    /// Show the primary's frame while this slot has nothing of its own: a guest restarting, a
-    /// modeset gap, or a slot the guest has not driven yet. Without it the window froze on the
+    /// Show the primary's frame while this slot has nothing of its own: a guest restarting, or a
+    /// slot the guest does not drive ([`DarkSlot`]). Without it the window froze on the
     /// slot's last frame (a boot splash's spinner, mid-turn) for as long as the slot was dark.
     fn mirror(
         &mut self,
+        slot: usize,
+        epoch: u64,
         primary: Option<&(CFRetained<IOSurfaceRef>, u64)>,
         primary_geom: (u32, u32),
         mode: DisplayResolution,
@@ -1513,8 +1583,30 @@ impl SecondaryWindow {
         let key = (&**surface as *const IOSurfaceRef as usize, *frames);
         if self.mirrored != Some(key) {
             self.mirrored = Some(key);
-            self.core.mirror(surface);
+            let tag = super::frame_capture::FrameTag {
+                cause: Some(limina_framecap::Cause::Reshow),
+                ..super::frame_capture::FrameTag::new(slot, *frames, epoch)
+            };
+            self.core.mirror(tag, surface);
         }
+    }
+
+    /// Put the slot's own last frame back over a mirror. Without one up it is on the layer still.
+    fn show_own(&mut self, slot: usize, epoch: u64, mode: DisplayResolution) {
+        if self.mirrored.is_none() {
+            return;
+        }
+        let Some(surface) = self.core.last_surface() else {
+            return;
+        };
+        self.mirrored = None;
+        self.geom = self.own_geom;
+        self.refit(mode);
+        let tag = super::frame_capture::FrameTag {
+            cause: Some(limina_framecap::Cause::Reshow),
+            ..super::frame_capture::FrameTag::new(slot, 0, epoch)
+        };
+        self.core.mirror(tag, &surface);
     }
 
     /// Drive this window's `extend` strip from the tick, the way the primary's is driven.
@@ -1587,7 +1679,50 @@ impl SecondaryWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fate, slot_fate};
+    use super::{DarkSlot, Fate, slot_fate};
+    use std::time::{Duration, Instant};
+
+    /// Two panels, both dark on the way into a suspend: the second showed the first's picture,
+    /// letterboxed, for as long as the VM was suspended.
+    #[test]
+    fn a_suspending_guest_leaves_each_window_its_own_picture() {
+        let t0 = Instant::now();
+        let mut d = DarkSlot::default();
+        // The second display goes off while the first is still up, then the first.
+        assert!(d.keeps_own(true, true, true, t0));
+        assert!(d.keeps_own(true, false, true, t0));
+        // Resumed: the first display is back before the second.
+        let back = t0 + Duration::from_secs(60);
+        assert!(d.keeps_own(false, true, true, back));
+        assert!(d.keeps_own(false, true, true, back + Duration::from_secs(1)));
+    }
+
+    /// The host sleeping suspends the guest with no suspend asked for here.
+    #[test]
+    fn a_guest_gone_dark_altogether_keeps_its_pictures() {
+        let mut d = DarkSlot::default();
+        assert!(d.keeps_own(false, false, true, Instant::now()));
+    }
+
+    #[test]
+    fn a_slot_the_guest_does_not_drive_mirrors_the_primary() {
+        let t0 = Instant::now();
+        let mut d = DarkSlot::default();
+        assert!(!d.keeps_own(false, true, true, t0));
+        // Nor does it hold on for ever to a display the guest came back without.
+        assert!(d.keeps_own(true, true, true, t0));
+        assert!(d.keeps_own(false, true, true, t0));
+        assert!(!d.keeps_own(false, true, true, t0 + DarkSlot::WAKE));
+    }
+
+    /// A restarting guest is back at its firmware, which drives the first display alone.
+    #[test]
+    fn a_restarting_guest_mirrors_at_once() {
+        let t0 = Instant::now();
+        let mut d = DarkSlot::default();
+        assert!(d.keeps_own(false, false, true, t0));
+        assert!(!d.keeps_own(false, true, false, t0));
+    }
 
     /// The gdm handover, and every modeset before it: the guest disables the scanout and
     /// reconfigures it a moment later. Closing the window there cost the secondary its

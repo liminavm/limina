@@ -3368,6 +3368,8 @@ pub fn run(
                     notch: cfg_notch,
                     reveal_ask: apply_input.reveal_ask_slot(),
                     mode,
+                    suspending: crate::supervisor::suspend_requested()
+                        || PARK_STATE.with(|p| p.get()) != ParkPhase::Live,
                 },
                 mtm,
             );
