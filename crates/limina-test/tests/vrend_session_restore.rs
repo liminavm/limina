@@ -385,18 +385,19 @@ fn run(desktop: &Desktop) {
     let pre_frame = g1
         .read_capture()
         .expect("no pre-suspend scanout capture — display capture not flowing");
-    let pre_colors = color_diversity(&pre_frame);
-    eprintln!("pre-suspend pixel baseline: {pre_colors} distinct quantized colors");
-    assert!(
-        pre_colors >= 200,
-        "the live desktop capture shows only {pre_colors} distinct colors — not a real \
-         seated frame; the pixel oracle can't gate on this baseline"
-    );
     // Keep the pre frame on disk for failure forensics (g1's scratch dies with it).
     let pre_png = std::env::temp_dir().join(format!("limina-vrend-pre-{}.png", std::process::id()));
     if let Some(p) = g1.display_capture_path() {
         let _ = std::fs::copy(p, &pre_png);
     }
+    let pre_colors = color_diversity(&pre_frame);
+    eprintln!("pre-suspend pixel baseline: {pre_colors} distinct quantized colors");
+    assert!(
+        pre_colors >= 200,
+        "the live desktop capture shows only {pre_colors} distinct colors — not a real \
+         seated frame; the pixel oracle can't gate on this baseline (frame: {})",
+        pre_png.display()
+    );
 
     let boot_id = ssh_retry(&g1, "cat /proc/sys/kernel/random/boot_id");
     let shell_pid = ssh_retry(&g1, &format!("pgrep -xo {shell}"));
