@@ -133,7 +133,7 @@ The USB gadget is the floor for the pre-driver window and nothing more.
   `hid-generic` → `KEY_*`) in which only codes with a HID usage exist at all — a real constraint
   for the fn/media-key buckets, which would need a second consumer-control collection to express
   a subset of what virtio already carries.
-- **Capability declaration.** `krun_input_config` states identity, `EV_*` bitmaps, `INPUT_PROP_*`
+- **Capability declaration.** `krun_input::InputBackend` states identity, `EV_*` bitmaps, `INPUT_PROP_*`
   and `absinfo` per device — the substrate for the per-connector absolute pointer and for how the
   guest's libinput classifies each device. HID report descriptors cannot express that, and cannot
   be re-stated at runtime.

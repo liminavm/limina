@@ -44,7 +44,7 @@ limina-launch = { workspace = true }
 limina-debug = { workspace = true }
 
 # Shared evdev constants + macOS->Linux keymap + wire format (NO `backends` feature here,
-# so this pulls in no libkrun/bindgen; only the worker enables the krun_input backends).
+# so this pulls in no libkrun; only the worker enables the krun_input backends).
 limina-input = { workspace = true }
 
 # Receive guest scanout IOSurfaces from the worker over a Mach port (no global ids).

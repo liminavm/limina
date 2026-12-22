@@ -6,8 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# The display-backend trait + libkrun's generic, safe IntoDisplayBackend FFI wrapper.
-# We impl the trait in plain safe Rust; libkrun auto-generates the extern "C" vtable.
+# The display-backend traits we implement.
 krun_display = { workspace = true }
 
 anyhow = { workspace = true }

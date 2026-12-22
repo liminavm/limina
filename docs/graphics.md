@@ -371,7 +371,7 @@ That collides with the firmware, which can only paint head 0: Cardea's virtio-gp
 (`third_party/cardea/firmware/src/virtio/gpu.rs:7-11`). So the pool is arranged in two phases, and the
 boundary is **observed, not declared**: firmware never issues `VIRTIO_GPU_CMD_GET_EDID`, and every
 Linux connector probe does, so the first one is an unambiguous "the OS driver has the GPU". The
-device reports it to the display backend (`krun_display_guest_driver_ready_fn`) and the supervisor
+device reports it to the display backend (`DisplayContext::guest_driver_ready`) and the supervisor
 sees a `guestdriver` line. Before it, slot 0 is the only connector touched; after it, the whole
 pool is arrangeable. This needs nothing from the guest — no agent, no custom kernel — so it holds
 on the stock tier by construction. A guest reboot returns to the firmware phase (libkrun is

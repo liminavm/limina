@@ -138,8 +138,8 @@ gesture suppression). With it, the partition is:
   (§Dedupe and teardown). **`abs_info.res`
   (units/mm) is mandatory** — libinput refuses/degrades touchpads without resolution;
   take it from `MTDeviceGetSensorSurfaceDimensions` (124.8 × 76.8 mm on the built-in →
-  100 units/mm at 0.01 mm units), or derive it from `deviceSize`. The libkrun vtable already carries `res`
-  (`third_party/libkrun/include/libkrun_input.h:103-109`), so this may need no libkrun
+  100 units/mm at 0.01 mm units), or derive it from `deviceSize`. libkrun already carries `res`
+  (`InputAbsInfo` in `third_party/libkrun/src/input/src/lib.rs`), so this may need no libkrun
   change beyond the new config backend. No `QUADTAP`, no 4th slot: four fingers are the
   host's, and the device advertises only what can actually arrive.
 - **Gating:** forwarding gates on **cursor over the VM view** (like scroll routing), not
@@ -492,8 +492,8 @@ enabled, `0` disabled:
 
 Nothing above blocks building the MT device.
 - **The guest-side half holds all the real risk**: the new virtio-input touchpad, its
-  slots and tracking IDs, `INPUT_PROP_BUTTONPAD`, the `abs_info.res` the libkrun vtable
-  already carries, and the teardown state machine. It can be built and validated with
+  slots and tracking IDs, `INPUT_PROP_BUTTONPAD`, the `res` field libkrun's `InputAbsInfo`
+  already has, and the teardown state machine. It can be built and validated with
   either source. The risk is whether libinput classifies the device as a clickpad, whether
   contacts release cleanly on every transition, and whether the result feels right.
 - **The source swaps in underneath without changing the device.**

@@ -29,13 +29,13 @@ use devices::virtio::gpu::timing::TimingPage;
 use devices::virtio::net::backend::ExternalBackend;
 use devices::virtio::net::vmnet::{Vmnet, VmnetConfig, VmnetMode as KrunVmnetMode, VmnetSubnet};
 use devices::virtio::{BalloonControlHandle, DisplayResizeHandle, MemControlHandle};
-use krun_lib::api::device_builders::{
-    BalloonDevice, BlockDevice, DisplayBackend, FsDevice, GpuCapset, GpuDevice, I2cBatteryDevice,
+use krun_lib::vmm;
+use krun_lib::{
+    BalloonDevice, BlockDevice, DeviceManager, FsDevice, GpuCapset, GpuDevice, I2cBatteryDevice,
     InputDevice, MmioDeviceManager, NetDevice, NetFlags, RngDevice, SndDevice, TsiFlags,
     VirtioMemDevice, VsockDevice,
 };
-use krun_lib::vmm;
-use limina_display::{CaptureConfig, WindowConfig};
+use limina_display::{CaptureConfig, CaptureDisplay, WindowConfig, WindowDisplay};
 use limina_displayctl::DisplayCommand;
 use limina_launch::connect::ListenAt;
 use polly::event_manager::EventManager;
@@ -191,7 +191,7 @@ pub fn build_resources(spec: &VmSpec) -> Result<(VmResources, Devices)> {
     // fails deep in VM creation with a generic error, so check up front.
     if spec.nested_virt {
         anyhow::ensure!(
-            krun_lib::api::check_nested_virt(),
+            krun_lib::check_nested_virt(),
             "--nested-virt: this host's Hypervisor.framework does not support EL2 (needs M3+, macOS 15+)"
         );
         vmr.nested_enabled = true;
@@ -573,23 +573,11 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
         identity: Some(identity),
         ..EdidParams::default()
     });
-    let mut backend = DisplayBackend::from_backend(match &display.sink {
-        DisplaySink::CapturePng(png_path) => limina_display::capture_backend(CaptureConfig {
-            png_path: png_path.clone(),
-        }),
-        DisplaySink::Window {
-            control_fd,
-            surface_port_name,
-        } => limina_display::window_backend(WindowConfig {
-            control_fd: *control_fd,
-            surface_port_name: surface_port_name.clone(),
-        }),
-    });
-    backend.add_display_info(slot0);
+    let mut displays = vec![slot0];
     for _ in 1..display.pool {
         let mut spare = DisplayInfo::new(display.width, display.height);
-        spare.connected = false;
-        backend.add_display_info(spare);
+        spare.enabled = false;
+        displays.push(spare);
     }
     log::info!(
         "virtio-gpu displays: {} scanout(s), slot 0 connected at {}x{} as LMN/limina serial \
@@ -602,13 +590,30 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
 
     let mut gpu = GpuDevice::new(gpu_capsets(flags))
         .map_err(|e| anyhow!("virtio-gpu: {e:?}"))?
-        .use_egl(flags & VIRGLRENDERER_USE_EGL != 0)
-        .use_gles(flags & VIRGLRENDERER_USE_GLES != 0)
-        .use_surfaceless(flags & VIRGLRENDERER_USE_SURFACELESS != 0)
-        .render_server(flags & VIRGLRENDERER_RENDER_SERVER != 0)
         .virglrenderer_flags(flags & !GPU_NAMED_FLAGS)
         .software_2d(software_2d);
-    gpu.set_display_backend(backend);
+    gpu.set_use_egl(flags & VIRGLRENDERER_USE_EGL != 0);
+    gpu.set_use_gles(flags & VIRGLRENDERER_USE_GLES != 0);
+    gpu.set_use_surfaceless(flags & VIRGLRENDERER_USE_SURFACELESS != 0);
+    gpu.set_render_server(flags & VIRGLRENDERER_RENDER_SERVER != 0);
+    match &display.sink {
+        DisplaySink::CapturePng(png_path) => gpu.set_display_backend(CaptureDisplay {
+            config: CaptureConfig {
+                png_path: png_path.clone(),
+            },
+            displays,
+        }),
+        DisplaySink::Window {
+            control_fd,
+            surface_port_name,
+        } => gpu.set_display_backend(WindowDisplay {
+            config: WindowConfig {
+                control_fd: *control_fd,
+                surface_port_name: surface_port_name.clone(),
+            },
+            displays,
+        }),
+    }
     // A key that cannot be read or made costs the guest its warm caches, never the boot.
     let gpu = match display
         .pipeline_cache_key
@@ -661,7 +666,7 @@ fn gpu_capsets(flags: u32) -> GpuCapset {
 fn input_devices(
     input: &InputSpec,
     hid_sink: Option<limina_input::router::HidReportSink>,
-) -> Vec<InputDevice<'static>> {
+) -> Vec<InputDevice> {
     log::info!(
         "virtio-input: keyboard fd={}, pointer fd={}, rel-pointer fd={}, touchpad fd={} ({:?})",
         input.kbd_fd,
@@ -670,26 +675,22 @@ fn input_devices(
         input.touchpad_fd,
         input.touchpad_geometry
     );
-    let mut backends = vec![
-        limina_input::backends::keyboard_backends(input.kbd_fd, hid_sink),
-        limina_input::backends::pointer_backends(input.ptr_fd),
+    use limina_input::backends;
+    let mut devices = vec![
+        InputDevice::new(backends::keyboard(input.kbd_fd, hid_sink)),
+        InputDevice::new(backends::pointer(input.ptr_fd)),
     ];
     // The relative-pointer (mouse) device for capture mode is optional (M8).
     if input.rel_ptr_fd >= 0 {
-        backends.push(limina_input::backends::rel_pointer_backends(
-            input.rel_ptr_fd,
-        ));
+        devices.push(InputDevice::new(backends::rel_pointer(input.rel_ptr_fd)));
     }
     if input.touchpad_fd >= 0 {
-        backends.push(limina_input::backends::touchpad_backends(
+        devices.push(InputDevice::new(backends::touchpad(
             input.touchpad_fd,
             input.touchpad_geometry,
-        ));
+        )));
     }
-    backends
-        .into_iter()
-        .map(|(config, events)| InputDevice::from_backends(config, events))
-        .collect()
+    devices
 }
 
 /// Configure a direct kernel boot (raw aarch64 `Image` + optional cpio initramfs).
@@ -719,15 +720,10 @@ fn set_external_kernel(vmr: &mut VmResources, kernel: &KernelSpec) -> Result<()>
 /// Share a host directory into the guest over virtio-fs. A `/dev/root`-tagged share
 /// becomes the guest root (paired with `rootfstype=virtiofs` on the cmdline).
 fn fs_device(share: &FsShare) -> Result<FsDevice<'static>> {
-    let path = share
-        .path
-        .to_str()
-        .with_context(|| format!("share path is not valid UTF-8: {:?}", share.path))?;
-
     if share.read_only {
-        FsDevice::new_read_only(&share.tag, path)
+        FsDevice::new_read_only(&share.tag, &share.path)
     } else {
-        FsDevice::new(&share.tag, path)
+        FsDevice::new(&share.tag, &share.path)
     }
     .map_err(|e| anyhow!("virtio-fs share {:?}: {e:?}", share.tag))
 }
@@ -736,21 +732,16 @@ fn fs_device(share: &FsShare) -> Result<FsDevice<'static>> {
 /// the host listens on `socket_path` and the guest connects to `CID_HOST(2):port`;
 /// libkrun bridges the two.
 fn vsock_device(vsock: &VsockSpec) -> Result<VsockDevice> {
-    let utf8 = |path: &std::path::Path| {
-        path.to_str()
-            .map(str::to_owned)
-            .with_context(|| format!("vsock socket path is not valid UTF-8: {path:?}"))
-    };
     let mut device = VsockDevice::new(GUEST_CID.into(), TsiFlags::empty())
         .map_err(|e| anyhow!("vsock: {e:?}"))?;
-    device.add_unix_port(vsock.port, &utf8(&vsock.socket_path)?, false);
+    device.add_unix_port(vsock.port, &vsock.socket_path, false);
     if let Some((port, path)) = &vsock.bench {
         anyhow::ensure!(
             *port != vsock.port,
             "LIMINA_VSOCK_BENCH port {port} is the control plane's"
         );
         log::warn!("vsock: bench port {port} bridged to {path:?} (LIMINA_VSOCK_BENCH)");
-        device.add_unix_port(*port, &utf8(path)?, false);
+        device.add_unix_port(*port, path, false);
     }
     // Our guests take the time over the control plane; none listens on libkrun's timesync
     // port, so its per-minute datagram only ever came back as a reset.
@@ -795,7 +786,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
             NetDevice::new_external(
                 "eth0",
                 lease::observed(build, lease.clone()),
-                &mac,
+                mac,
                 NET_VMNET_FEATURES,
                 NetFlags::empty(),
             )
@@ -810,7 +801,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
             NetDevice::new_external(
                 "eth0",
                 lease::observed(netd::backend(exe, forwards), lease.clone()),
-                &mac,
+                mac,
                 NET_NETD_FEATURES,
                 NetFlags::empty(),
             )
@@ -834,7 +825,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
                     switch::backend(exe, forwards, control.clone()),
                     lease.clone(),
                 ),
-                &mac,
+                mac,
                 NET_VMNET_FEATURES,
                 NetFlags::empty(),
             )
@@ -875,12 +866,7 @@ fn detect_image_type(path: &std::path::Path) -> DiskFormat {
 /// A virtio-blk device on `disk`. libkrun picks write-back caching for an image file.
 fn block_device(disk: &DiskSpec) -> Result<BlockDevice> {
     let format = detect_image_type(&disk.path);
-    let path = disk
-        .path
-        .to_str()
-        .with_context(|| format!("disk path is not valid UTF-8: {:?}", disk.path))?;
-
-    let mut device = BlockDevice::new(&disk.id, path, format)
+    let mut device = BlockDevice::new(&disk.id, &disk.path, format)
         .map_err(|e| anyhow!("virtio-blk {}: {e:?}", disk.id))?;
     device.set_read_only(disk.read_only);
     device.set_sync_mode(SyncMode::Full);

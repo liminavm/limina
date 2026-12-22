@@ -3,7 +3,7 @@
 
 //! IOSurface-backed display backend — the window present path.
 //!
-//! Where [`crate::CaptureBackend`] writes frames to a PNG (the headless oracle), this
+//! Where [`crate::CaptureDisplay`] writes frames to a PNG (the headless oracle), this
 //! backend writes each guest scanout into a **shared IOSurface** that the limina supervisor
 //! looks up by id and shows via `CALayer.contents` (decision D3: the UI lives in the
 //! supervisor, the virtio-gpu device in the worker). The worker→supervisor channel is a
@@ -59,13 +59,12 @@ use objc2_io_surface::{
 };
 
 use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew,
-    IntoDisplayBackend, Rect, ResourceFormat, basic_framebuffer_backend,
+    DisplayBackend, DisplayBackendError, DisplayContext, DisplayFeatures, DisplayInfo,
+    DisplayInfoWriter, Rect, ResourceFormat,
 };
 use limina_surfaceport::SurfacePortSender;
 
-/// Configuration for [`WindowBackend`]. `Sync` (libkrun's `DisplayBackendNew` bound) and
-/// read once on the GPU worker thread.
+/// Configuration for [`WindowDisplay`], read once on the GPU worker thread.
 #[derive(Clone, Debug)]
 pub struct WindowConfig {
     /// fd of the worker→supervisor control channel. `-1` disables the protocol (the
@@ -95,7 +94,10 @@ pub const MAX_SCANOUTS: usize = 16;
 /// One entry per pool slot: the guest's connectors are independent displays, each with its own
 /// mode, framebuffer and surface ring, and each present names the slot it belongs to so the
 /// supervisor can route it to the right window.
-pub struct WindowBackend {
+pub struct WindowContext {
+    displays: Vec<DisplayInfo>,
+    /// The frame `alloc_frame` last handed out, and its slot: what `frame_buffer` resolves.
+    frame: Option<(u32, usize)>,
     control: Option<File>,
     scanouts: [Option<Scanout>; MAX_SCANOUTS],
     next_frame_id: u32,
@@ -152,9 +154,32 @@ struct Scanout {
     needs_full: bool,
 }
 
-impl DisplayBackendNew<WindowConfig> for WindowBackend {
-    fn new(userdata: Option<&WindowConfig>) -> Self {
-        let control_fd = userdata.map(|c| c.control_fd).unwrap_or(-1);
+/// The host display that windows show: the displays the guest sees, and the way to them.
+pub struct WindowDisplay {
+    pub config: WindowConfig,
+    /// One per scanout, slot 0 first.
+    pub displays: Vec<DisplayInfo>,
+}
+
+impl DisplayBackend for WindowDisplay {
+    type Context = WindowContext;
+
+    fn max_displays(&self) -> u32 {
+        self.displays.len() as u32
+    }
+
+    fn features(&self) -> DisplayFeatures {
+        DisplayFeatures::BASIC_FRAMEBUFFER
+    }
+
+    fn create_context(&mut self) -> Result<WindowContext, DisplayBackendError> {
+        Ok(WindowContext::new(&self.config, self.displays.clone()))
+    }
+}
+
+impl WindowContext {
+    fn new(config: &WindowConfig, displays: Vec<DisplayInfo>) -> Self {
+        let control_fd = config.control_fd;
         let control = if control_fd >= 0 {
             // Dup so our File owns its own fd and the worker keeps theirs.
             let dup = unsafe { libc::dup(control_fd) };
@@ -168,9 +193,8 @@ impl DisplayBackendNew<WindowConfig> for WindowBackend {
             None
         };
         let also_global = std::env::var_os("LIMINA_GLOBAL_SCANOUT").is_some();
-        let sender = userdata
-            .and_then(|c| c.surface_port_name.as_deref())
-            .and_then(|name| match SurfacePortSender::lookup(name) {
+        let sender = config.surface_port_name.as_deref().and_then(|name| {
+            match SurfacePortSender::lookup(name) {
                 Ok(s) => {
                     log::info!("window: scanout surfaces scoped via Mach port (name {name})");
                     Some(s)
@@ -180,11 +204,14 @@ impl DisplayBackendNew<WindowConfig> for WindowBackend {
                     log::error!("window: surface-port lookup failed ({e}); using GLOBAL surfaces");
                     None
                 }
-            });
+            }
+        });
         if sender.is_none() && !also_global {
             log::warn!("window: no surface-port receiver — scanout IOSurfaces will be GLOBAL");
         }
-        WindowBackend {
+        WindowContext {
+            displays,
+            frame: None,
             control,
             scanouts: [const { None }; MAX_SCANOUTS],
             next_frame_id: 0,
@@ -218,7 +245,7 @@ fn slot_of(scanout_id: u32) -> Result<usize, DisplayBackendError> {
         .ok_or(DisplayBackendError::InvalidScanoutId)
 }
 
-impl WindowBackend {
+impl WindowContext {
     /// Write one protocol line to the supervisor, as a **single** `write` syscall.
     ///
     /// The newline is appended before the call rather than by `writeln!`, which formats in
@@ -266,18 +293,18 @@ impl WindowBackend {
     }
 }
 
-impl IntoDisplayBackend<WindowConfig> for WindowBackend {
-    fn into_display_backend(userdata: Option<&WindowConfig>) -> DisplayBackend<'_> {
-        basic_framebuffer_backend::display_backend::<WindowConfig, Self>(userdata)
+impl DisplayContext for WindowContext {
+    fn display_info(
+        &mut self,
+        index: u32,
+        info: DisplayInfoWriter<'_>,
+    ) -> Result<(), DisplayBackendError> {
+        crate::describe(&self.displays, index, info)
     }
-}
 
-impl DisplayBackendBasicFramebuffer for WindowBackend {
-    fn configure_scanout(
+    fn configure_scanout_frame(
         &mut self,
         scanout_id: u32,
-        _display_width: u32,
-        _display_height: u32,
         width: u32,
         height: u32,
         format: ResourceFormat,
@@ -307,7 +334,7 @@ impl DisplayBackendBasicFramebuffer for WindowBackend {
         for _ in 0..SURFACE_RING {
             surfaces.push(
                 create_scanout_iosurface(width, height, self.also_global)
-                    .ok_or(DisplayBackendError::InternalError)?,
+                    .ok_or(DisplayBackendError::UnspecifiedError)?,
             );
         }
         let ids: Vec<u32> = surfaces.iter().map(|s| IOSurfaceGetID(s)).collect();
@@ -360,7 +387,7 @@ impl DisplayBackendBasicFramebuffer for WindowBackend {
     /// limina tier-2: zero-copy present of a venus-rendered global IOSurface (SET_SCANOUT_BLOB).
     /// The renderer (vkr) already drew straight into this IOSurface, so we just hand its global
     /// id to the supervisor — which `IOSurfaceLookup`s any id lazily (window.rs) — with no
-    /// alloc_frame/swizzle/copy. `configure_scanout` (called by set_scanout_blob) already sized
+    /// alloc_frame/swizzle/copy. `configure_scanout_frame` (called by set_scanout_blob) already sized
     /// the window and announced the ring; this overrides which surface to show this frame.
     fn present_surface(
         &mut self,
@@ -432,13 +459,32 @@ impl DisplayBackendBasicFramebuffer for WindowBackend {
         Ok(())
     }
 
-    fn alloc_frame(&mut self, scanout_id: u32) -> Result<(u32, &mut [u8]), DisplayBackendError> {
-        let scanout = self.scanouts[slot_of(scanout_id)?]
-            .as_mut()
-            .ok_or(DisplayBackendError::InvalidScanoutId)?;
+    fn alloc_frame(&mut self, scanout_id: u32) -> Result<u32, DisplayBackendError> {
+        let slot = slot_of(scanout_id)?;
+        if self.scanouts[slot].is_none() {
+            return Err(DisplayBackendError::InvalidScanoutId);
+        }
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
-        Ok((frame_id, &mut scanout.staging))
+        self.frame = Some((frame_id, slot));
+        Ok(frame_id)
+    }
+
+    fn frame_buffer(&mut self, frame_id: u32) -> Result<&mut [u8], DisplayBackendError> {
+        self.frame
+            .filter(|(id, _)| *id == frame_id)
+            .and_then(|(_, slot)| self.scanouts[slot].as_mut())
+            .map(|s| s.staging.as_mut_slice())
+            .ok_or(DisplayBackendError::InvalidParam)
+    }
+
+    /// The staging buffer may hold half a frame now, so the next present repaints all of it.
+    fn release_frame(&mut self, frame_id: u32) {
+        if let Some((_, slot)) = self.frame.take_if(|(id, _)| *id == frame_id)
+            && let Some(scanout) = self.scanouts[slot].as_mut()
+        {
+            scanout.needs_full = true;
+        }
     }
 
     fn present_frame(
@@ -523,7 +569,7 @@ impl DisplayBackendBasicFramebuffer for WindowBackend {
         // layer, never the scanout — so cursor motion never touches the present path). Like the
         // scanout ring it's NON-global + Mach-handed unless the escape hatch is on.
         let surface = create_scanout_iosurface(width, height, self.also_global)
-            .ok_or(DisplayBackendError::InternalError)?;
+            .ok_or(DisplayBackendError::UnspecifiedError)?;
         let id = IOSurfaceGetID(&surface);
         self.publish(id, &surface);
         // Swizzle the cursor pixels into BGRA, PRESERVING alpha (unlike the scanout path,
@@ -653,13 +699,6 @@ fn red_probe(iosurface_id: u32, frame: u64) {
             );
         }
     }
-}
-
-/// Build a `DisplayBackend` for [`WindowBackend`] suitable for `VmResources`. The config
-/// is tiny and lives for the whole VM, so it's intentionally leaked to `'static`.
-pub fn window_backend(config: WindowConfig) -> DisplayBackend<'static> {
-    let leaked: &'static WindowConfig = Box::leak(Box::new(config));
-    WindowBackend::into_display_backend(Some(leaked))
 }
 
 /// Swizzle just the damage rect of the guest frame (`src`, `format`, `src_width` wide) into the
@@ -816,7 +855,7 @@ mod tests {
     /// A backend whose control channel is a temp file, so a test can read the exact wire lines
     /// it emitted. The file *is* the protocol as the supervisor sees it — asserting on the
     /// backend's internal state instead would prove nothing about what got routed.
-    fn backend_with_wire() -> (WindowBackend, std::path::PathBuf) {
+    fn backend_with_wire() -> (WindowContext, std::path::PathBuf) {
         use std::os::fd::AsRawFd;
         let path = std::env::temp_dir().join(format!(
             "limina-wire-{}-{:?}.txt",
@@ -824,11 +863,25 @@ mod tests {
             std::thread::current().id()
         ));
         let file = File::create(&path).expect("wire file");
-        let backend = WindowBackend::new(Some(&WindowConfig {
-            control_fd: file.as_raw_fd(),
-            surface_port_name: None,
-        }));
+        let backend = WindowContext::new(
+            &WindowConfig {
+                control_fd: file.as_raw_fd(),
+                surface_port_name: None,
+            },
+            Vec::new(),
+        );
         (backend, path)
+    }
+
+    /// A backend with no control channel; its surfaces are still made.
+    fn backend() -> WindowContext {
+        WindowContext::new(
+            &WindowConfig {
+                control_fd: -1,
+                surface_port_name: None,
+            },
+            Vec::new(),
+        )
     }
 
     fn wire(path: &std::path::Path) -> Vec<String> {
@@ -847,13 +900,13 @@ mod tests {
         // (measured on a live guest — spikes/scanout-pool/RESULTS.md).
         let (mut b, path) = backend_with_wire();
         for slot in [0u32, 1, MAX_SCANOUTS as u32 - 1] {
-            b.configure_scanout(slot, 64, 32, 64, 32, ResourceFormat::BGRX)
+            b.configure_scanout_frame(slot, 64, 32, ResourceFormat::BGRX)
                 .unwrap_or_else(|e| panic!("configure_scanout({slot}) rejected: {e:?}"));
-            let (_id, staging) = b
+            let id = b
                 .alloc_frame(slot)
                 .unwrap_or_else(|e| panic!("alloc_frame({slot}) rejected: {e:?}"));
-            staging[0] = slot as u8;
-            b.present_frame(slot, 0, None)
+            b.frame_buffer(id).unwrap()[0] = slot as u8;
+            b.present_frame(slot, id, None)
                 .unwrap_or_else(|e| panic!("present_frame({slot}) rejected: {e:?}"));
         }
 
@@ -882,12 +935,12 @@ mod tests {
     fn a_named_guest_resource_rides_its_own_frame_line_once() {
         let (mut b, path) = backend_with_wire();
         for slot in [0u32, 1] {
-            b.configure_scanout(slot, 64, 32, 64, 32, ResourceFormat::BGRX)
+            b.configure_scanout_frame(slot, 64, 32, ResourceFormat::BGRX)
                 .unwrap();
         }
-        let present = |b: &mut WindowBackend, slot| {
-            b.alloc_frame(slot).unwrap();
-            b.present_frame(slot, 0, None).unwrap();
+        let present = |b: &mut WindowContext, slot| {
+            let id = b.alloc_frame(slot).unwrap();
+            b.present_frame(slot, id, None).unwrap();
         };
         b.frame_resource(0, 41).unwrap();
         present(&mut b, 1);
@@ -898,7 +951,7 @@ mod tests {
         // A disabled scanout forgets a name its present never used.
         b.frame_resource(1, 8).unwrap();
         b.disable_scanout(1).unwrap();
-        b.configure_scanout(1, 64, 32, 64, 32, ResourceFormat::BGRX)
+        b.configure_scanout_frame(1, 64, 32, ResourceFormat::BGRX)
             .unwrap();
         present(&mut b, 1);
         assert!(b.frame_resource(MAX_SCANOUTS as u32, 1).is_err());
@@ -949,14 +1002,16 @@ mod tests {
         // both slots would then present the same pixels — the failure that looks like "the
         // second monitor mirrors the first".
         let (mut b, path) = backend_with_wire();
-        b.configure_scanout(0, 64, 32, 64, 32, ResourceFormat::BGRX)
+        b.configure_scanout_frame(0, 64, 32, ResourceFormat::BGRX)
             .expect("configure slot 0");
-        b.configure_scanout(1, 128, 64, 128, 64, ResourceFormat::BGRX)
+        b.configure_scanout_frame(1, 128, 64, ResourceFormat::BGRX)
             .expect("configure slot 1");
 
-        let (_, s0) = b.alloc_frame(0).expect("alloc slot 0");
+        let id = b.alloc_frame(0).expect("alloc slot 0");
+        let s0 = b.frame_buffer(id).expect("slot 0's buffer");
         assert_eq!(s0.len(), 64 * 32 * 4, "slot 0's staging buffer was resized");
-        let (_, s1) = b.alloc_frame(1).expect("alloc slot 1");
+        let id = b.alloc_frame(1).expect("alloc slot 1");
+        let s1 = b.frame_buffer(id).expect("slot 1's buffer");
         assert_eq!(s1.len(), 128 * 64 * 4, "slot 1 has the wrong staging size");
 
         // Disabling one slot leaves the other presentable.
@@ -969,6 +1024,25 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A frame the device gave up on leaves its buffer half written, so the next present has to
+    /// repaint everything rather than its damage alone; and a released id reaches no buffer.
+    #[test]
+    fn a_released_frame_makes_the_next_present_a_full_one() {
+        let (mut b, path) = backend_with_wire();
+        b.configure_scanout_frame(0, 64, 32, ResourceFormat::BGRX)
+            .unwrap();
+        let id = b.alloc_frame(0).unwrap();
+        b.present_frame(0, id, None).unwrap();
+        assert!(!b.scanouts[0].as_ref().unwrap().needs_full);
+
+        let id = b.alloc_frame(0).unwrap();
+        b.frame_buffer(id).unwrap().fill(0x55);
+        b.release_frame(id);
+        assert!(b.frame_buffer(id).is_err());
+        assert!(b.scanouts[0].as_ref().unwrap().needs_full);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn a_slot_past_the_pool_is_still_rejected() {
         // The bound moved from 1 to MAX_SCANOUTS; it did not disappear. An out-of-range id is
@@ -976,7 +1050,7 @@ mod tests {
         let (mut b, path) = backend_with_wire();
         let over = MAX_SCANOUTS as u32;
         assert!(matches!(
-            b.configure_scanout(over, 64, 32, 64, 32, ResourceFormat::BGRX),
+            b.configure_scanout_frame(over, 64, 32, ResourceFormat::BGRX),
             Err(DisplayBackendError::InvalidScanoutId)
         ));
         assert!(matches!(
@@ -1185,7 +1259,7 @@ mod tests {
 
     #[test]
     fn set_cursor_preserves_source_alpha() {
-        let mut b = WindowBackend::new(None);
+        let mut b = backend();
 
         // A 2×2 BGRA cursor: one opaque white pixel at (0,0), transparent black elsewhere —
         // the shape of a real GNOME cursor image. The transparent surround must stay
@@ -1208,7 +1282,7 @@ mod tests {
 
     #[test]
     fn set_cursor_publishes_surface_then_hides() {
-        let mut b = WindowBackend::new(None); // control_fd -1 → no channel, surface still made
+        let mut b = backend();
         assert!(b.cursor[0].is_none());
 
         // A 2×2 BGRX cursor: pixel (x,y) = [x, y, 9, 0].
@@ -1242,7 +1316,7 @@ mod tests {
     /// pointer is missing until we do. An id we never held must say so rather than pretend.
     #[test]
     fn a_held_cursor_surface_can_be_handed_over_again() {
-        let mut b = WindowBackend::new(None);
+        let mut b = backend();
         let data = staging(2, 2, 9);
         b.set_cursor(0, 2, 2, 0, 0, ResourceFormat::BGRX, &data)
             .unwrap();
@@ -1263,7 +1337,7 @@ mod tests {
 
     #[test]
     fn each_slot_keeps_its_own_cursor_surface() {
-        let mut b = WindowBackend::new(None);
+        let mut b = backend();
         let data = staging(2, 2, 9);
         b.set_cursor(0, 2, 2, 0, 0, ResourceFormat::BGRX, &data)
             .unwrap();

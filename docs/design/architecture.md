@@ -30,12 +30,12 @@ Host baseline: macOS 26.5, Apple M1 Max, 32 GB, arm64, 16 KiB host pages, Rust 1
 |---|----------|-----|--------|
 | D1 | **Keep libkrun's HVF backend; patch it selectively (Option B).** Do not adopt Apple Virtualization.framework; do not rewrite the VMM. | Vz withholds vCPUs, PSCI, platform devices and firmware; its macOS 27 custom virtio devices map GPU memory fine but have no working reclaim or restore and no doorbell hook (measured, `spikes/vz27-custom-virtio/`), and it is macOS-only. libkrun's HVF run loop, PSCI/SMP bringup, in-kernel `hv_gic`, vtimer, WFI-parking already work. | [02] |
 | D2 | **Vendor libkrun + libkrunfw + virglrenderer under `third_party/` and build our own**, applying a maintained patch series. The Homebrew 1.17.4 bottle lacks 1.18 APIs (overlay files, multiport console, vhost-user, `disable_implicit_init`) and we must patch anyway (balloon control, USB kernel, reclaim, runtime resize). | We can't ship features that need patches against a binary dylib. | [01][04] |
-| D2.1 | **Consume libkrun through its internal Rust crates (`krun-vmm`/`krun-devices`/`krun-polly`/`krun-utils`/`krun-hvf`), NOT the C ABI.** `limina-vmm` builds a `VmResources`, calls `vmm::builder::build_microvm`, and runs its own `EventManager` loop — no `krun-sys`, no FFI. **Spike-validated** (`spikes/m1-boot-internal`): boots Fedora-43 to systemd userspace via pure Rust, at parity with the C-ABI spike. | Compile-time type safety (typed config structs/enums instead of `u32`-over-FFI; display/input become native Rust traits, not `#[repr(C)]` vtables); full control of the run loop and direct device/memory access. Cost: we reimplement libkrun's `ctx_cfg → VmResources` orchestration (becomes our policy, in `limina-vmm`) and track internal-API drift on rebase — judged acceptable since we own the fork and our usage is concentrated. | [01], `spikes/m1-boot-internal` |
+| D2.1 | **Consume libkrun through its internal Rust crates (`krun-vmm`/`krun-devices`/`krun-polly`/`krun-utils`/`krun-hvf`), NOT the C ABI.** `limina-vmm` builds a `VmResources`, calls `vmm::builder::build_microvm`, and runs its own `EventManager` loop — no `krun-sys`, no FFI. **Spike-validated** (`spikes/m1-boot-internal`): boots Fedora-43 to systemd userspace via pure Rust, at parity with the C-ABI spike. | Compile-time type safety (typed config structs/enums instead of `u32`-over-FFI; display and input are Rust traits); full control of the run loop and direct device/memory access. Cost: we reimplement libkrun's `ctx_cfg → VmResources` orchestration (becomes our policy, in `limina-vmm`) and track internal-API drift on rebase — judged acceptable since we own the fork and our usage is concentrated. | [01], `spikes/m1-boot-internal` |
 | D3 | **Run the VMM in a dedicated child process** ("vmm worker"), not in-process with the Cocoa UI. Even though we now own the event loop (D2.1), the guest-shutdown path still calls `libc::exit()` and tears the process down. | Verified chain: guest PSCI SYSTEM_OFF/RESET → `VcpuExit::Shutdown` → `exit_evt` → `Vmm::process` → **`Vmm::stop` → `libc::exit`** — and that exit lives **inside the `krun-vmm` crate** (`src/vmm/src/lib.rs:361`), not the C entrypoint, so it bites the internal-API path too. A GUI must not die when the guest powers off. In-process control is possible later but requires a deliberate patch to `Vmm::stop`/the exit `Subscriber` — not on the critical path. | [01][02], `spikes/m1-boot-internal` |
 | D4 | **The limina host executable carries the `com.apple.security.hypervisor` entitlement** (ad-hoc signable). Specifically, the *vmm worker* binary that calls `hv_vm_create`. Default networking is **vmnet shared** started in the worker (`com.apple.security.virtualization`, no root), moving to a per-VM user-mode NAT (`limina-netd`) when vmnet cannot serve — no Apple-gated `com.apple.vm.networking`. | Without the entitlement `hv_vm_create` → `Error::VmCreate`. Entitlement must be on the executable, not the dylib. | [02][07] |
 | D5 | **Milestone-1 boot path: EFI firmware + `krun_add_disk`** of `Fedora-Workstation-43.raw` (60 GiB MBR image w/ EFI partition). Fallback: `krun_add_disk` + `krun_set_root_disk_remount`. | The distro boots its own kernel/drivers; avoids depending on libkrunfw's minimal kernel for a desktop guest. | [01][03] |
-| D6 | **Display: native NSWindow + CAMetalLayer presenter implementing libkrun's display backend in native Rust** (`VmResources.display_backend: DisplayBackend`; methods `configure_scanout`/`disable_scanout`/`alloc_frame`/`present_frame`). Per D2.1 we implement the Rust backend type directly — **not** the C `#[repr(C)]` `krun_display_backend` vtable. No GTK/SDL in the product. | The backend works; `alloc_frame` hands back a shared-storage `MTLBuffer.contents()` so on M1 UMA there is one copy total. Implementing in Rust drops the vtable-ABI footgun entirely. | [03][09] |
-| D7 | **Input: native Rust backends via `VmResources.input_backends`** (config + event-provider), macOS UI thread → ring + readable fd → libkrun input worker. Per D2.1 these are the Rust backend types, not the C `#[repr(C)]` `InputConfigBackend`/`InputEventProviderBackend` structs. Guest owns the keyboard layout; host owns the `kVK_*`→`KEY_*` table and Command/Option swap. | The `_fd`/passthrough path is Linux-host only. Translation needs no libkrun patch; the Rust path removes the worst documented ABI footgun. | [04] |
+| D6 | **Display: native NSWindow + CAMetalLayer presenter implementing libkrun's display traits** (`krun_display::DisplayBackend`, whose `create_context` runs on the GPU worker thread and returns the `DisplayContext` that gets `configure_scanout`/`disable_scanout`/`alloc_frame`/`frame_buffer`/`present_frame` and our optional cursor and IOSurface methods). No GTK/SDL in the product. | The backend works; `alloc_frame` hands back a shared-storage `MTLBuffer.contents()` so on M1 UMA there is one copy total. | [03][09] |
+| D7 | **Input: Rust backends implementing `krun_input::InputBackend`** (the device's configuration, plus `create_event_source` for its events), macOS UI thread → ring + readable fd → libkrun input worker. Guest owns the keyboard layout; host owns the `kVK_*`→`KEY_*` table and Command/Option swap. | The `_fd`/passthrough path is Linux-host only. Translation needs no libkrun patch. | [04] |
 | D8 | **One multiplexed control connection over a single `krun_add_vsock_port` with the guest connecting out** (no `listen` flag), TSI left on. 16-byte `FrameHeader` + CBOR. This is the limina-agent ↔ liminad control plane. | IPC ports coexist with TSI with no patch (`unix_ipc_port_map` is separate from `tsi_flags`). | [05][10] |
 | D9 | **Dynamic memory requires a libkrun patch — feasibility now proven.** Phase 0 ships static RAM. The balloon device exists but only free-page-reporting is wired, `num_pages`/`actual` are never set, and reclaim uses `MADV_DONTNEED`. **Spike confirmed** (macOS 26.5/M1 Max): `hv_vm_map` does not pin pages — reclaim works on the live mapped region with no unmap — and `MADV_FREE_REUSABLE` drops `phys_footprint` fully (`MADV_DONTNEED` returns nothing). | No public balloon API in `libkrun.h`. Fix: `MADV_FREE_REUSABLE` + 16 KiB align (4K-guest/16K-host page menu), inflate/deflate, public API, PSI policy. | [08][10], `spikes/balloon-madvise` |
 
@@ -219,7 +219,7 @@ Conventions:
 | Panic hardening | unknown PSCI fn / ESR_EL2 EC / HVF exit reason currently `panic!`; a real desktop guest must not crash the VMM | [02] |
 | Native audio | new in-VMM virtio-snd → CoreAudio (reserved id 25; add a `snd` feature + `krun_add_snd`-style API + builder wiring — the old empty `snd` Cargo stub is gone from this tree) | [11] |
 | USB | rebuild libkrunfw kernel w/ USB; native virtio-usb carrying USB/IP PDUs, `krun_add_usb*` | [06] |
-| Zero-copy scanout (v2) | implement `SET_SCANOUT_BLOB` + IOSurface/Metal-texture export vtable | [03][09] |
+| Zero-copy scanout (v2) | implement `SET_SCANOUT_BLOB` + IOSurface/Metal-texture export through `DisplayContext` | [03][09] |
 
 ---
 
@@ -289,10 +289,10 @@ limina/                      (workspace root: Cargo.toml)
   APIs directly (D2.1). The `krun/` facade module inside `limina-vmm` is the one place that
   assembles a `VmResources` and reimplements the orchestration that lived in libkrun's C
   entrypoint (`src/libkrun/src/lib.rs`): kernel-cmdline assembly, device ordering, firmware/
-  krunfw selection, vsock/net heuristics. Input/display backends are the **native Rust**
-  backend types (`VmResources.input_backends`, `VmResources.display_backend`) — no
-  `#[repr(C)]` vtables, so the documented input-ABI footgun is gone. `unsafe` now lives only
-  where it always did (inside libkrun: HVF, `libc`, `mmap`), not at a limina FFI seam. [04][09]
+  krunfw selection, vsock/net heuristics. Input/display backends are Rust
+  types implementing `krun_input::InputBackend` and `krun_display::DisplayBackend`, passed to
+  libkrun's input device and GPU builders. The `unsafe` is inside libkrun (HVF, `libc`,
+  `mmap`), not at a limina FFI seam. [04][09]
 - **`limina-display`** — implements `configure_scanout` (reconcile the two sizes it receives:
   display config size from `krun_add_display` vs guest `SET_SCANOUT` resource size —
   letterbox vs scale-blit, interacting with `backingScaleFactor`), `disable_scanout`,
@@ -346,8 +346,8 @@ systemd unit so it has the graphical session's Wayland socket. Responsibilities:
   directly; there is no `krun-sys` and no `unsafe extern "C"` in limina. The only `unsafe` is
   the HVF/`libc`/`mmap` code *inside* libkrun, which we already vendor.
 - **We construct `VmResources` ourselves** (public `Default` + setters + fields:
-  `set_vm_config`, `set_firmware_config`, `add_block_device`, `display_backend`,
-  `input_backends`, `serial_consoles`, `disable_implicit_console`, …) and drive
+  `set_vm_config`, `set_firmware_config`, `serial_consoles`,
+  `disable_implicit_console`, …), build each device with libkrun's device builders, and drive
   `vmm::builder::build_microvm(&vmr, &mut event_manager, shutdown_efd, worker_tx)
   -> Arc<Mutex<Vmm>>`, then run our own `polly::EventManager` loop. No opaque `ctx_id` — we
   hold the typed `VmResources`/`Vmm` directly. [01], `spikes/m1-boot-internal`
@@ -377,8 +377,8 @@ limina UI
        4. vmr.set_vsock_device(VsockDeviceConfig{ LIMINA_CTRL_PORT, .. }) # control plane [10]
        5. vmr.add_network_interface(... vmnet shared / limina-netd ...)    # NAT [07]
        6. vmr.set_gpu_virgl_flags(VENUS|...); vmr.displays.push(..)     # GPU + scanout [03]
-       7. vmr.display_backend = Some(DisplayBackend(<CAMetalLayer>))    # native Rust [09]
-       8. vmr.input_backends.push(kbd); (abs tablet); (rel mouse)       # native Rust [04]
+       7. gpu.set_display_backend(<WindowDisplay>)                      # krun_display trait [09]
+       8. InputDevice::new(kbd); (abs tablet); (rel mouse); (touchpad)  # krun_input trait [04]
        9. vmr.add_fs_device(<overlay: limina-agent>)                      # inject agent, .raw untouched [10]
       ── build_microvm(&vmr, &mut em, shutdown_efd, tx); loop { em.run() }  # BLOCKS; libc::exit on power-off
 ```
@@ -560,12 +560,10 @@ These gate or reshape decisions above; track in issues:
   (D3) [01], `spikes/m1-boot-internal`
 - HVF dlopen'd at runtime; vCPU loop handles CANCELED/EXCEPTION/VTIMER; WFx parks (no busy
   spin); in-kernel `hv_gic` GICv3 is the **default** (not a patch we need). [02]
-- virtio-gpu is real; display vtable `configure/disable/alloc/present` confirmed in
-  `virtio_gpu.rs:518-536`; CPU pull model, full-frame, width*4 stride; no cursor queue / no
+- virtio-gpu is real; the display context's `configure/disable/alloc/present` calls are in
+  `virtio_gpu.rs`; CPU pull model, full-frame, width*4 stride; no cursor queue / no
   zero-copy yet. [03][09]
-- virtio-input: the C ABI is `krun_add_input_device(config_backend, size, event_provider,
-  size)` with `#[repr(C)]` backend structs — but on the internal-API path (D2.1, D7) we push
-  the native Rust backends onto `VmResources.input_backends` and skip the `#[repr(C)]` layer.
+- virtio-input: each device is one `krun_input::InputBackend` (D2.1, D7).
   Worker copies events verbatim (emit `SYN_REPORT`); `_fd` path Linux-only. [04]
 - vsock IPC ports (`unix_ipc_port_map`) coexist with TSI; guest connects out to host CID 2.
   [05][10]

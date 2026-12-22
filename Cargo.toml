@@ -30,14 +30,11 @@ krun_lib     = { package = "libkrun",      path = "third_party/libkrun/src/libkr
 devices      = { package = "krun-devices", path = "third_party/libkrun/src/devices" }
 polly        = { package = "krun-polly",   path = "third_party/libkrun/src/polly" }
 utils        = { package = "krun-utils",   path = "third_party/libkrun/src/utils" }
-# Display backend trait + the safe IntoDisplayBackend FFI wrapper (M2). Same path-dep
-# the devices/gpu feature pulls in, so cargo unifies it; we register a native Rust
-# backend through its generic wrapper (no manual repr(C) vtable — decision D2.1).
-krun_display = { package = "krun-display", path = "third_party/libkrun/src/display", features = ["bindgen_clang_runtime"] }
-# virtio-input backend trait + safe IntoInput* FFI wrappers (M2 input). Same path-dep the
-# devices/input feature pulls in, so cargo unifies it; we register native Rust input
-# backends through the generic wrappers (no manual repr(C) vtable — decision D2.1).
-krun_input   = { package = "krun-input",   path = "third_party/libkrun/src/input", features = ["bindgen_clang_runtime"] }
+# Display and input backend traits: limina implements them in plain Rust and hands the backends
+# to the device builders. Same path-deps the devices/gpu and devices/input features pull in, so
+# cargo unifies them.
+krun_display = { package = "krun-display", path = "third_party/libkrun/src/display" }
+krun_input   = { package = "krun-input",   path = "third_party/libkrun/src/input" }
 
 # --- our crates ---
 # Runtime log filters and diagnostic levers, shared by the supervisor (which owns the debug

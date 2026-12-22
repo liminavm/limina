@@ -3,19 +3,17 @@
 
 //! limina display backends for the libkrun virtio-gpu device.
 //!
-//! A *display backend* is the host's sink for guest scanout frames. libkrun calls our
-//! backend's [`DisplayBackendBasicFramebuffer`] methods on its GPU worker thread:
-//! `configure_scanout` (resolution/format), `alloc_frame` (hand back a buffer libkrun
-//! fills), then `present_frame` (the buffer now holds the frame). We implement that
-//! trait in *plain safe Rust*; each backend's [`IntoDisplayBackend`] impl takes libkrun's
-//! generic trampolines (`basic_framebuffer_backend`) for the `extern "C"` vtable, so limina
-//! never hand-writes a `#[repr(C)]` vtable (decision D2.1).
+//! A *display backend* is the host's sink for guest scanout frames. libkrun takes a
+//! [`DisplayBackend`], creates its [`DisplayContext`] on the GPU worker thread and drives it
+//! there: `display_info` (what each display is), `configure_scanout_frame` (resolution/format),
+//! `alloc_frame` and `frame_buffer` (hand back a buffer libkrun fills), then `present_frame` (the
+//! buffer now holds the frame). Both traits are implemented in plain safe Rust.
 //!
 //! ## Two display tiers (mirrors the project's two-tier guarantee)
 //! - **Tier 1 — CPU framebuffer (here).** libkrun reads the guest scanout into a host
 //!   CPU buffer (`read_2d_resource`, tightly packed `width * 4` BGRA). That copy is the
 //!   compatibility floor *and* the natural home for a capture-to-PNG test oracle — to
-//!   write a PNG you need bytes in CPU memory anyway. [`CaptureBackend`] is that oracle.
+//!   write a PNG you need bytes in CPU memory anyway. [`CaptureDisplay`] is that oracle.
 //! - **Tier 2 — zero-copy IOSurface (future).** The guest's accelerated scanout already
 //!   lives in a host Metal texture; present it directly to a `CAMetalLayer` with no CPU
 //!   readback. That needs libkrun patches (`SetScanoutBlob` + a surface-present method)
@@ -27,18 +25,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew,
-    IntoDisplayBackend, Rect, ResourceFormat, basic_framebuffer_backend,
+    DisplayBackend, DisplayBackendError, DisplayContext, DisplayFeatures, DisplayInfo,
+    DisplayInfoWriter, Rect, ResourceFormat,
 };
 
 mod iosurface;
-pub use iosurface::{WindowBackend, WindowConfig, window_backend};
+pub use iosurface::{WindowConfig, WindowContext, WindowDisplay};
 
-/// How many scanouts a [`CaptureBackend`] tracks. M2 drives a single display.
+/// How many scanouts a [`CaptureContext`] tracks. M2 drives a single display.
 const MAX_TRACKED_SCANOUTS: usize = 1;
 
-/// Configuration for [`CaptureBackend`]. Must be `Sync` (libkrun's `DisplayBackendNew`
-/// bound) and is read once, on the GPU worker thread, when the backend is instantiated.
+/// Configuration for [`CaptureDisplay`].
 #[derive(Clone, Debug)]
 pub struct CaptureConfig {
     /// Where to write the captured frame as a PNG. Overwritten on every present, so the
@@ -51,11 +48,13 @@ pub struct CaptureConfig {
 /// This is the headless validation oracle for the display pipeline (Tier 1): it lets a
 /// test boot a guest, let it render, and then assert on real pixels — dimensions, byte
 /// order, and content — instead of eyeballing a window.
-pub struct CaptureBackend {
+pub struct CaptureContext {
+    displays: Vec<DisplayInfo>,
     /// The single scanout we track: its current geometry + the host-side frame buffer
     /// libkrun fills. `None` until `configure_scanout`.
     scanout: Option<Scanout>,
-    /// Monotonic frame id handed out by `alloc_frame` (libkrun echoes it to `present_frame`).
+    /// Monotonic frame id handed out by `alloc_frame` (libkrun echoes it to `frame_buffer` and
+    /// `present_frame`).
     next_frame_id: u32,
     /// Count of frames presented so far — surfaced for tests/logging.
     presented: u64,
@@ -71,39 +70,71 @@ struct Scanout {
     width: u32,
     height: u32,
     format: ResourceFormat,
-    /// `width * height * BYTES_PER_PIXEL`; libkrun writes the scanout into this on each
-    /// `alloc_frame`. We never reallocate it between `alloc_frame` and `present_frame`
-    /// (libkrun holds a raw pointer to it across that span), only on `configure_scanout`.
+    /// `width * height * BYTES_PER_PIXEL`; libkrun writes the scanout into this for each
+    /// frame. Only a `configure_scanout_frame` to another geometry reallocates it.
     buffer: Vec<u8>,
 }
 
-impl DisplayBackendNew<CaptureConfig> for CaptureBackend {
-    fn new(userdata: Option<&CaptureConfig>) -> Self {
-        let config = userdata
-            .cloned()
-            .expect("CaptureBackend requires a CaptureConfig userdata");
-        let writer = AsyncWriter::new(config.png_path.clone());
-        CaptureBackend {
+/// The host display that captures: the displays the guest sees, and where their frames go.
+pub struct CaptureDisplay {
+    pub config: CaptureConfig,
+    /// One per scanout, slot 0 first.
+    pub displays: Vec<DisplayInfo>,
+}
+
+impl DisplayBackend for CaptureDisplay {
+    type Context = CaptureContext;
+
+    fn max_displays(&self) -> u32 {
+        self.displays.len() as u32
+    }
+
+    fn features(&self) -> DisplayFeatures {
+        DisplayFeatures::BASIC_FRAMEBUFFER
+    }
+
+    fn create_context(&mut self) -> Result<CaptureContext, DisplayBackendError> {
+        Ok(CaptureContext::new(&self.config, self.displays.clone()))
+    }
+}
+
+impl CaptureContext {
+    fn new(config: &CaptureConfig, displays: Vec<DisplayInfo>) -> Self {
+        CaptureContext {
+            displays,
             scanout: None,
             next_frame_id: 0,
             presented: 0,
-            writer,
+            writer: AsyncWriter::new(config.png_path.clone()),
         }
     }
 }
 
-impl IntoDisplayBackend<CaptureConfig> for CaptureBackend {
-    fn into_display_backend(userdata: Option<&CaptureConfig>) -> DisplayBackend<'_> {
-        basic_framebuffer_backend::display_backend::<CaptureConfig, Self>(userdata)
-    }
+/// Answers `display_info` for a backend whose displays are listed in slot order.
+fn describe(
+    displays: &[DisplayInfo],
+    index: u32,
+    mut info: DisplayInfoWriter<'_>,
+) -> Result<(), DisplayBackendError> {
+    let display = displays
+        .get(index as usize)
+        .ok_or(DisplayBackendError::InvalidParam)?;
+    info.set(display.clone());
+    Ok(())
 }
 
-impl DisplayBackendBasicFramebuffer for CaptureBackend {
-    fn configure_scanout(
+impl DisplayContext for CaptureContext {
+    fn display_info(
+        &mut self,
+        index: u32,
+        info: DisplayInfoWriter<'_>,
+    ) -> Result<(), DisplayBackendError> {
+        describe(&self.displays, index, info)
+    }
+
+    fn configure_scanout_frame(
         &mut self,
         scanout_id: u32,
-        display_width: u32,
-        display_height: u32,
         width: u32,
         height: u32,
         format: ResourceFormat,
@@ -118,9 +149,9 @@ impl DisplayBackendBasicFramebuffer for CaptureBackend {
         // A same-geometry re-declaration keeps the buffer it already has. The guest re-declares
         // a scanout it has not changed -- Fedora walks simpledrm -> plymouth -> GDM that way, and
         // a compositor re-laying-out after an EDID change does it once per frame -- and each of
-        // those arrives here as a `configure_scanout` identical to the live one. Replacing the
+        // those arrives here as a `configure_scanout_frame` identical to the live one. Replacing the
         // buffer on those is not a resize, it is erasing the frame the guest just drew: the next
-        // `present_frame` snapshots zeroes and the capture goes black. `WindowBackend` has always
+        // `present_frame` snapshots zeroes and the capture goes black. `WindowContext` has always
         // taken this branch; this backend reallocating instead is what made a re-laid-out desktop
         // capture as a solid black frame, at 60 re-declarations a second.
         if let Some(s) = self.scanout.as_ref()
@@ -131,8 +162,7 @@ impl DisplayBackendBasicFramebuffer for CaptureBackend {
             return Ok(());
         }
         log::info!(
-            "capture: configure scanout {scanout_id}: {width}x{height} {format:?} \
-             (display {display_width}x{display_height}, {len} bytes)"
+            "capture: configure scanout {scanout_id}: {width}x{height} {format:?} ({len} bytes)"
         );
         self.scanout = Some(Scanout {
             width,
@@ -152,7 +182,7 @@ impl DisplayBackendBasicFramebuffer for CaptureBackend {
         Ok(())
     }
 
-    fn alloc_frame(&mut self, scanout_id: u32) -> Result<(u32, &mut [u8]), DisplayBackendError> {
+    fn alloc_frame(&mut self, scanout_id: u32) -> Result<u32, DisplayBackendError> {
         let scanout = self
             .scanout
             .as_mut()
@@ -172,7 +202,15 @@ impl DisplayBackendBasicFramebuffer for CaptureBackend {
                 px.copy_from_slice(&[0xFF, 0x00, 0xFF, 0xFF]);
             }
         }
-        Ok((frame_id, &mut scanout.buffer))
+        Ok(frame_id)
+    }
+
+    fn frame_buffer(&mut self, _frame_id: u32) -> Result<&mut [u8], DisplayBackendError> {
+        // One scanout, one buffer: every live frame is this one.
+        self.scanout
+            .as_mut()
+            .map(|s| s.buffer.as_mut_slice())
+            .ok_or(DisplayBackendError::InvalidParam)
     }
 
     fn present_frame(
@@ -298,17 +336,6 @@ impl Drop for AsyncWriter {
     }
 }
 
-/// Build a `DisplayBackend` for [`CaptureBackend`] suitable for `VmResources`.
-///
-/// `VmResources::display_backend` needs a `DisplayBackend<'static>`, but libkrun's
-/// `into_display_backend` borrows the userdata for the returned backend's lifetime. The
-/// config is tiny and lives for the whole VM, so we intentionally leak it to `'static`
-/// rather than thread a lifetime through the VM builder.
-pub fn capture_backend(config: CaptureConfig) -> DisplayBackend<'static> {
-    let leaked: &'static CaptureConfig = Box::leak(Box::new(config));
-    CaptureBackend::into_display_backend(Some(leaked))
-}
-
 /// Encode a captured frame's BGRA/RGBA host buffer as an 8-bit RGBA PNG.
 fn write_png(path: &std::path::Path, frame: &PendingFrame) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -374,35 +401,56 @@ mod tests {
     fn a_same_geometry_reconfigure_keeps_the_frame() {
         let dir = std::env::temp_dir().join(format!("limina-capture-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("test scratch");
-        let mut b = CaptureBackend::new(Some(&CaptureConfig {
-            png_path: dir.join("cap.png"),
-        }));
-        b.configure_scanout(0, 64, 32, 64, 32, ResourceFormat::BGRX)
+        let mut b = CaptureContext::new(
+            &CaptureConfig {
+                png_path: dir.join("cap.png"),
+            },
+            vec![DisplayInfo::new(64, 32)],
+        );
+        b.configure_scanout_frame(0, 64, 32, ResourceFormat::BGRX)
             .expect("first configure");
 
         // The guest draws.
-        let (_id, buf) = b.alloc_frame(0).expect("alloc");
+        let id = b.alloc_frame(0).expect("alloc");
+        let buf = b.frame_buffer(id).expect("the frame has a buffer");
         buf.fill(0xAB);
 
         // ... and re-declares the very same scanout before the frame is presented.
-        b.configure_scanout(0, 64, 32, 64, 32, ResourceFormat::BGRX)
+        b.configure_scanout_frame(0, 64, 32, ResourceFormat::BGRX)
             .expect("same-geometry reconfigure");
-        let (_id, buf) = b.alloc_frame(0).expect("alloc after reconfigure");
+        let id = b.alloc_frame(0).expect("alloc after reconfigure");
+        let buf = b.frame_buffer(id).expect("the frame has a buffer");
         assert!(
             buf.iter().all(|&x| x == 0xAB),
             "a same-geometry reconfigure erased the frame the guest had drawn"
         );
 
         // A real mode change still reallocates, and the new buffer is the new size.
-        b.configure_scanout(0, 128, 64, 128, 64, ResourceFormat::BGRX)
+        b.configure_scanout_frame(0, 128, 64, ResourceFormat::BGRX)
             .expect("mode change");
-        let (_id, buf) = b.alloc_frame(0).expect("alloc after mode change");
+        let id = b.alloc_frame(0).expect("alloc after mode change");
+        let buf = b.frame_buffer(id).expect("the frame has a buffer");
         assert_eq!(
             buf.len(),
             128 * 64 * ResourceFormat::BYTES_PER_PIXEL,
             "a real mode change must resize the buffer"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The device learns each display from its slot, spare ones included, and a slot past the
+    /// pool is an error rather than a display.
+    #[test]
+    fn displays_are_described_in_slot_order() {
+        let mut spare = DisplayInfo::new(800, 600);
+        spare.enabled = false;
+        let displays = vec![DisplayInfo::new(1920, 1080), spare];
+        let mut got = DisplayInfo::default();
+        for (i, want) in displays.iter().enumerate() {
+            describe(&displays, i as u32, DisplayInfoWriter::new(&mut got)).unwrap();
+            assert_eq!(&got, want);
+        }
+        assert!(describe(&displays, 2, DisplayInfoWriter::new(&mut got)).is_err());
     }
 
     #[test]

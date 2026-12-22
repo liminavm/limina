@@ -4,7 +4,7 @@
 # 8-byte wire event the supervisor sends to the worker. The `backends` feature additionally
 # pulls in libkrun's krun_input crate and provides the worker-side virtio-input backends
 # (keyboard + absolute pointer) that read those wire events off an inherited fd. The
-# supervisor depends on this crate WITHOUT `backends` (no bindgen/krun_input there).
+# supervisor depends on this crate WITHOUT `backends` (no krun_input there).
 [package]
 name = "limina-input"
 version.workspace = true

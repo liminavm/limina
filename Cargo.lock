@@ -154,24 +154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bindgen"
-version = "0.72.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
-dependencies = [
- "bitflags 2.13.2",
- "cexpr",
- "clang-sys",
- "itertools",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash 2.1.5",
- "shlex 1.3.0",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -483,7 +465,7 @@ name = "cros-libva"
 version = "0.0.13"
 source = "git+https://github.com/chromeos/cros-libva?rev=59384456ac2ae78c0c3e5515f41ef1efd9b802cf#59384456ac2ae78c0c3e5515f41ef1efd9b802cf"
 dependencies = [
- "bindgen 0.70.1",
+ "bindgen",
  "bitflags 2.13.2",
  "log",
  "pkg-config",
@@ -760,6 +742,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffier"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faab99b0c8f19960b041f0721c9e0dca2e032e8930d1e4ea7c8eafebb85d595f"
+dependencies = [
+ "ffier-bridge",
+ "ffier-builtins",
+ "ffier-impl",
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-bridge"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51924b669bfccb22db0e304e666a12fb1de742cbf725b4f84927885bad9c2fd4"
+dependencies = [
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-builtins"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9282fde5de0d4304b672f34d5358017cb929e4a67d9cc3fd6d0be67f1647b474"
+dependencies = [
+ "ffier-impl",
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-impl"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9b58f2b19b162a1cf128f1217db8d3e422ce6c2e6fc8c1b2787eff024e6b2fa"
+dependencies = [
+ "ffier-schema",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "ffier-rt"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6b997a692b7db2b40bb71ed5303eae8bfac7116d404fadbed31c45d208a3eb1"
+
+[[package]]
+name = "ffier-schema"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12046b7d083709edf2b91d6c208c5c3705fe2208f12f5355f8633f8bce166a14"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1023,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "krun-arch"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "acpi_tables",
  "krun-arch-gen",
@@ -1043,11 +1085,11 @@ dependencies = [
 
 [[package]]
 name = "krun-arch-gen"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 
 [[package]]
 name = "krun-cpuid"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
@@ -1056,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "krun-devices"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "acpi_tables",
  "bitflags 1.3.2",
@@ -1093,18 +1135,16 @@ dependencies = [
 
 [[package]]
 name = "krun-display"
-version = "0.1.0"
+version = "0.2.0-2.0.0"
 dependencies = [
- "bindgen 0.72.1",
  "bitflags 2.13.2",
- "log",
- "static_assertions",
+ "ffier",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "krun-hvf"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "crossbeam-channel",
  "krun-arch",
@@ -1115,19 +1155,16 @@ dependencies = [
 
 [[package]]
 name = "krun-input"
-version = "0.1.0"
+version = "0.2.0-2.0.0"
 dependencies = [
- "bindgen 0.72.1",
- "bitflags 2.13.2",
- "libc",
- "log",
- "static_assertions",
+ "ffier",
+ "krun-utils",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "krun-kernel"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "krun-utils",
  "vm-memory",
@@ -1135,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "krun-polly"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "krun-utils",
  "libc",
@@ -1161,14 +1198,14 @@ dependencies = [
 
 [[package]]
 name = "krun-smbios"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "vm-memory",
 ]
 
 [[package]]
 name = "krun-utils"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "bitflags 1.3.2",
  "crossbeam-channel",
@@ -1182,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "krun-whp"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 dependencies = [
  "log",
  "windows-sys 0.61.2",
@@ -1223,13 +1260,12 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libkrun"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "bitflags 2.13.2",
  "bzip2",
  "crc32fast",
  "crossbeam-channel",
- "env_logger",
  "flate2",
  "krun-arch",
  "krun-arch-gen",

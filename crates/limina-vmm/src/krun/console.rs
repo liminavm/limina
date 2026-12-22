@@ -18,7 +18,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::io::{IntoRawFd, RawFd};
 
 use anyhow::{Context, Result, anyhow};
-use krun_lib::api::device_builders::ConsoleDevice;
+use krun_lib::ConsoleDevice;
 use krun_lib::vmm::resources::{SerialConsoleConfig, VmResources};
 
 use crate::config::{ConsoleSpec, VirtioConsoleSpec};
