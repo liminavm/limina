@@ -21,6 +21,8 @@
 //! - **The compositor.** gnome-shell maps the system's libgallium on both sides, since glvnd
 //!   initialises every vendor; only the transport's side also maps ours.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 
 use crate::Guest;
@@ -83,6 +85,14 @@ impl Stack {
             .ssh_exec("sudo dmesg | grep -c 'limina extension:' || true")?
             .trim()
             != "0";
+        // gnome-shell maps GBM and the Vulkan drivers before glvnd loads an EGL vendor, so a
+        // shell just started can show ours half-loaded. Wait for any vendor (ours or the
+        // distro's) so the snapshot below is the settled one; a shell that never loads one is
+        // read as it stands, and the caller's assertion says what was missing.
+        let _ = g.ssh_poll(
+            "p=$(pgrep -u 1000 -xo gnome-shell) && grep -q '/libEGL_[^ ]*\\.so' /proc/$p/maps",
+            Duration::from_secs(60),
+        );
         let shell_maps = g
             .ssh_exec(
                 "p=$(pgrep -u 1000 -xo gnome-shell) && grep -o \
