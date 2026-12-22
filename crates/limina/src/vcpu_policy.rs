@@ -481,17 +481,32 @@ mod tests {
     /// in the wrong unit it came out 41.7x low on Apple silicon and the host signal never fired.
     #[test]
     fn process_cpu_time_measures_the_cpu_a_process_burned() {
+        // The kernel's own clock for the same quantity, in nanoseconds. Wall time would not do: a
+        // loaded machine gives a spinning thread as little of it as it likes.
+        let clock = || {
+            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) },
+                0
+            );
+            Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+        };
+        let slack = Duration::from_millis(20);
         let pid = std::process::id() as libc::pid_t;
+
+        let outer = clock();
         let before = process_cpu_time(pid).unwrap();
-        let start = Instant::now();
+        let inner = clock();
         let mut x = 0u64;
-        while start.elapsed() < Duration::from_millis(300) {
+        while clock() - inner < Duration::from_millis(300) {
             x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
         }
+        let least = clock() - inner;
         let burned = process_cpu_time(pid).unwrap() - before;
+        let most = clock() - outer;
         assert!(
-            burned >= Duration::from_millis(200) && burned < Duration::from_secs(2),
-            "300 ms of spinning read as {burned:?}"
+            burned + slack >= least && burned <= most + slack,
+            "{least:?} to {most:?} of CPU read as {burned:?}"
         );
     }
 
