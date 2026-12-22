@@ -178,6 +178,11 @@ ComputeContext, so the previous tenant of an address sharing its context is norm
 The route every crashing copy took is unchanged: `kk_CmdCopyBufferToImage2` →
 `cs_get_compute(cmd, true)`, the pre_gfx slot.
 
+**A new macOS turns the canary off.** It arms only on the driver builds in `limina_ctx_known`, and
+prints `pass-state canary OFF (driver build not listed)` once at start on any other. The crash in
+`resume-2026-12-22/` happened on such a build (macOS 27.0.1), so its zero counters say nothing about
+the context. Re-measure the offset and add the UUID after each macOS update.
+
 ### Guard liveness, and what pacing it wrong looked like
 
 `[LIMINA-ALLOC-POOL] … encoder guard:` carries, every report, the checks performed, the count that
