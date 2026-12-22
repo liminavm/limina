@@ -1349,6 +1349,7 @@ fn free_sample(
             grab_enabled,
             buttons_down,
             menu_open: menu_open(),
+            title_bar_out: super::windows::title_bar_out().is_some(),
             click,
         },
         hit_slot,

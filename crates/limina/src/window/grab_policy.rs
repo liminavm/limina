@@ -730,6 +730,9 @@ pub(crate) struct Free {
     /// A macOS menu is open and tracking. The first click anywhere else belongs to macOS —
     /// it dismisses the menu — and says nothing about the guest either way.
     pub menu_open: bool,
+    /// macOS has the window's title bar out over the guest. It puts it away when it sees the
+    /// pointer leave, and it sees nothing of a captured one.
+    pub title_bar_out: bool,
 }
 
 /// What the free path owes this event.
@@ -875,6 +878,7 @@ pub(crate) fn free_step(
     // stranded — without the user having clicked anything at all.
     if !st.user_released
         && !s.menu_open
+        && !s.title_bar_out
         && fit::may_regrab(s.pos, s.fit, out.inside_for, s.buttons_down)
         && on_guest()
         && !capture_live()
@@ -1249,6 +1253,7 @@ mod tests {
             buttons_down: false,
             click: false,
             menu_open: false,
+            title_bar_out: false,
         }
     }
 
@@ -1813,6 +1818,24 @@ mod tests {
         assert_eq!(primary_facts(&[a, b]), b);
     }
 
+    /// Taken while the title bar was out, the pointer was parked where macOS never saw it leave
+    /// the bar, and the bar stayed over the guest.
+    #[test]
+    fn the_regrab_waits_for_the_title_bar_to_go_away() {
+        let mut st = GrabState::default();
+        let t0 = Instant::now();
+        let deep = (700.0, 400.0);
+        for ms in [0, 400, 800] {
+            let s = Free {
+                title_bar_out: true,
+                ..free(deep, t0 + Duration::from_millis(ms))
+            };
+            assert!(!free_step(&mut st, &s, || true).grab);
+        }
+        let s = free(deep, t0 + Duration::from_millis(900));
+        assert!(free_step(&mut st, &s, || true).grab);
+    }
+
     #[test]
     fn the_regrab_waits_for_the_dwell_deep_inside() {
         let mut st = GrabState::default();
@@ -2374,6 +2397,7 @@ mod every_sequence {
                 buttons_down: self.button,
                 click,
                 menu_open: self.menu,
+                title_bar_out: false,
             };
             let (in_front, screenshot) = (self.macos_in_front, self.screenshot);
             let got = free_step(&mut self.st, &s, || !in_front, || screenshot).grab;

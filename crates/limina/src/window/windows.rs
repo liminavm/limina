@@ -29,12 +29,17 @@ use std::sync::mpsc::SyncSender;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBackingStoreType, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSMenu, NSScreen, NSTrackingArea, NSTrackingAreaOptions,
+    NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_core_foundation::CFRetained;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString};
+use objc2_core_graphics::{
+    CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowAlpha, kCGWindowBounds,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_io_surface::{IOSurfaceLookup, IOSurfaceRef};
 
 use super::present::{AckMsg, MAX_SCANOUTS, Shared, SurfaceMap};
@@ -102,6 +107,109 @@ thread_local! {
 /// Whether `slot`'s secondary window currently claims its panel's housing band.
 pub(crate) fn band_active(slot: usize) -> bool {
     BAND_ACTIVE.with(|m| m.borrow().get(&slot).copied().unwrap_or(false))
+}
+
+thread_local! {
+    /// The slot whose fullscreen window has its title bar out over the guest, read by
+    /// [`GuestWindows::apply`] every tick.
+    static TITLE_BAR_OUT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The slot whose title bar macOS has out over the fullscreen guest, if any.
+pub(crate) fn title_bar_out() -> Option<usize> {
+    TITLE_BAR_OUT.with(Cell::get)
+}
+
+/// Find the slot whose title bar is out ([`title_bar_out`]).
+///
+/// In fullscreen AppKit keeps a window's title bar in a window of its own, parked just above the
+/// content and slid down over it for as long as the pointer uses it. The menu bar is no stand-in
+/// for it: `NSMenu::menuBarVisible` turns false when the pointer steps from the menu bar down
+/// onto the title bar, with the title bar still out. Nor is that window's `frame`, which stays at
+/// the parked position throughout: the window server does the sliding, so the server is asked.
+fn observe_title_bar(mtm: MainThreadMarker) -> Option<usize> {
+    // The two come out together, so the server is only asked once the menu bar is.
+    if !NSMenu::menuBarVisible(mtm) && title_bar_out().is_none() {
+        return None;
+    }
+    let guests: Vec<(usize, NSRect)> = SLOT_WINDOWS.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|(_, w)| w.styleMask().contains(NSWindowStyleMask::FullScreen))
+            .filter_map(|(&slot, w)| {
+                let v = w.contentView()?;
+                Some((
+                    slot,
+                    w.convertRectToScreen(v.convertRect_toView(v.bounds(), None)),
+                ))
+            })
+            .collect()
+    });
+    if guests.is_empty() {
+        return None;
+    }
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        // `contains`: a window something observes has its class renamed.
+        .filter(|w| {
+            let class = w.class().name().to_string_lossy();
+            w.isVisible() && class.contains("NSToolbarFullScreenWindow")
+        })
+        .filter_map(|w| server_frame(w.windowNumber()))
+        .find_map(|bar| {
+            guests
+                .iter()
+                .find(|(_, content)| covers_top(bar, *content))
+                .map(|(slot, _)| *slot)
+        })
+}
+
+/// Where the window server has `window` now, in screen coordinates. `None` for one it draws fully
+/// transparent: AppKit leaves a secondary's title bar lying over the content that way.
+fn server_frame(window: isize) -> Option<NSRect> {
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionIncludingWindow,
+        u32::try_from(window).ok()?,
+    )?;
+    // SAFETY: the window list is a CFArray of CFDictionary, toll-free bridged to these, and its
+    // keys are CFStrings.
+    let (windows, bounds, alpha) = unsafe {
+        (
+            &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>),
+            &*(kCGWindowBounds as *const CFString as *const NSString),
+            &*(kCGWindowAlpha as *const CFString as *const NSString),
+        )
+    };
+    let info = windows.firstObject()?;
+    let alpha = info.objectForKey(alpha)?.downcast::<NSNumber>().ok()?;
+    if alpha.as_f64() <= 0.0 {
+        return None;
+    }
+    let bounds = info.objectForKey(bounds)?;
+    let mut rect = NSRect::ZERO;
+    // SAFETY: `kCGWindowBounds` is documented as a dictionary this function reads, and `rect`
+    // outlives the call.
+    let read = unsafe {
+        CGRectMakeWithDictionaryRepresentation(
+            Some(&*(&*bounds as *const AnyObject as *const CFDictionary)),
+            &mut rect,
+        )
+    };
+    // The server's origin is the main display's top left; AppKit's is its bottom left.
+    let h = CGDisplayBounds(CGMainDisplayID()).size.height;
+    rect.origin.y = h - rect.origin.y - rect.size.height;
+    read.then_some(rect)
+}
+
+/// Whether a title bar at `bar` reaches down over a fullscreen window's `content`, both in screen
+/// coordinates. Parked, it only touches the content's top edge.
+fn covers_top(bar: NSRect, content: NSRect) -> bool {
+    let top = content.origin.y + content.size.height;
+    bar.origin.x < content.origin.x + content.size.width
+        && content.origin.x < bar.origin.x + bar.size.width
+        && bar.origin.y < top - 1.0
+        && bar.origin.y + bar.size.height > content.origin.y
 }
 
 /// The guest display a window is showing, or `None` if it is not a guest window's (every
@@ -444,7 +552,8 @@ impl PrimaryDisplay {
         self.core.overlay.reconcile(
             &self.core.window,
             notch,
-            self.reveal.load(Ordering::Relaxed),
+            self.reveal.load(Ordering::Relaxed)
+                || title_bar_out() == Some(self.slot.get() as usize),
         );
         // Native fullscreen is the only state that reveals what AppKit's own housing inset
         // actually costs; record it so `avoid` can size the guest to the point. The
@@ -961,6 +1070,7 @@ impl GuestWindows {
         // (park machinery, close policy) — on a dead worker it stays up showing its last
         // frame, it is never this pass's to open or close.
         self.primary.register();
+        TITLE_BAR_OUT.with(|t| t.set(observe_title_bar(mtm)));
         self.primary.reconcile(notch);
         self.primary.refit(mode);
         self.primary.core.finish_copy(ack_tx);
@@ -1073,7 +1183,11 @@ impl GuestWindows {
             // The strip overlay first — it decides whether the guest owns the housing band,
             // and therefore what box the refit computes against (the primary orders these the
             // same way for the same reason).
-            entry.reconcile_extend(slot, notch, reveal_ask == Some(slot));
+            entry.reconcile_extend(
+                slot,
+                notch,
+                reveal_ask == Some(slot) || title_bar_out() == Some(slot),
+            );
             // Every tick, whatever the state: a native Space resizes the view when its
             // animation completes (ticks after the restyle ran), a layout pass resets a
             // layer-hosting view's layer without a word, and a floating window is Resizable —
@@ -1679,7 +1793,8 @@ impl SecondaryWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{DarkSlot, Fate, slot_fate};
+    use super::{DarkSlot, Fate, covers_top, slot_fate};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use std::time::{Duration, Instant};
 
     /// Two panels, both dark on the way into a suspend: the second showed the first's picture,
@@ -1722,6 +1837,19 @@ mod tests {
         let mut d = DarkSlot::default();
         assert!(d.keeps_own(false, false, true, t0));
         assert!(!d.keeps_own(false, true, false, t0));
+    }
+
+    /// The frames measured on the built-in display: 949 pt of content below the housing, and the
+    /// title bar's window parked above it, on its way down, and out.
+    #[test]
+    fn a_title_bar_is_out_once_it_covers_the_content() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let content = rect(-1512.0, -289.0, 1512.0, 949.0);
+        assert!(!covers_top(rect(-1512.0, 660.0, 1512.0, 52.0), content));
+        assert!(covers_top(rect(-1512.0, 640.0, 1512.0, 52.0), content));
+        assert!(covers_top(rect(-1512.0, 608.0, 1512.0, 52.0), content));
+        // The other display's.
+        assert!(!covers_top(rect(0.0, 608.0, 2560.0, 52.0), content));
     }
 
     /// The gdm handover, and every modeset before it: the guest disables the scanout and

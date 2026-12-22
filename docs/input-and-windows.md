@@ -540,6 +540,16 @@ that channel open — but it is worth doing for the ungranted first run regardle
   never fires. The pill opens a **menu, never a popover**: the input monitor forwards every event
   over the guest's picture to the guest, and a menu's tracking loop is the one thing it never sees.
 
+- **While macOS has a title bar out over the guest, the strip stays down and the pointer is not
+  re-grabbed by the dwell** (`windows::title_bar_out`). The menu bar cannot stand in for the title
+  bar: `NSMenu::menuBarVisible` turns false when the pointer steps from the menu bar down onto the
+  title bar, and a strip that came back then covered the menu bar's band with the title bar still
+  over the guest. A grab taken then keeps the title bar out for good, because macOS puts it away
+  when it sees the pointer leave and it sees nothing of a captured one. The title bar is a window of
+  its own in our process (`NSToolbarFullScreenWindow`), and only the window server knows where it
+  is: its `frame` stays at the parked position while the server slides it. A
+  secondary's lies over the content fully transparent, which does not count as out.
+
 ## 6b. The modifier row
 
 The Mac's bottom row is Ctrl / Option / Command and a PC's is Ctrl / Super / Alt, so **Option sits

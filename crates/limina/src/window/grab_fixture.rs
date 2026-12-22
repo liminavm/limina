@@ -216,6 +216,7 @@ fn the_hidden_seam_trace_replays_to_a_release_through_the_seam() {
                     click: false,
                     // The recording has no menu open; the trace would carry no click anyway.
                     menu_open: false,
+                    title_bar_out: false,
                 };
                 // The recording is a pointer over guest content throughout — the episode is
                 // about the grab, not about macOS chrome.
