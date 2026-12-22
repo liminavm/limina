@@ -25,9 +25,9 @@ re-derives the commit counts.
 | imago | 1 | `478898b` (0.2.6+18) | gitlab.com |
 | mutter | RETIRED | — | series removed 2026-08-03 (own compositor) |
 | virglrenderer (C; pinned by virglrs) | 181 C-tree (616 with the Rust rewrite) | upstream main `aafa9bd2` | gitlab.fd.o (Anubis) |
-| libkrun | 347 | `abe0a0f6` | github.com/libkrun/libkrun |
+| libkrun | 355 | `35010041` (2.0.0) | github.com/libkrun/libkrun |
 | mlx | 2 | `ml-explore/mlx` main `dc5ea6e` | github.com/ml-explore/mlx |
-| **total** | **705** | | |
+| **total** | **713** | | |
 
 **Superseded since 2026-08-03 (per-series detail in each file):**
 
