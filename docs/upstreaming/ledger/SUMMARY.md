@@ -20,9 +20,9 @@ re-derives the commit counts.
 | series | commits | base | tracker |
 |---|---|---|---|
 | linux | 3 | `v7.3.5` (`gregkh/linux` stable mirror) | lore.kernel.org |
-| kosmickrisp (host KK, `limina-kk`) | 142 | mesa main `3bce06a0` | gitlab.fd.o (Anubis) |
-| kosmickrisp-guest (`metal-native-context`; KK bridge + guest venus/virgl/zink fixes) | 29 | `limina-kk` pin `2b27e76a` | gitlab.fd.o (Anubis) |
-| imago | 1 | `ff96e18` (0.2.6) | gitlab.com |
+| kosmickrisp (host KK, `limina-kk`) | 143 | mesa main `3be3a5b0` | gitlab.fd.o (Anubis) |
+| kosmickrisp-guest (`metal-native-context`; KK bridge + guest venus/virgl/zink fixes) | 28 | `limina-kk` pin `d847212e` | gitlab.fd.o (Anubis) |
+| imago | 1 | `478898b` (0.2.6+18) | gitlab.com |
 | mutter | RETIRED | — | series removed 2026-08-03 (own compositor) |
 | virglrenderer (C; pinned by virglrs) | 181 C-tree (616 with the Rust rewrite) | upstream main `aafa9bd2` | gitlab.fd.o (Anubis) |
 | libkrun | 347 | `abe0a0f6` | github.com/libkrun/libkrun |

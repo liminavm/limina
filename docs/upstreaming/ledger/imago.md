@@ -1,9 +1,10 @@
 <!-- ledger-check: dep=imago -->
 # imago — patch-audit ledger
 
-1 patch; `UPSTREAM_BASE` = upstream `main` `ff96e18` (release 0.2.6, 2026-10-16), the fork's
-`main` since the 2026-11-02 rebase; branch `limina` is pinned at `efbae12`. The pre-rebase tip is
-tag `pre-rebase-2026-11-02` (`7f4ffb3`, on `6258f51`), the one before it `pre-rebase-2026-10-14`.
+1 patch; `UPSTREAM_BASE` = upstream `main` `478898b` (0.2.6 plus 18 commits), the fork's `main`
+since the 2026-12-22 rebase; branch `limina` is pinned at `b493b29`. The pre-rebase tip is tag
+`pre-rebase-2026-12-22` (`efbae12`, on `ff96e18`); the ones before it are `pre-rebase-2026-11-02`
+and `pre-rebase-2026-10-14`.
 Schema + protocol: `README.md`.
 Rows are keyed by SUBJECT; ordinals are informational and drift on re-export.
 
@@ -17,7 +18,7 @@ The local `third_party/imago` is a clone of the fork pinned by `third_party/mani
 
 | ord | subject | files | diag | need | checked | issue | mr | sec | fold | tier | disp | notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0001 | limina: retry transient EFAULT on the guest-buffer data path | `src/file.rs` |  | needed | c7bb559 (0.2.5) | n/a | n/a | no | standalone | host | carry | the EFAULT window is created by limina's own ledger-settling sweep (the worker briefly revokes its mapping of guest RAM); a generic retry is not something upstream needs. 2026-10-16 audit: conflicts with upstream 0.2.6 `ff96e18` in `src/file.rs` (`git merge-tree`) |
+| 0001 | limina: retry transient EFAULT on the guest-buffer data path | `src/file.rs` |  | needed | c7bb559 (0.2.5) | n/a | n/a | no | standalone | host | carry | the EFAULT window is created by limina's own ledger-settling sweep (the worker briefly revokes its mapping of guest RAM); a generic retry is not something upstream needs. Upstream's alignment probing reads its own buffers through plain `while_eintr`, which the retry leaves alone; limina opens no disk with direct I/O, so it does not run |
 
 ## Findings
 

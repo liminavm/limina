@@ -42,8 +42,8 @@ rev = "5f893b2aadcca3237712308f165493015c3fa07d"
 repo = "https://github.com/liminavm/imago.git"
 upstream = "https://gitlab.com/hreitz/imago.git"
 branch = "limina"
-rev = "efbae123aca5493d96912045bd48feca663f6ff7"
-base = "ff96e18ce872bb3dec4f1f2d178fc41dc89d3bf6"
+rev = "b493b2957659de43867c32765b44ddba933213c3"
+base = "478898bc9e6f489cd33f6a5104025a1e2f23b1fc"
 
 # The HOST KosmicKrisp / zink-on-KK Mesa. NOT vendored by `cargo xtask vendor`: this tree lives at
 # /Volumes/mesa-cs/mesa on a case-sensitive sparse image (scripts/ensure-mesa-cs.sh), because Mesa
@@ -53,8 +53,8 @@ base = "ff96e18ce872bb3dec4f1f2d178fc41dc89d3bf6"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "limina-kk"
-rev = "544c046482949a47af927c5161a8eba66196059c"
-base = "544f104df087d85b9d1aec1d0fd6b5c26f01cf68"
+rev = "d847212e97b4c07923d9e54c4240db826636555d"
+base = "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
 tree = "/Volumes/mesa-cs/mesa"
 
 # limina's guest GPU drivers (the vendor build, -Dlimina-vendor=true): KosmicKrisp on the
@@ -66,8 +66,8 @@ tree = "/Volumes/mesa-cs/mesa"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "metal-native-context"
-rev = "c1dfb57a55a96de0beb2555a40c020974dceb14a"
-base = "544c046482949a47af927c5161a8eba66196059c"
+rev = "9c4b6c71633f1bba36d3d56720afacbcf201c328"
+base = "d847212e97b4c07923d9e54c4240db826636555d"
 tree = "/Volumes/mesa-cs/mesa-metal-guest"
 
 # The host GPU renderer, consumed by rutabaga as a Rust crate — nothing here is loaded at
