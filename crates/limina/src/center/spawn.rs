@@ -41,6 +41,10 @@ const STARTUP_GRACE: Duration = Duration::from_secs(5);
 /// How much of the supervisor log to quote when a start dies early.
 const LOG_TAIL_LINES: usize = 12;
 
+/// How long a start waits for a disk someone holds before it says so. A worker that was killed
+/// takes some tens of milliseconds; another machine's disk is not coming free.
+const JUST_STOPPED: Duration = Duration::from_secs(2);
+
 /// Spawn `limina start <bundle>` as a detached child. Its own process group so a
 /// terminal Ctrl-C on the center never reaches it; stdout/stderr to the bundle's
 /// `logs/supervisor.log` (rotated per run, `logrot::GENERATIONS` deep — the boot worth
@@ -52,11 +56,17 @@ const LOG_TAIL_LINES: usize = 12;
 ///
 /// Its window comes up in front of every application's: someone just asked for it here, perhaps
 /// from the menu-bar icon with another application in front.
+///
+/// Blocking (it looks at every disk, and one on a volume that has gone away can take seconds to
+/// answer): never on the AppKit main thread.
 pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let cfg = bundle
         .load()
         .with_context(|| format!("reading {}'s definition", bundle.dir_name()))?;
     let name = bundle.display_name(&cfg);
+    // A machine forced to stop a moment ago holds its disks a little longer than it seems to run.
+    let disks = preflight::writable_disks(bundle, &cfg);
+    runtime::wait_for_disks(&name, &disks, JUST_STOPPED);
     preflight::check(bundle, &cfg, Depth::Full)
         .ensure_startable()
         .with_context(|| format!("{name} cannot start"))?;
@@ -157,7 +167,8 @@ fn known_cause(log: &str) -> Option<&'static str> {
     None
 }
 
-/// Ask a running VM to stop (the graceful ladder); `force` skips the grace.
+/// Ask a running VM to stop (the graceful ladder); `force` skips the grace, and blocks for up to a
+/// second while it does: never on the AppKit main thread.
 pub fn stop_vm(bundle: &VmBundle, force: bool) -> Result<()> {
     match runtime::status(bundle) {
         runtime::VmStatus::Running { pid } => runtime::signal_stop(pid, force),
@@ -165,17 +176,25 @@ pub fn stop_vm(bundle: &VmBundle, force: bool) -> Result<()> {
     }
 }
 
-/// Reset = force stop, wait for the flock to release, start fresh. Blocking (up to
-/// ~30 s if the supervisor is wedged) — call from a background thread, not the
+/// Reset = force stop, wait for the flock to release, start fresh: a session suspended in the
+/// machine's window goes too, or the start would bring back what the reset was to be rid of.
+/// Blocking (up to ~30 s if the supervisor is wedged) — call from a background thread, not the
 /// AppKit main thread.
 pub fn reset_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
+    stop_for_good(bundle)?;
+    start_vm(bundle, errors)
+}
+
+/// Force the machine to stop, and leave no session of it to resume.
+fn stop_for_good(bundle: &VmBundle) -> Result<()> {
     stop_vm(bundle, true)?;
     anyhow::ensure!(
         runtime::wait_stopped(bundle, Duration::from_secs(30)),
         "{} did not stop within 30s; not restarting",
         bundle.shown_name()
     );
-    start_vm(bundle, errors)
+    bundle.discard_suspend()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -314,5 +333,55 @@ mod tests {
                    ones it was suspended with (suspended with virtio-input @0xa009000 irq 48)\n";
         let hint = known_cause(log).expect("a refused resume must be recognised");
         assert!(hint.contains("--discard-suspend"), "{hint}");
+    }
+
+    /// A reset starts the guest over. A session suspended in the machine's window is on disk, and
+    /// the start after the stop would resume it.
+    #[test]
+    fn a_reset_leaves_no_session_to_resume() {
+        let lib = scratch_library("spawn-reset");
+        let bundle = create(&basic_opts("Parked"), &lib).unwrap();
+        std::fs::create_dir_all(bundle.run_dir()).unwrap();
+        std::fs::write(bundle.snapshot_bin(), b"a session").unwrap();
+        stop_for_good(&bundle).unwrap();
+        assert!(!bundle.snapshot_bin().exists());
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// Force Stop, then Start: the worker of the run that ended holds the disk for as long as the
+    /// kernel takes to free the guest's memory.
+    #[test]
+    fn a_start_waits_for_the_disk_of_the_run_that_just_ended() {
+        use std::os::fd::AsRawFd;
+        let _g = env_lock();
+        let lib = scratch_library("spawn-held");
+        unsafe { std::env::set_var("LIMINA_VM_LIBRARY", &lib) };
+        let src = lib.join("seed.raw");
+        std::fs::write(&src, vec![0u8; 1024]).unwrap();
+        let mut opts = basic_opts("Held");
+        opts.disk = Some(src);
+        let bundle = create(&opts, &lib).unwrap();
+        let mut cfg = bundle.load().unwrap();
+        // What refuses the start once the disk is free, so that nothing is spawned.
+        cfg.boot.firmware = Some(lib.join("missing.fd"));
+        bundle.save(&cfg).unwrap();
+        let disk = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(bundle.resolve_path(&cfg.disks[0].path))
+            .unwrap();
+        // SAFETY: a valid fd for the call.
+        assert_eq!(unsafe { libc::flock(disk.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(disk);
+        });
+        let errors = ErrorSink::default();
+        let why = format!("{:#}", start_vm(&bundle, &errors).unwrap_err());
+        assert!(why.contains("missing.fd"), "{why}");
+        assert!(!why.contains("another running VM"), "{why}");
+        worker.join().unwrap();
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
     }
 }

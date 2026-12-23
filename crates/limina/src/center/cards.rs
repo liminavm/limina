@@ -10,6 +10,8 @@ use super::model::{Network, VmRow};
 /// state (an operation it started), the rest comes from the row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
+    /// Its definition cannot be read, and it is not running. One that runs is in the phase it is
+    /// in: it has still to be shown, and stopped.
     Broken,
     Busy,
     Stopping,
@@ -22,7 +24,7 @@ pub enum Phase {
 
 impl Phase {
     pub fn of(row: &VmRow, busy: bool, stopping: bool) -> Phase {
-        if row.broken {
+        if row.broken && !row.running {
             Phase::Broken
         } else if busy {
             Phase::Busy
@@ -48,6 +50,51 @@ impl Phase {
             Phase::Running => "Running",
             Phase::Parked | Phase::Suspended => "Suspended",
             Phase::Stopped => "Stopped",
+        }
+    }
+}
+
+/// What a user can ask for on a machine, from its card, its menus or its details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    ShowWindow,
+    Start,
+    /// What a double click does.
+    Open,
+    Suspend,
+    ShutDown,
+    ForceStop,
+    Reset,
+    DiscardSuspend,
+    CopySsh,
+    MoveSsh,
+    Settings,
+    ShowInFinder,
+    Delete,
+}
+
+impl Action {
+    /// Whether it applies to `row`, which is in `phase`.
+    pub fn allowed(self, row: &VmRow, phase: Phase) -> bool {
+        let live = matches!(phase, Phase::Running | Phase::Parked | Phase::Stopping);
+        let at_rest = matches!(phase, Phase::Stopped | Phase::Suspended);
+        match self {
+            Action::ShowWindow => live && row.windowed,
+            Action::Start => at_rest && row.blocked.is_none(),
+            Action::Open => {
+                Action::ShowWindow.allowed(row, phase) || Action::Start.allowed(row, phase)
+            }
+            Action::Suspend => phase == Phase::Running,
+            Action::ShutDown => matches!(phase, Phase::Running | Phase::Parked),
+            Action::ForceStop => live,
+            // A reset starts it again, which takes a definition.
+            Action::Reset => live && !row.broken,
+            Action::DiscardSuspend => phase == Phase::Suspended,
+            Action::CopySsh => row.ssh.as_deref().is_some_and(|s| s.starts_with("ssh ")),
+            Action::MoveSsh => live && row.forward,
+            Action::Settings => !row.broken && phase != Phase::Busy,
+            Action::ShowInFinder => true,
+            Action::Delete => at_rest || phase == Phase::Broken,
         }
     }
 }
@@ -357,6 +404,121 @@ pub fn mac_memory() -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table in `docs/ui-test-plan.md` A6: what each state of a machine offers.
+    #[test]
+    fn each_state_offers_what_can_be_done_in_it() {
+        use Action::*;
+        let all = [
+            ShowWindow,
+            Start,
+            Open,
+            Suspend,
+            ShutDown,
+            ForceStop,
+            Reset,
+            DiscardSuspend,
+            CopySsh,
+            MoveSsh,
+            Settings,
+            ShowInFinder,
+            Delete,
+        ];
+        let offers = |row: &VmRow, busy: bool, stopping: bool| -> Vec<Action> {
+            let phase = Phase::of(row, busy, stopping);
+            all.into_iter().filter(|a| a.allowed(row, phase)).collect()
+        };
+        let row = VmRow::for_test;
+        let running = || VmRow {
+            running: true,
+            windowed: true,
+            forward: true,
+            ..row()
+        };
+        let live = [
+            ShowWindow,
+            Open,
+            Suspend,
+            ShutDown,
+            ForceStop,
+            Reset,
+            MoveSsh,
+            Settings,
+            ShowInFinder,
+        ];
+        assert_eq!(offers(&running(), false, false), live);
+        assert_eq!(
+            offers(
+                &VmRow {
+                    parked: true,
+                    ..running()
+                },
+                false,
+                false
+            ),
+            live.into_iter()
+                .filter(|a| *a != Suspend)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            offers(&running(), false, true),
+            [
+                ShowWindow,
+                Open,
+                ForceStop,
+                Reset,
+                MoveSsh,
+                Settings,
+                ShowInFinder
+            ]
+        );
+        assert_eq!(offers(&running(), true, false), [ShowInFinder]);
+        assert_eq!(
+            offers(&row(), false, false),
+            [Start, Open, Settings, ShowInFinder, Delete]
+        );
+        assert_eq!(
+            offers(
+                &VmRow {
+                    suspended: true,
+                    ..row()
+                },
+                false,
+                false
+            ),
+            [Start, Open, DiscardSuspend, Settings, ShowInFinder, Delete]
+        );
+        let blocked = || Some("the disk is missing".to_string());
+        assert_eq!(
+            offers(
+                &VmRow {
+                    blocked: blocked(),
+                    ..row()
+                },
+                false,
+                false
+            ),
+            [Settings, ShowInFinder, Delete]
+        );
+        // Unreadable, at rest and running: the second is a guest someone is using.
+        let broken = |of: VmRow| VmRow {
+            broken: true,
+            blocked: blocked(),
+            ..of
+        };
+        assert_eq!(offers(&broken(row()), false, false), [ShowInFinder, Delete]);
+        assert_eq!(
+            offers(
+                &broken(VmRow {
+                    forward: false,
+                    ..running()
+                }),
+                false,
+                false
+            ),
+            [ShowWindow, Open, Suspend, ShutDown, ForceStop, ShowInFinder]
+        );
+    }
 
     #[test]
     fn the_configuration_is_compute_then_the_rest() {

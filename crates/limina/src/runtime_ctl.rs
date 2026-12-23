@@ -10,6 +10,7 @@
 //! > info
 //! < ssh-port 2223
 //! < parked no
+//! < window yes
 //! < address 192.168.64.7
 //! < ok
 //! > ssh-port 2300
@@ -47,7 +48,7 @@
 //!
 //! `ssh-port none` means the VM has no network with a forward, or it is not up yet. `parked yes`
 //! means the guest is suspended and its window is waiting for a play click: the supervisor is
-//! still up, but there is no worker behind it. After `watch`
+//! still up, but there is no worker behind it. `window` says whether the run has one at all. After `watch`
 //! the connection carries only those pushed lines, so a watcher that also wants to change
 //! something opens a second connection. The control center keeps one watch open per running VM
 //! (`center::live`); `limina ssh-port` is the command-line client.
@@ -113,6 +114,9 @@ static NET_CONTROL: Mutex<Option<Endpoint>> = Mutex::new(None);
 
 /// The window is parked on a suspended guest (no worker until the play click).
 static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run has a window.
+static WINDOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The address the guest's NIC holds, as the worker last reported it.
 static ADDRESS: Mutex<GuestAddress> = Mutex::new(GuestAddress::None);
@@ -275,6 +279,8 @@ pub struct Info {
     /// The guest is suspended and the supervisor's window is parked on it. A supervisor too old
     /// to say reads as not parked.
     pub parked: bool,
+    /// Whether the run has a window. A supervisor too old to say reads as none.
+    pub windowed: bool,
     /// The address the guest's NIC holds. A supervisor too old to say reads as none.
     pub address: GuestAddress,
     /// What it costs the Mac; `None` without a worker, or from a supervisor too old to say.
@@ -286,6 +292,7 @@ impl Info {
         Info {
             ssh_port: lock(&FORWARD).as_ref().map(SshForward::port),
             parked: PARKED.load(std::sync::atomic::Ordering::SeqCst),
+            windowed: WINDOWED.load(std::sync::atomic::Ordering::SeqCst),
             address: lock(&ADDRESS).clone(),
             usage: *lock(&USAGE),
         }
@@ -298,6 +305,7 @@ impl Info {
                 None => "ssh-port none".into(),
             },
             format!("parked {}", if self.parked { "yes" } else { "no" }),
+            format!("window {}", if self.windowed { "yes" } else { "no" }),
             format!("address {}", self.address.word()),
         ];
         if let Some(u) = self.usage {
@@ -320,6 +328,8 @@ impl Info {
             self.ssh_port = v.trim().parse().ok();
         } else if let Some(v) = line.strip_prefix("parked ") {
             self.parked = v.trim() == "yes";
+        } else if let Some(v) = line.strip_prefix("window ") {
+            self.windowed = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("address ") {
             self.address = GuestAddress::parse(v);
         } else if let Some(v) = line.strip_prefix("mem-held-mib ") {
@@ -569,6 +579,11 @@ fn cpu_permille(used: Duration, over: Duration, cores: u32) -> u32 {
     ((used.as_secs_f64() / wall) * 1000.0)
         .round()
         .clamp(0.0, 1000.0) as u32
+}
+
+/// Say that this run has a window. Before anything can ask.
+pub fn set_windowed() {
+    WINDOWED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Publish whether the window is parked on a suspended guest (and tell every watcher).
@@ -1078,18 +1093,21 @@ pub(crate) mod tests {
             Info {
                 ssh_port: Some(2223),
                 parked: false,
+                windowed: false,
                 address: GuestAddress::At(Ipv4Addr::new(192, 168, 13, 77)),
                 usage: None,
             },
             Info {
                 ssh_port: None,
                 parked: true,
+                windowed: true,
                 address: GuestAddress::None,
                 usage: None,
             },
             Info {
                 ssh_port: None,
                 parked: false,
+                windowed: false,
                 address: GuestAddress::Failed(
                     "vmnet_start_interface failed with VMNET_NOT_AUTHORIZED (1010)".into(),
                 ),

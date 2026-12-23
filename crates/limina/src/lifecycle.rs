@@ -232,7 +232,7 @@ fn state_exited(stat: &str) -> bool {
 }
 
 /// `limina stop` for the supervisor `pid` of a run without a bundle: signal it, wait up to
-/// `timeout` for it to exit, and say how it went. `what` is how the user named the run.
+/// `timeout` for it to exit. `what` is how the user named the run.
 pub fn stop_pid(pid: i32, what: &str, force: bool, timeout: Duration) -> Result<()> {
     crate::vmlib::runtime::signal_stop(pid, force)?;
     let deadline = Instant::now() + timeout;
@@ -249,7 +249,6 @@ pub fn stop_pid(pid: i32, what: &str, force: bool, timeout: Duration) -> Result<
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    println!("{what} stopped");
     Ok(())
 }
 

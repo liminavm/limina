@@ -158,7 +158,12 @@ pub fn signal_suspend(pid: i32) -> Result<()> {
 /// splash first), and a caller acting on "suspended" — the control center showing it, a
 /// `limina start` taking the run lock — would otherwise meet a VM that still reads as running.
 /// A supervisor that does neither within [`SETTLE_GRACE`] is left to it: the suspend landed.
+///
+/// One already parked is suspended: there is no worker behind it to ask.
 pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
+    if is_parked(pid) {
+        return Ok(());
+    }
     // A snapshot already on disk before the request must not read as this suspend's success.
     let before = suspend_stamp(bundle);
     signal_suspend(pid)?;
@@ -172,12 +177,7 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
         let expired = std::time::Instant::now() >= deadline;
         let settled = landed && {
             let since = *landed_at.get_or_insert_with(std::time::Instant::now);
-            !running
-                || since.elapsed() >= SETTLE_GRACE
-                || u32::try_from(pid)
-                    .ok()
-                    .and_then(|p| crate::runtime_ctl::identity(p).ok())
-                    .is_some_and(|i| i.parked)
+            !running || since.elapsed() >= SETTLE_GRACE || is_parked(pid)
         };
         match suspend_verdict(landed, running, settled, expired) {
             SuspendVerdict::Suspended => return Ok(()),
@@ -196,23 +196,37 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
     }
 }
 
-/// What a suspend's wait concludes from one look at a managed VM. Pure so the order is pinned:
-/// a recorded suspend wins over everything, because the supervisor may well still be running
-/// (a windowed one keeps its window after a suspend) or may have exited a moment ago.
+/// Whether the supervisor `pid` waits in its window on a suspended guest.
+pub fn is_parked(pid: i32) -> bool {
+    u32::try_from(pid)
+        .ok()
+        .and_then(|p| crate::runtime_ctl::identity(p).ok())
+        .is_some_and(|i| i.parked)
+}
+
 /// How long [`suspend_and_wait`] waits, after the suspend lands, for the supervisor to exit or
 /// park. A windowed one takes about 1.6 s to save its splash and go.
-const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+pub const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq)]
-enum SuspendVerdict {
+pub enum SuspendVerdict {
     Suspended,
     StoppedWithout,
     NotSuspended,
     Wait,
 }
 
+/// What a suspend's wait concludes from one look at a VM. Pure so the order is pinned: a recorded
+/// suspend wins over everything, because the supervisor may well still be running (a windowed one
+/// keeps its window after a suspend) or may have exited a moment ago.
+///
 /// `settled`: the supervisor has exited, parked, or had its grace since the suspend landed.
-fn suspend_verdict(landed: bool, running: bool, settled: bool, expired: bool) -> SuspendVerdict {
+pub fn suspend_verdict(
+    landed: bool,
+    running: bool,
+    settled: bool,
+    expired: bool,
+) -> SuspendVerdict {
     match (landed, running, expired) {
         (true, _, _) if settled => SuspendVerdict::Suspended,
         (true, _, _) => SuspendVerdict::Wait,
@@ -231,7 +245,7 @@ fn suspend_stamp(bundle: &VmBundle) -> Option<std::time::SystemTime> {
 
 /// How long [`wait_stopped`] waits, once the supervisor is gone, for its worker to let go of the
 /// disks. Past it something else holds them, and whoever starts the machine next says so.
-const DISK_RELEASE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+pub const DISK_RELEASE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Wait until a bundle's machine stops or the timeout expires. Stopped means that it can be
 /// started again: a killed worker holds the disks a little longer than the supervisor holds the
@@ -249,25 +263,31 @@ pub fn wait_stopped(bundle: &VmBundle, timeout: std::time::Duration) -> bool {
     }
     // One that cannot be read names no disks to wait for.
     if let Ok(cfg) = bundle.load() {
-        let begun = std::time::Instant::now();
-        let mut held = false;
-        while super::preflight::a_disk_is_held(bundle, &cfg) {
-            held = true;
-            if begun.elapsed() >= DISK_RELEASE_GRACE {
-                log::warn!("{}: a disk is still in use", bundle.dir_name());
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        if held {
-            log::info!(
-                "{}: its worker let go of the disks {:?} after the supervisor went",
-                bundle.dir_name(),
-                begun.elapsed()
-            );
-        }
+        let disks = super::preflight::writable_disks(bundle, &cfg);
+        wait_for_disks(&bundle.dir_name(), &disks, DISK_RELEASE_GRACE);
     }
     true
+}
+
+/// Wait up to `grace` for whoever holds one of `disks` to let go of it: a worker does so a moment
+/// after its supervisor has gone. `what` names the machine for the log.
+pub fn wait_for_disks(what: &str, disks: &[PathBuf], grace: std::time::Duration) {
+    let begun = std::time::Instant::now();
+    let mut held = false;
+    while super::preflight::a_disk_is_held(disks) {
+        held = true;
+        if begun.elapsed() >= grace {
+            log::warn!("{what}: a disk is still in use");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if held {
+        log::info!(
+            "{what}: its worker let go of the disks {:?} after the supervisor went",
+            begun.elapsed()
+        );
+    }
 }
 
 /// Probe a bundle's run state via the flock (shared probe, immediately released).

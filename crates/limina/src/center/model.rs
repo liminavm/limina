@@ -67,6 +67,38 @@ pub struct VmRow {
     pub colour: usize,
 }
 
+#[cfg(test)]
+impl VmRow {
+    /// A stopped machine with nothing wrong with it.
+    pub fn for_test() -> Self {
+        VmRow {
+            bundle: bundle::VmBundle::new(std::path::Path::new("/lib/Fedora.liminavm")),
+            name: "Fedora".into(),
+            running: false,
+            pid: 0,
+            summary: String::new(),
+            disks: "root.raw (64 GB) · iso: fedora.iso".into(),
+            ssh: None,
+            forward: false,
+            broken: false,
+            trouble: None,
+            blocked: None,
+            suspended: false,
+            parked: false,
+            cpus: 4,
+            mem_max_mib: 12 * 1024,
+            windowed: true,
+            network: Network::Shared,
+            disk_capacity: 64 << 30,
+            disk_used: 41 << 30,
+            since: None,
+            usage: None,
+            thumbnail: None,
+            colour: 1,
+        }
+    }
+}
+
 /// How a VM is networked, as its card says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Network {
@@ -163,7 +195,8 @@ pub fn snapshot() -> Vec<VmRow> {
                         VmRow {
                             cpus: 0,
                             mem_max_mib: 0,
-                            windowed: false,
+                            // Not the definition's to say: the run's.
+                            windowed: live.as_ref().is_some_and(|i| i.windowed),
                             network: Network::None,
                             disk_capacity: 0,
                             disk_used: 0,

@@ -497,35 +497,16 @@ mod tests {
 
     fn row() -> VmRow {
         VmRow {
-            bundle: crate::vmlib::bundle::VmBundle::new(std::path::Path::new(
-                "/lib/Fedora.liminavm",
-            )),
-            name: "Fedora".into(),
             running: true,
             pid: 1,
-            summary: String::new(),
-            disks: "root.raw (64 GB) · iso: fedora.iso".into(),
             ssh: Some("ssh -p 2222 127.0.0.1".into()),
             forward: true,
-            broken: false,
-            trouble: None,
-            blocked: None,
-            suspended: false,
-            parked: false,
-            cpus: 4,
-            mem_max_mib: 12 * 1024,
-            windowed: true,
-            network: Network::Shared,
-            disk_capacity: 64 << 30,
-            disk_used: 41 << 30,
-            since: None,
             usage: Some(Usage {
                 held_mib: 5222,
                 in_use_mib: Some(3 * 1024),
                 cpu_permille: 70,
             }),
-            thumbnail: None,
-            colour: 1,
+            ..VmRow::for_test()
         }
     }
 

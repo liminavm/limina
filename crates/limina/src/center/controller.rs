@@ -61,7 +61,7 @@ use objc2_foundation::{
     NSTimer, NSURL, NSUserDefaults,
 };
 
-use super::cards::{self, Phase};
+use super::cards::{self, Action, Phase};
 use super::settings_window::SettingsWindow;
 use super::view::{self, Pick, Target};
 use super::{model, model::VmRow, overview, spawn};
@@ -264,10 +264,7 @@ define_class!(
                     continue;
                 }
                 if !vmlib::runtime::status(&bundle).is_running() {
-                    let errors = self.ivars().errors.clone();
-                    if let Err(e) = spawn::start_vm(&bundle, &errors) {
-                        self.alert("Could not start the VM", &format!("{e:#}"));
-                    }
+                    self.start(&bundle);
                 }
             }
             self.refresh(true);
@@ -315,7 +312,7 @@ define_class!(
         #[unsafe(method(startClicked:))]
         fn start_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
-                self.start(&row);
+                self.start(&row.bundle);
             }
         }
 
@@ -353,10 +350,13 @@ define_class!(
 
         #[unsafe(method(forceStopClicked:))]
         fn force_stop_clicked(&self, sender: &AnyObject) {
-            if let Some(row) = self.row_for(sender)
-                && let Err(e) = spawn::stop_vm(&row.bundle, true) {
-                    self.alert("Could not force-stop the VM", &format!("{e:#}"));
-                }
+            let Some(row) = self.row_for(sender) else { return };
+            self.work_on(&row.bundle, "Force-stopping", |bundle, _| {
+                spawn::stop_vm(bundle, true)?;
+                // Until it can be started again.
+                vmlib::runtime::wait_stopped(bundle, std::time::Duration::from_secs(5));
+                Ok(())
+            });
         }
 
         #[unsafe(method(resetClicked:))]
@@ -365,22 +365,7 @@ define_class!(
             if !self.confirm_reset(&row) {
                 return;
             }
-            let ivars = self.ivars();
-            ivars.busy.start(&row.bundle.path);
-            let busy = ivars.busy.clone();
-            let errors = ivars.errors.clone();
-            let bundle = row.bundle.clone();
-            // Blocking (stop + wait for the flock + start) — never on the main thread.
-            std::thread::spawn(move || {
-                if let Err(e) = spawn::reset_vm(&bundle, &errors) {
-                    errors
-                        .lock()
-                        .unwrap()
-                        .push(format!("Resetting {}: {e:#}", bundle.shown_name()));
-                }
-                busy.end(&bundle.path);
-            });
-            self.refresh(true);
+            self.work_on(&row.bundle, "Resetting", spawn::reset_vm);
         }
 
         #[unsafe(method(settingsClicked:))]
@@ -512,19 +497,11 @@ define_class!(
         #[unsafe(method(suspendClicked:))]
         fn suspend_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
-            let ivars = self.ivars();
-            ivars.busy.start(&row.bundle.path);
-            let busy = ivars.busy.clone();
-            let errors = ivars.errors.clone();
-            let (bundle, pid, name) = (row.bundle.clone(), row.pid, row.name.clone());
-            // Up to 75 s of waiting for the snapshot — never on the main thread.
-            std::thread::spawn(move || {
-                if let Err(e) = vmlib::runtime::suspend_and_wait(&bundle, pid) {
-                    errors.lock().unwrap().push(format!("Suspending {name}: {e:#}"));
-                }
-                busy.end(&bundle.path);
+            let pid = row.pid;
+            // Up to 75 s of waiting for the snapshot.
+            self.work_on(&row.bundle, "Suspending", move |bundle, _| {
+                vmlib::runtime::suspend_and_wait(bundle, pid)
             });
-            self.refresh(true);
         }
 
         #[unsafe(method(showCardsClicked:))]
@@ -743,6 +720,27 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("", "", ""),
     ("Move to Trash…", "deleteClicked:", "\u{8}"),
 ];
+
+/// The action a control's selector asks for on a machine, if it is one.
+fn action_of(selector: Sel) -> Option<Action> {
+    [
+        (sel!(showWindowClicked:), Action::ShowWindow),
+        (sel!(startClicked:), Action::Start),
+        (sel!(openClicked:), Action::Open),
+        (sel!(suspendClicked:), Action::Suspend),
+        (sel!(stopClicked:), Action::ShutDown),
+        (sel!(forceStopClicked:), Action::ForceStop),
+        (sel!(resetClicked:), Action::Reset),
+        (sel!(discardSuspendClicked:), Action::DiscardSuspend),
+        (sel!(copySshClicked:), Action::CopySsh),
+        (sel!(sshPortClicked:), Action::MoveSsh),
+        (sel!(settingsClicked:), Action::Settings),
+        (sel!(showInFinderClicked:), Action::ShowInFinder),
+        (sel!(deleteClicked:), Action::Delete),
+    ]
+    .into_iter()
+    .find_map(|(s, action)| (s == selector).then_some(action))
+}
 
 impl CenterController {
     pub fn new(mtm: MainThreadMarker, window: &NSWindow) -> Retained<Self> {
@@ -1076,39 +1074,11 @@ impl CenterController {
 
     /// Whether `action` applies to `row` as it stands.
     fn allowed(&self, action: Sel, row: &VmRow) -> bool {
-        let phase = self.phase(row);
-        let live = matches!(phase, Phase::Running | Phase::Parked | Phase::Stopping);
-        let at_rest = matches!(phase, Phase::Stopped | Phase::Suspended);
-        if action == sel!(showWindowClicked:) {
-            live && row.windowed
-        } else if action == sel!(startClicked:) {
-            at_rest && row.blocked.is_none()
-        } else if action == sel!(openClicked:) {
-            (live && row.windowed) || (at_rest && row.blocked.is_none())
-        } else if action == sel!(suspendClicked:) {
-            phase == Phase::Running
-        } else if action == sel!(stopClicked:) {
-            matches!(phase, Phase::Running | Phase::Parked)
-        } else if action == sel!(forceStopClicked:) || action == sel!(resetClicked:) {
-            live
-        } else if action == sel!(discardSuspendClicked:) {
-            phase == Phase::Suspended
-        } else if action == sel!(copySshClicked:) {
-            row.ssh.as_deref().is_some_and(|s| s.starts_with("ssh "))
-        } else if action == sel!(sshPortClicked:) {
-            live && row.forward
-        } else if action == sel!(settingsClicked:) {
-            !matches!(phase, Phase::Broken | Phase::Busy)
-        } else if action == sel!(showInFinderClicked:) {
-            true
-        } else if action == sel!(showDetailsClicked:) {
+        if action == sel!(showDetailsClicked:) {
             // Not the page already on screen.
-            self.detail_path().as_ref() != Some(&row.bundle.path)
-        } else if action == sel!(deleteClicked:) {
-            at_rest || phase == Phase::Broken
-        } else {
-            false
+            return self.detail_path().as_ref() != Some(&row.bundle.path);
         }
+        action_of(action).is_some_and(|a| a.allowed(row, self.phase(row)))
     }
 
     fn phase(&self, row: &VmRow) -> Phase {
@@ -1155,17 +1125,38 @@ impl CenterController {
         if self.allowed(sel!(showWindowClicked:), row) {
             show_vm_window(row);
         } else if self.allowed(sel!(startClicked:), row) {
-            self.start(row);
+            self.start(&row.bundle);
         } else if row.broken {
             self.show_details(true);
         }
     }
 
-    fn start(&self, row: &VmRow) {
-        let errors = self.ivars().errors.clone();
-        if let Err(e) = spawn::start_vm(&row.bundle, &errors) {
-            self.alert("Could not start the VM", &format!("{e:#}"));
-        }
+    fn start(&self, bundle: &vmlib::bundle::VmBundle) {
+        self.work_on(bundle, "Starting", spawn::start_vm);
+    }
+
+    /// Do something that can block to a machine, on a thread of its own: its card reads "Working…"
+    /// until the first snapshot after it, and what went wrong is said by the next refresh. `doing`
+    /// begins that sentence.
+    fn work_on(
+        &self,
+        bundle: &vmlib::bundle::VmBundle,
+        doing: &'static str,
+        work: impl FnOnce(&vmlib::bundle::VmBundle, &spawn::ErrorSink) -> anyhow::Result<()>
+        + Send
+        + 'static,
+    ) {
+        let ivars = self.ivars();
+        let (busy, errors) = (ivars.busy.clone(), ivars.errors.clone());
+        let bundle = bundle.clone();
+        busy.start(&bundle.path);
+        std::thread::spawn(move || {
+            if let Err(e) = work(&bundle, &errors) {
+                let what = format!("{doing} {}: {e:#}", bundle.shown_name());
+                errors.lock().unwrap_or_else(|p| p.into_inner()).push(what);
+            }
+            busy.end(&bundle.path);
+        });
         self.refresh(true);
     }
 

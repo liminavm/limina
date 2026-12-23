@@ -483,8 +483,9 @@ pub fn nic_index(current: Option<&NetworkEntry>, choices: &[NicChoice]) -> isize
 pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
     let (mode, uplink) = match choice {
         NicChoice::None => {
-            if let Some(net) = cfg.networks.drain(..).next() {
-                cfg.network_off = Some(net);
+            // The first is the one there is: any other is ignored, and stays as written.
+            if !cfg.networks.is_empty() {
+                cfg.network_off = Some(cfg.networks.remove(0));
             }
             return;
         }
@@ -701,6 +702,14 @@ mod tests {
             fingerprint(&on),
             fingerprint(&cfg),
             "nothing is left behind"
+        );
+        // A second one is ignored, not Settings' to throw away.
+        cfg.networks.push(entry(NetMode::Nat, None, 2300));
+        let off = through(&cfg, NicChoice::None);
+        assert_eq!(off.networks.len(), 1);
+        assert_eq!(
+            fingerprint(&through(&cfg, NicChoice::Nat)),
+            fingerprint(&cfg)
         );
     }
 

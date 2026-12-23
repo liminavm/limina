@@ -78,6 +78,7 @@ pub enum Code {
     MemoryUnparsable,
     SshPortTooLow,
     SshPortInUse,
+    NetworksIgnored,
     UplinkUnnamed,
     UplinkMissing,
     UplinkNotBridgeable,
@@ -391,12 +392,19 @@ fn check_images(bundle: &VmBundle, cfg: &VmConfig, depth: Depth, out: &mut Vec<F
     }
 }
 
-/// Whether some process holds one of the machine's writable disks: its own worker, or another's.
-pub fn a_disk_is_held(bundle: &VmBundle, cfg: &VmConfig) -> bool {
+/// The disks the machine's worker locks.
+pub fn writable_disks(bundle: &VmBundle, cfg: &VmConfig) -> Vec<PathBuf> {
     cfg.disks
         .iter()
         .filter(|d| !d.ro)
-        .any(|d| disk_is_locked_elsewhere(&bundle.resolve_path(&d.path)))
+        .map(|d| bundle.resolve_path(&d.path))
+        .collect()
+}
+
+/// Whether some process holds one of these disks: the worker of the machine they are of, or
+/// another's.
+pub fn a_disk_is_held(disks: &[PathBuf]) -> bool {
+    disks.iter().any(|d| disk_is_locked_elsewhere(d))
 }
 
 /// Probe the same advisory lock the worker takes on every writable disk
@@ -456,6 +464,17 @@ fn check_network(cfg: &VmConfig, depth: Depth, out: &mut Vec<Finding>) {
     let Some(net) = cfg.networks.first() else {
         return;
     };
+    let more = cfg.networks.len() - 1;
+    if more > 0 {
+        out.push(
+            Finding::warning(
+                Code::NetworksIgnored,
+                "network",
+                format!("a machine has one network interface: the first [[network]] is used, and {more} more ignored"),
+            )
+            .with_remedy("remove the others from vm.toml"),
+        );
+    }
     if net.mode == NetMode::Bridged {
         check_uplink(net, depth, out);
         return;
@@ -718,6 +737,21 @@ mod tests {
         cfg.networks[0].ssh_port = 80;
         assert!(!codes(&check(&bundle, &cfg, Depth::Cheap)).contains(&Code::SshPortTooLow));
 
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn a_second_network_is_said_to_be_ignored() {
+        let _g = env_lock();
+        let (lib, bundle, mut cfg) = startable("pf-networks");
+        let ignored = |cfg: &VmConfig| {
+            codes(&check(&bundle, cfg, Depth::Cheap)).contains(&Code::NetworksIgnored)
+        };
+        assert!(!ignored(&cfg));
+        cfg.networks.push(cfg.networks[0].clone());
+        assert!(ignored(&cfg));
+        assert!(config_blockers(&check(&bundle, &cfg, Depth::Cheap)).is_empty());
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();
     }

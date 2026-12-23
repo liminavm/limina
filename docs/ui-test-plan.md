@@ -134,6 +134,7 @@ are:
 | Suspended | Open Machine, Resume (the Start item, retitled), Discard Suspended Session…, Show Details, Settings…, Show in Finder, Move to Trash… |
 | Cannot start (a disk is missing) | as Stopped, less Open Machine and Start |
 | Cannot be read | Show Details, Show in Finder, Move to Trash… |
+| Cannot be read, and running (its vm.toml was spoiled meanwhile) | Open Machine, Show Window, Suspend, Shut Down, Force Stop, Show Details, Show in Finder |
 
 Show Details is disabled while that machine's details are the page on screen.
 
@@ -230,8 +231,9 @@ the machine's maximum).
 
 **B7. Suspend and resume from the VM window.** Click the header bar's button. The window's status
 reads "Suspended · …", the card goes Suspended with a frame while its supervisor stays alive, and
-memory held goes to a dash. Click it again: "Running · …", the marker survives, and the card's
-figures come back.
+memory held goes to a dash. While it is suspended,
+`limina suspend "<name>"` says at once that it already is. Click the button again: "Running · …", the
+marker survives, and the card's figures come back.
 
 **B8. Close the window.** With `on_window_close = "suspend"` (the default), close the VM window. The
 title reads "Suspending", the supervisor exits within ~20 s (writing a 6 GB guest's snapshot takes ~13 s), and the card is Suspended with a frame.
@@ -247,7 +249,8 @@ new supervisor pid, a cold boot (`/proc/uptime` small, the marker gone), the SSH
 one in `vm.toml` (a Move SSH… does not outlive it), and the card Running again. Holding ⌥ while
 choosing the item (`key down option` before the click, `key up option` after) resets without the
 alert. Reset a resumed machine too, several times: its worker lets go of the disk later than its
-supervisor goes, and the start has to wait for that. This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
+supervisor goes, and the start has to wait for that. Reset one suspended from its window (B7) too: it
+cold-boots, and nothing of the session is left. This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
 
 **B11. The center is not the VM.** With a machine running, quit the center (`kill <center pid>`).
 The machine keeps running (SSH still answers). Open the center again: the card is Running with its

@@ -1253,7 +1253,13 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
         // answer.
         Err(bundle_err) => {
             let pid = flat_stop_target(&args.vm).map_err(|e| e.context(bundle_err))?;
-            return lifecycle::stop_pid(pid, &args.vm, args.force, timeout);
+            lifecycle::stop_pid(pid, &args.vm, args.force, timeout)?;
+            let disk = Path::new(&args.vm);
+            if disk.is_file() {
+                wait_for_flat_disk(disk);
+            }
+            println!("{} stopped", args.vm);
+            return Ok(());
         }
     };
     let pid = match vmlib::runtime::status(&bundle) {
@@ -1283,6 +1289,16 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
             bundle.dir_name()
         )
     }
+}
+
+/// Wait for the worker of a run that has ended to let go of its boot disk, so that the next run of
+/// it can start.
+fn wait_for_flat_disk(disk: &Path) {
+    vmlib::runtime::wait_for_disks(
+        &disk.display().to_string(),
+        &[disk.to_path_buf()],
+        vmlib::runtime::DISK_RELEASE_GRACE,
+    );
 }
 
 /// The supervisor `limina stop` signals for a VM that is not a managed one: a flat run's boot
@@ -1332,6 +1348,10 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
         }
         vmlib::runtime::VmStatus::Running { pid } => pid,
     };
+    if vmlib::runtime::is_parked(pid) {
+        println!("{} is already suspended", bundle.dir_name());
+        return Ok(());
+    }
     vmlib::runtime::suspend_and_wait(&bundle, pid)?;
     println!("{} suspended", bundle.dir_name());
     Ok(())
@@ -1339,8 +1359,8 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
 
 /// Task #20: suspend a running FLAT `--disk` run by its boot-disk path. The supervisor is
 /// found by scanning for a `limina` process whose argv names this disk (flat runs have no
-/// bundle/state registry — the disk IS the identity); success = the supervisor exits and the
-/// default-armed snapshot (`<disk>.limina-suspend.bin`) exists. The next flat run of the same
+/// bundle/state registry — the disk IS the identity); success = the default-armed snapshot
+/// (`<disk>.limina-suspend.bin`) exists, and the supervisor has exited or parked on it. The next flat run of the same
 /// disk auto-resumes it.
 fn cmd_suspend_flat(disk: &Path) -> Result<()> {
     // Deliberately NOT canonicalized: the running supervisor's argv and the default-armed
@@ -1352,32 +1372,42 @@ fn cmd_suspend_flat(disk: &Path) -> Result<()> {
 
     vmlib::runtime::signal_suspend(pid)?;
     // Same bound as the managed path: quiesce ≤45s + save, supervisor teardown after. The
-    // SNAPSHOT is the success signal, not process death: it is published atomically
-    // (stream-to-.tmp + rename), and an exited supervisor can linger as a zombie when its
-    // parent hasn't reaped it yet — `kill(pid, 0)` still succeeds on a zombie.
+    // SNAPSHOT is the success signal, published atomically (stream-to-.tmp + rename); then the
+    // supervisor settles, as it does for a managed VM ([`vmlib::runtime::suspend_and_wait`]).
+    use vmlib::runtime::{SETTLE_GRACE, SuspendVerdict, is_parked, suspend_verdict};
     let deadline = std::time::Instant::now() + Duration::from_secs(75);
+    let mut landed_at = None;
     loop {
-        if snap.exists() {
-            println!(
-                "suspended; snapshot at {} — the next run of this disk resumes it",
-                snap.display()
-            );
-            return Ok(());
-        }
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            anyhow::bail!(
+        // The supervisor first: the snapshot is there before it goes.
+        let running = !lifecycle::exited(pid);
+        let landed = snap.exists();
+        let expired = std::time::Instant::now() >= deadline;
+        let settled = landed && {
+            let since = *landed_at.get_or_insert_with(std::time::Instant::now);
+            !running || since.elapsed() >= SETTLE_GRACE || is_parked(pid)
+        };
+        match suspend_verdict(landed, running, settled, expired) {
+            SuspendVerdict::Suspended => {
+                if !running {
+                    wait_for_flat_disk(disk);
+                }
+                println!(
+                    "suspended; snapshot at {} — the next run of this disk resumes it",
+                    snap.display()
+                );
+                return Ok(());
+            }
+            SuspendVerdict::StoppedWithout => anyhow::bail!(
                 "the VM stopped without leaving a snapshot at {} (it may have powered off, or \
                  was started with an explicit --snapshot-file elsewhere)",
                 snap.display()
-            );
-        }
-        if std::time::Instant::now() >= deadline {
-            anyhow::bail!(
+            ),
+            SuspendVerdict::NotSuspended => anyhow::bail!(
                 "the VM did not suspend within 75s — the guest could not quiesce (a virtiofs \
                  share or a guest ignoring the suspend button); it is still running"
-            );
+            ),
+            SuspendVerdict::Wait => std::thread::sleep(Duration::from_millis(200)),
         }
-        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -1955,6 +1985,9 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             .and_then(|spec| parse_disk(spec).ok())
             .map(|d| lifecycle::canonical_disk(&d.path)),
     );
+    if cli.window {
+        runtime_ctl::set_windowed();
+    }
     if let Err(e) = runtime_ctl::serve() {
         log::warn!("runtime: no runtime socket for this run: {e:#}");
     }
