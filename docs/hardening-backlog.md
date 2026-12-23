@@ -360,6 +360,13 @@ machine always has both. Owed is the host half: record every managed VM's serial
 only a `--console` run's, read it programmatically (the debug port or the CLI), and let the window
 switch between the display and a terminal view of the serial line, as QEMU's monitor views do.
 
+### The command line knows a machine by its folder, the control center by its name
+Settings renames a machine in `vm.toml` and leaves its folder alone. `limina list` then shows the new
+name, and `limina suspend <that name>` finds nothing: `vmlib::bundle::resolve` matches the folder. The
+messages written for both name the folder too, so the center can say "Suspending New Name: Old Name
+was not suspended" (`vmlib/runtime.rs`, `vmlib/preflight.rs`). Accept either name, say so when two
+machines share one, and use `VmBundle::shown_name` in the messages.
+
 ---
 
 ## Storage
@@ -453,6 +460,15 @@ in the renderer snapshot payload, and feed it to the re-created codec with deliv
 before the guest's next frame. virglrs keeps no such unit log, so it has to be built; cost is one
 keyframe interval of bitstream per live codec, and the AV1 serializer's held-frame state has to
 travel with it.
+
+### A suspend asked for while GNOME starts is lost
+`gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
+A press in between reaches nobody: the guest never sleeps, and the suspend is refused after 75 s
+with the machine still running. Seen once, 3 s after the login (F45, GNOME; logind logged
+`Suspend key pressed short.` and `gsd-media-keys` came up 0.3 s later). The press is raised once per
+bracket (`crates/limina-vmm/src/suspend.rs`). Raising it again when nothing has quiesced after a few
+seconds would cover it; first make sure a second press cannot land after the guest has slept and
+wake it.
 
 ---
 
