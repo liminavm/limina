@@ -92,3 +92,37 @@ fn the_launcher_releases_the_callers_stdio_before_reporting_the_exit() {
          stdout/stderr"
     );
 }
+
+/// A worker that cannot be executed never ran, and the caller has to know that from one that may
+/// have: a suspended session is put back only for the first.
+#[test]
+fn a_worker_that_cannot_be_executed_is_told_from_one_that_said_nothing() {
+    let dir = std::env::temp_dir().join(format!("limina-launcher-none-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let launch = |program: &Path, cwd: &Path| {
+        limina_launch::launch(LaunchSpec {
+            program,
+            args: vec!["--help".into()],
+            env: Vec::new(),
+            cwd: cwd.to_path_buf(),
+            fds: Vec::new(),
+            plist_dir: &dir,
+            start_timeout: Duration::from_secs(240),
+        })
+        .map(|_| ())
+        .unwrap_err()
+    };
+    let missing = launch(&dir.join("no-such-program"), &dir);
+    // Here the launcher runs, and it is the worker's folder that is gone.
+    let refused = launch(
+        Path::new(env!("CARGO_BIN_EXE_limina-vmm")),
+        &dir.join("gone"),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(missing, LaunchError::NotStarted(_)), "{missing}");
+    match refused {
+        LaunchError::NotStarted(e) => assert!(e.to_string().contains("spawning"), "{e}"),
+        LaunchError::Unavailable(e) => eprintln!("skipping: {e}"),
+        e => panic!("{e}"),
+    }
+}

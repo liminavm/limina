@@ -19,7 +19,7 @@
 //! unchanged worker as its own child. So the worker sees exactly what a posix_spawn gave it.
 //!
 //! **The lifeline** is a socketpair whose launcher end rides the handoff. The launcher writes
-//! `pid <n>` once the worker exists and `exit <raw wait status>` when it has reaped it, so the
+//! `pid <n>` once the worker exists (`failed <why>` if it could not be executed) and `exit <raw wait status>` when it has reaped it, so the
 //! supervisor keeps its exit codes (reboot, snapshot) without being the parent. When the
 //! supervisor dies, its end closes and the launcher SIGKILLs the worker's process group: once
 //! launchd is the parent, nothing else would ever end a VM that has lost its window.
@@ -382,6 +382,8 @@ pub enum LaunchError {
     /// Nothing was started (no gui domain, `launchctl` refused, the name did not resolve): the
     /// caller can posix_spawn instead.
     Unavailable(io::Error),
+    /// The worker itself could not be executed, so it never ran.
+    NotStarted(io::Error),
     /// The handoff was sent but no worker was reported: a launcher may exist, so starting a
     /// second worker is not safe.
     Failed(io::Error),
@@ -391,6 +393,7 @@ impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LaunchError::Unavailable(e) => write!(f, "launchd path unavailable: {e}"),
+            LaunchError::NotStarted(e) => write!(f, "the worker could not be executed: {e}"),
             LaunchError::Failed(e) => write!(f, "launchd worker did not start: {e}"),
         }
     }
@@ -484,7 +487,7 @@ fn bootout(label: &str) {
 
 /// Load a launcher job for `spec` and wait until it reports the worker's pid.
 pub fn launch(spec: LaunchSpec<'_>) -> Result<Launched, LaunchError> {
-    use LaunchError::{Failed, Unavailable};
+    use LaunchError::{Failed, NotStarted, Unavailable};
     for &(_, target) in &spec.fds {
         if !(0..PARK_BASE).contains(&target) {
             return Err(Unavailable(io::Error::other(format!(
@@ -494,6 +497,12 @@ pub fn launch(spec: LaunchSpec<'_>) -> Result<Launched, LaunchError> {
     }
     let supervisor = std::process::id();
     let program = job_program(spec.program, &spec.cwd);
+    // The launcher is the same program, so without it nothing would be there to say so.
+    let path = cstring(&program.to_string_lossy()).map_err(NotStarted)?;
+    // SAFETY: access(2) on a NUL-terminated path.
+    if unsafe { libc::access(path.as_ptr(), libc::X_OK) } != 0 {
+        return Err(NotStarted(io::Error::last_os_error()));
+    }
     let label = format!(
         "{JOB_PREFIX}{supervisor}.{}",
         SPAWNS.fetch_add(1, Ordering::Relaxed)
@@ -597,6 +606,10 @@ pub fn launch(spec: LaunchSpec<'_>) -> Result<Launched, LaunchError> {
                 if let Some(pid) = line.strip_prefix("pid ").and_then(|p| p.parse().ok()) {
                     launched.pid = pid;
                     return Ok(launched);
+                }
+                if let Some(why) = line.strip_prefix("failed ") {
+                    bootout(&launched.label);
+                    return Err(NotStarted(io::Error::other(why.to_string())));
                 }
             }
             Ok(None) if left.is_zero() => {
@@ -864,9 +877,14 @@ fn run_launcher(label: &str, supervisor: libc::pid_t) -> io::Result<i32> {
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| io::Error::other(format!("spawning {:?}: {e}", handoff.program)))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let why = format!("spawning {:?}: {e}", handoff.program).replace('\n', " ");
+            let _ = lifeline.write_all(format!("failed {why}\n").as_bytes());
+            return Err(io::Error::other(why));
+        }
+    };
     drop(placed);
     let pid = child.id() as libc::pid_t;
     lifeline.write_all(format!("pid {pid}\n").as_bytes())?;

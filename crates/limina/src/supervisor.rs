@@ -910,6 +910,12 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     }
     fds.extend(link_ends.iter().map(|end| end.as_raw_fd()));
 
+    // For when no worker ran: the session this start took is untouched, so put it back.
+    let keep_session = || {
+        if resumed && let Some(snap) = &spec.snapshot_file {
+            keep_refused_snapshot(snap, spec.suspend_state_file.as_deref());
+        }
+    };
     let mut launched = None;
     if launch_through_launchd(std::env::var_os("LIMINA_WORKER_LAUNCH").as_deref()) {
         match launch_worker(spec, &args, &env, &fds) {
@@ -918,6 +924,13 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
                 "could not start the worker through launchd ({e}); spawning it as our child, \
                  where macOS Game Mode will clamp it with this app"
             ),
+            Err(limina_launch::LaunchError::NotStarted(e)) => {
+                keep_session();
+                return Err(e)
+                    .with_context(|| format!("starting the VM worker {:?}", spec.vmm_bin));
+            }
+            // No word from the launcher: a worker may exist, and may be running the guest, so its
+            // session is not put back.
             Err(e @ limina_launch::LaunchError::Failed(_)) => {
                 return Err(anyhow::anyhow!(e)).context("starting the VM worker");
             }
@@ -952,12 +965,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             let child = match cmd.spawn() {
                 Ok(child) => child,
                 Err(e) => {
-                    // No worker ran, so the session this start took is untouched: put it back.
-                    // (A launch through launchd that failed halfway is not this case: a worker
-                    // may exist, and may be running the guest.)
-                    if resumed && let Some(snap) = &spec.snapshot_file {
-                        keep_refused_snapshot(snap, spec.suspend_state_file.as_deref());
-                    }
+                    keep_session();
                     return Err(e).with_context(|| format!("spawning worker {:?}", spec.vmm_bin));
                 }
             };
