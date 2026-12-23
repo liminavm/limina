@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::vmlib::state::SavedDisk;
 use crate::vmlib::{
     bundle::VmBundle,
     runtime,
@@ -85,6 +86,17 @@ pub enum Code {
     FirmwareMissing,
     FirmwareUnresolvable,
     SuspendedGranuleCoarser,
+    SuspendedDiskChanged,
+}
+
+impl Code {
+    /// The suspended session cannot be resumed. Without it, the machine can start.
+    pub fn is_about_the_session(self) -> bool {
+        matches!(
+            self,
+            Code::SuspendedGranuleCoarser | Code::SuspendedDiskChanged
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -253,10 +265,14 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
     if !bundle.snapshot_bin().exists() {
         return;
     }
-    let Some(saved) = crate::vmlib::state::load(&bundle.state_toml())
-        .and_then(|s| s.suspended)
-        .and_then(|s| s.ipa_granule)
+    let Some(record) = crate::vmlib::state::load(&bundle.state_toml()).and_then(|s| s.suspended)
     else {
+        return;
+    };
+    if let Some(saved) = &record.disks {
+        check_suspended_disks(bundle, cfg, saved, out);
+    }
+    let Some(saved) = record.ipa_granule else {
         return;
     };
     let now = cfg.hardware.ipa_granule;
@@ -278,6 +294,52 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
                  (--discard-suspend) to boot it fresh",
                 saved.label()
             )),
+        );
+    }
+}
+
+/// A suspended guest goes on with what it knew of its disks. Resumed onto others, or onto its own
+/// after something else has written to them, it destroys them.
+fn check_suspended_disks(
+    bundle: &VmBundle,
+    cfg: &VmConfig,
+    saved: &[SavedDisk],
+    out: &mut Vec<Finding>,
+) {
+    let changed = if saved.len() != cfg.disks.len() {
+        Some((
+            "disk".to_string(),
+            format!(
+                "it had {} disk{} and now has {}",
+                saved.len(),
+                if saved.len() == 1 { "" } else { "s" },
+                cfg.disks.len()
+            ),
+        ))
+    } else {
+        saved.iter().zip(&cfg.disks).find_map(|(was, d)| {
+            let path = bundle.resolve_path(&d.path);
+            // One that is not there has a finding of its own.
+            let now = SavedDisk::of(&path, d.ro).ok()?;
+            let how = was.change(&now)?;
+            let shown = path.display().to_string();
+            Some((shown.clone(), format!("{shown} {how} since")))
+        })
+    };
+    if let Some((subject, how)) = changed {
+        out.push(
+            Finding::blocker(
+                Code::SuspendedDiskChanged,
+                subject,
+                format!(
+                    "{} was suspended, and {how}: resuming it would damage what is on the disk",
+                    bundle.dir_name()
+                ),
+            )
+            .with_remedy(
+                "put the disk back as it was, or use \"Discard suspended session\" \
+                 (--discard-suspend) to boot it fresh",
+            ),
         );
     }
 }
@@ -632,6 +694,7 @@ mod tests {
                     machine: None,
                     mem_layout: None,
                     page_reporting: None,
+                    disks: None,
                 }),
             )
             .unwrap()
@@ -737,6 +800,76 @@ mod tests {
         cfg.networks[0].ssh_port = 80;
         assert!(!codes(&check(&bundle, &cfg, Depth::Cheap)).contains(&Code::SshPortTooLow));
 
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn a_suspended_vm_refuses_a_disk_that_is_not_as_it_left_it() {
+        use crate::vmlib::state::{Suspended, set_suspended};
+        let _g = env_lock();
+        let (lib, bundle, mut cfg) = startable("pf-saved-disk");
+        std::fs::create_dir_all(bundle.run_dir()).unwrap();
+        std::fs::write(bundle.snapshot_bin(), b"snapshot").unwrap();
+        let disk = bundle.resolve_path(&cfg.disks[0].path);
+        let record = |disks: Option<Vec<SavedDisk>>| {
+            set_suspended(
+                &bundle.state_toml(),
+                Some(Suspended {
+                    snapshot: bundle.snapshot_bin(),
+                    ipa_granule: None,
+                    nested_virt: None,
+                    gpu_metal: None,
+                    machine: None,
+                    mem_layout: None,
+                    page_reporting: None,
+                    disks,
+                }),
+            )
+            .unwrap()
+        };
+        let refused = |cfg: &VmConfig| {
+            codes(&check(&bundle, cfg, Depth::Cheap)).contains(&Code::SuspendedDiskChanged)
+        };
+        let left = SavedDisk::of(&disk, false).unwrap();
+        record(Some(vec![left.clone()]));
+        assert!(!refused(&cfg));
+        // A machine's folder copied elsewhere: other files, the same times.
+        let copy = lib.join("copy.raw");
+        std::fs::copy(&disk, &copy).unwrap();
+        let at = std::fs::metadata(&disk).unwrap().modified().unwrap();
+        let set = |t| {
+            std::fs::File::options()
+                .write(true)
+                .open(&copy)
+                .unwrap()
+                .set_modified(t)
+                .unwrap()
+        };
+        set(at);
+        cfg.disks[0].path = copy.clone();
+        assert!(!refused(&cfg));
+        // Written to since.
+        set(at + std::time::Duration::from_secs(60));
+        assert!(refused(&cfg));
+        // Another disk of the same age, one more, and one made read-only.
+        set(at);
+        record(Some(vec![SavedDisk {
+            size: left.size + 1,
+            ..left.clone()
+        }]));
+        assert!(refused(&cfg));
+        record(Some(vec![left.clone(), left.clone()]));
+        assert!(refused(&cfg));
+        record(Some(vec![SavedDisk { ro: true, ..left }]));
+        assert!(refused(&cfg));
+        // An old record says nothing, and without a session there is nothing to damage.
+        record(None);
+        assert!(!refused(&cfg));
+        record(Some(vec![]));
+        assert!(refused(&cfg));
+        std::fs::remove_file(bundle.snapshot_bin()).unwrap();
+        assert!(!refused(&cfg));
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();
     }

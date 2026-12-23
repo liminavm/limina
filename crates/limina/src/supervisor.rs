@@ -94,6 +94,7 @@ pub fn keep_refused_snapshot(snapshot: &std::path::Path, state_file: Option<&std
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             });
         if let Err(e) = crate::vmlib::state::set_suspended(state, Some(sus)) {
             log::error!("re-recording the suspended state failed: {e}");
@@ -379,6 +380,39 @@ static SPAWNED_NESTED_VIRT: AtomicBool = AtomicBool::new(false);
 /// record a suspend writes.
 pub fn spawned_nested_virt() -> bool {
     SPAWNED_NESTED_VIRT.load(Ordering::SeqCst)
+}
+
+/// The disks this run was given, with whether each is read-only.
+static DISKS: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Say what disks this run has, before its first worker.
+pub fn set_disks(disks: Vec<(PathBuf, bool)>) {
+    *DISKS.lock().unwrap_or_else(|p| p.into_inner()) = disks;
+}
+
+/// What a suspend that just landed records: what the worker was started with, and its disks as it
+/// left them. After the worker has exited, so that nothing writes to them any more.
+pub fn suspended_record(
+    snapshot: &std::path::Path,
+    ipa_granule: crate::vmlib::schema::IpaGranule,
+) -> crate::vmlib::state::Suspended {
+    use crate::vmlib::state::SavedDisk;
+    let disks = DISKS.lock().unwrap_or_else(|p| p.into_inner());
+    crate::vmlib::state::Suspended {
+        snapshot: snapshot.to_path_buf(),
+        ipa_granule: Some(ipa_granule),
+        nested_virt: Some(spawned_nested_virt()),
+        gpu_metal: Some(spawned_gpu_metal()),
+        machine: Some(spawned_machine()),
+        mem_layout: Some(crate::elastic_mem::spawned()),
+        page_reporting: Some(crate::page_reporting::spawned()),
+        disks: disks
+            .iter()
+            .map(|(path, ro)| SavedDisk::of(path, *ro))
+            .collect::<std::io::Result<_>>()
+            .inspect_err(|e| log::warn!("suspend: the disks are not recorded: {e}"))
+            .ok(),
+    }
 }
 
 /// Whether the worker last spawned offers the Metal transport, which a suspend of it must record.
@@ -1394,6 +1428,7 @@ mod tests {
             machine: None,
             mem_layout: None,
             page_reporting: None,
+            disks: None,
         };
         assert!(gpu_metal_for_spawn(true, false, Some(&rec(Some(false)))));
         assert!(!gpu_metal_for_spawn(true, true, Some(&rec(None))));
@@ -1412,6 +1447,7 @@ mod tests {
             machine: None,
             mem_layout: None,
             page_reporting: None,
+            disks: None,
         };
         assert!(nested_virt_for_spawn(true, false, None));
         assert!(!nested_virt_for_spawn(false, false, Some(&rec(Some(true)))));
@@ -1435,6 +1471,7 @@ mod tests {
             machine,
             mem_layout: None,
             page_reporting: None,
+            disks: None,
         };
         assert_eq!(machine_for_spawn(Acpi, false, None), Acpi);
         assert_eq!(
@@ -1522,6 +1559,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
         )
         .unwrap();
@@ -1591,6 +1629,7 @@ mod tests {
             machine: None,
             mem_layout: None,
             page_reporting: None,
+            disks: None,
         };
         crate::vmlib::state::set_suspended(&state, Some(rec.clone())).unwrap();
         take_pending_resume(&snap, Some(&state)).expect("a pending resume");
@@ -1618,6 +1657,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
         )
         .unwrap();

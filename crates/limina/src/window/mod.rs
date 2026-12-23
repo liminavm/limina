@@ -3501,9 +3501,7 @@ pub fn run(
                 crate::supervisor::suspend_requested(),
                 timer_captured.load(std::sync::atomic::Ordering::Relaxed),
             );
-            let used = control
-                .as_ref()
-                .and_then(crate::control::ControlPlane::guest_mem_in_use_kib);
+            let used = crate::runtime_ctl::guest_mem_in_use_kib();
             header.update(
                 &window,
                 status,

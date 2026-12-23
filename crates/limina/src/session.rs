@@ -476,15 +476,7 @@ impl WindowedSession {
                         if let (Some(state_file), Some(snapshot)) =
                             (&suspend_state_file, &snapshot_file)
                         {
-                            let sus = crate::vmlib::state::Suspended {
-                                snapshot: snapshot.clone(),
-                                ipa_granule: Some(ipa_granule),
-                                nested_virt: Some(crate::supervisor::spawned_nested_virt()),
-                                gpu_metal: Some(crate::supervisor::spawned_gpu_metal()),
-                                machine: Some(crate::supervisor::spawned_machine()),
-                                mem_layout: Some(crate::elastic_mem::spawned()),
-                                page_reporting: Some(crate::page_reporting::spawned()),
-                            };
+                            let sus = supervisor::suspended_record(snapshot, ipa_granule);
                             match crate::vmlib::state::set_suspended(state_file, Some(sus)) {
                                 Ok(()) => {
                                     log::info!("VM suspended; snapshot at {}", snapshot.display())

@@ -1176,9 +1176,7 @@ fn ensure_startable(
     }
     if overrides.discard_suspend {
         // The session this refuses to resume is about to be thrown away.
-        report
-            .findings
-            .retain(|f| f.code != vmlib::preflight::Code::SuspendedGranuleCoarser);
+        report.findings.retain(|f| !f.code.is_about_the_session());
     }
     report
         .ensure_startable()
@@ -2009,6 +2007,13 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     if cli.window {
         runtime_ctl::set_windowed();
     }
+    supervisor::set_disks(
+        cli.disk
+            .iter()
+            .filter_map(|spec| parse_disk(spec).ok())
+            .map(|d| (d.path, d.read_only))
+            .collect(),
+    );
     if let Err(e) = runtime_ctl::serve() {
         log::warn!("runtime: no runtime socket for this run: {e:#}");
     }
@@ -2710,15 +2715,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     // `suspend_state_file`, so this is a no-op there).
     if code == supervisor::WORKER_EXIT_SNAPSHOT {
         if let (Some(state_file), Some(snapshot)) = (&cli.suspend_state_file, &cli.snapshot_file) {
-            let sus = vmlib::state::Suspended {
-                snapshot: snapshot.clone(),
-                ipa_granule: Some(cli.ipa_granule),
-                nested_virt: Some(supervisor::spawned_nested_virt()),
-                gpu_metal: Some(supervisor::spawned_gpu_metal()),
-                machine: Some(crate::supervisor::spawned_machine()),
-                mem_layout: Some(crate::elastic_mem::spawned()),
-                page_reporting: Some(crate::page_reporting::spawned()),
-            };
+            let sus = supervisor::suspended_record(snapshot, cli.ipa_granule);
             match vmlib::state::set_suspended(state_file, Some(sus)) {
                 Ok(()) => log::info!("VM suspended; snapshot at {}", snapshot.display()),
                 Err(e) => log::error!("persisting the suspended state failed: {e}"),
@@ -3465,6 +3462,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
         )
         .unwrap();

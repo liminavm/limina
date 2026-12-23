@@ -208,6 +208,7 @@ mod tests {
             machine: None,
             mem_layout: None,
             page_reporting,
+            disks: None,
         }
     }
 

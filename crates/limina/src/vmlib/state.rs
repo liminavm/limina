@@ -170,6 +170,49 @@ pub struct Suspended {
     /// learned since. `None` in a record written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_reporting: Option<bool>,
+    /// The guest's disks as the suspend left them, in order. The guest carries on with what it had
+    /// of them in memory, and writes that over whatever is there. `None` in a record written before
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disks: Option<Vec<SavedDisk>>,
+}
+
+/// A disk of a suspended guest: enough to tell that it is the same one and that nothing has written
+/// to it since. No path and no inode, since a machine's folder can be moved and copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedDisk {
+    pub size: u64,
+    /// When it was last written, in Unix seconds.
+    pub modified: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ro: bool,
+}
+
+impl SavedDisk {
+    /// The disk at `path` as it is now.
+    pub fn of(path: &Path, ro: bool) -> std::io::Result<SavedDisk> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path)?;
+        Ok(SavedDisk {
+            size: m.len(),
+            modified: m.mtime(),
+            ro,
+        })
+    }
+
+    /// How `now` differs, for a person. The time is compared to two seconds, which is as fine as a
+    /// copy through an exFAT disk keeps it.
+    pub fn change(&self, now: &SavedDisk) -> Option<&'static str> {
+        if self.size != now.size {
+            Some("has another size")
+        } else if self.modified.abs_diff(now.modified) > 2 {
+            Some("was written to")
+        } else if self.ro != now.ro {
+            Some("was made read-only or writable")
+        } else {
+            None
+        }
+    }
 }
 
 /// Load the state file. Missing, unreadable, or corrupt → `None` (state is
@@ -469,6 +512,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
         )
         .unwrap();
@@ -484,6 +528,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             })
         );
         // Clear it — window still preserved.
@@ -658,6 +703,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
         )
         .unwrap();
@@ -679,6 +725,7 @@ mod tests {
                 machine: None,
                 mem_layout: None,
                 page_reporting: None,
+                disks: None,
             }),
             "suspend record survives a window save"
         );
@@ -703,6 +750,7 @@ mod tests {
             machine: None,
             mem_layout: None,
             page_reporting: None,
+            disks: None,
         };
         set_suspended(&path, Some(rec.clone())).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

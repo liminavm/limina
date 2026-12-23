@@ -61,9 +61,6 @@ pub fn cleanup() {
 }
 
 /// The supervisor's handle to the control plane. Cheap to clone (Arc inside).
-/// How long a guest memory reading stays worth showing.
-const GUEST_MEM_FRESH: Duration = Duration::from_secs(30);
-
 #[derive(Clone)]
 pub struct ControlPlane {
     inner: Arc<Inner>,
@@ -266,9 +263,6 @@ struct Inner {
     /// When the ENHANCED agent last sent a `MemPressure`: the memory twin of
     /// `agent_cpu_report_at`, and what makes the QGA memory poll stand down.
     agent_mem_report_at: Mutex<Option<Instant>>,
-    /// How much memory the guest last said it is using (`MemTotal - MemAvailable`, KiB), and
-    /// when — from either tier's `MemPressure`. Only for display: the VM window's subtitle.
-    guest_mem_in_use: Mutex<Option<(Instant, u64)>>,
     /// What the QGA memory poll last found it could read — `None` before its first reading. Only
     /// a change is logged, so the log says once which signals a stock guest's policy runs on,
     /// and again if a guest switched SELinux mode or lost its agent.
@@ -346,7 +340,6 @@ impl ControlPlane {
             agent_cpu_report_at: Mutex::new(None),
             qga_vcpu_failures: AtomicU64::new(0),
             agent_mem_report_at: Mutex::new(None),
-            guest_mem_in_use: Mutex::new(None),
             qga_mem_reads: Mutex::new(None),
             fido_store,
             usb_fido_gadget,
@@ -497,15 +490,6 @@ impl ControlPlane {
     ///
     /// The control plane is built before the worker exists, so the pid arrives afterwards. No-op
     /// without a policy.
-    /// The memory the guest is using, in KiB, if it said so recently. Reports arrive every
-    /// couple of seconds while a memory policy runs; one older than [`GUEST_MEM_FRESH`] is
-    /// from a guest that stopped reporting, and is not shown as if it were current.
-    pub fn guest_mem_in_use_kib(&self) -> Option<u64> {
-        let last = *self.inner.guest_mem_in_use.lock().unwrap();
-        last.filter(|(at, _)| at.elapsed() < GUEST_MEM_FRESH)
-            .map(|(_, kib)| kib)
-    }
-
     pub fn watch_worker(&self, pid: libc::pid_t) {
         if let Some(policy) = &self.inner.vcpu_policy {
             policy.watch_worker(pid);
@@ -743,7 +727,6 @@ impl Inner {
             let used = report
                 .mem_total_kib
                 .saturating_sub(report.mem_available_kib);
-            *self.guest_mem_in_use.lock().unwrap() = Some((Instant::now(), used));
             crate::runtime_ctl::note_guest_mem_in_use(used);
         }
     }

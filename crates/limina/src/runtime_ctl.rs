@@ -103,7 +103,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(1);
 /// How often the usage lines are sampled. Matches the control center's own refresh pace.
 pub const USAGE_EVERY: Duration = Duration::from_secs(2);
 
-/// How long the guest's own memory reading stays good: a few of its reports.
+/// How long the guest's own memory reading stays good: a few of its reports, which come every
+/// couple of seconds while a memory policy runs. An older one is from a guest that stopped.
 const GUEST_MEM_FRESH: Duration = Duration::from_secs(30);
 
 /// The VM's SSH forward, once `run_vm` has started one.
@@ -479,13 +480,18 @@ fn report() -> Vec<String> {
     lines
 }
 
-/// Note the memory the guest says it uses (total less available), for the next usage sample.
+/// Note the memory the guest says it uses (total less available).
 pub fn note_guest_mem_in_use(kib: u64) {
     *lock(&GUEST_MEM) = Some((std::time::Instant::now(), kib));
 }
 
-/// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
-/// lifetime, telling every watcher when it changes.
+/// The memory the guest is using, in KiB, if it said so recently.
+pub fn guest_mem_in_use_kib() -> Option<u64> {
+    lock(&GUEST_MEM)
+        .filter(|(at, _)| at.elapsed() < GUEST_MEM_FRESH)
+        .map(|(_, kib)| kib)
+}
+
 /// The direct children of `pid`.
 fn child_pids(pid: i32) -> Vec<i32> {
     let mut pids = vec![0 as libc::pid_t; 64];
@@ -503,6 +509,8 @@ fn child_pids(pid: i32) -> Vec<i32> {
     pids
 }
 
+/// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
+/// lifetime, telling every watcher when it changes.
 pub fn sample_usage() {
     let spawned = std::thread::Builder::new()
         .name("runtime-usage".into())
@@ -540,9 +548,7 @@ pub fn sample_usage() {
                             None => 0,
                         };
                         last = Some((now, times));
-                        let in_use = lock(&GUEST_MEM)
-                            .filter(|(at, _)| at.elapsed() < GUEST_MEM_FRESH)
-                            .map(|(_, kib)| kib / 1024);
+                        let in_use = guest_mem_in_use_kib().map(|kib| kib / 1024);
                         Some(Usage {
                             held_mib: held / (1024 * 1024),
                             in_use_mib: in_use,
