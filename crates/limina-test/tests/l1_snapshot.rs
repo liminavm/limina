@@ -617,9 +617,41 @@ fn l1_resume_from_a_damaged_snapshot_is_refused_and_keeps_it() {
     assert_refused_and_kept(cfg.restore_from(&snap), &snap);
 }
 
+/// Something the VM needs can be in use when it resumes: its disk by another VM, or its SSH
+/// port. The worker fails on either before it has read the snapshot, let alone run the guest, so
+/// the session is as good as it was and must be kept.
+#[test]
+fn l1_resume_onto_a_disk_in_use_is_refused_and_keeps_the_snapshot() {
+    if !limina_test::require_hvf_or_skip(
+        "l1_resume_onto_a_disk_in_use_is_refused_and_keeps_the_snapshot",
+    ) {
+        return;
+    }
+    let name = |ext| std::env::temp_dir().join(format!("limina-held-{}.{ext}", std::process::id()));
+    let (snap, disk) = (name("bin"), name("raw"));
+    std::fs::write(&snap, [0u8; 4096]).expect("writing the snapshot");
+    let held = std::fs::File::create(&disk).expect("creating the disk");
+    held.set_len(1 << 20).expect("sizing the disk");
+    held.lock().expect("holding the disk as another VM does");
+    let mut cfg = GuestConfig::l1_from_env()
+        .expect("resolving L1 guest config")
+        .with_supervisor_log()
+        .with_supervisor_arg("--disk")
+        .with_supervisor_arg(disk.to_str().expect("a UTF-8 temporary path"));
+    cfg.cpus = 2;
+    cfg.ram_mib = 512;
+    let log = assert_refused_and_kept(cfg.restore_from(&snap), &snap);
+    let _ = std::fs::remove_file(&disk);
+    assert!(
+        log.contains("already attached read-write"),
+        "the premise: the disk is what stopped it:\n{log}"
+    );
+}
+
 /// Resume `cfg` from `snap` and require the refusal: exit 124, the refusal in the log, the
-/// snapshot back at its own name and no `.consumed` copy left. Cleans `snap` up either way.
-fn assert_refused_and_kept(cfg: GuestConfig, snap: &std::path::Path) {
+/// snapshot back at its own name and no `.consumed` copy left. Cleans `snap` up either way, and
+/// answers the log.
+fn assert_refused_and_kept(cfg: GuestConfig, snap: &std::path::Path) -> String {
     let consumed = snap.with_extension("bin.consumed");
     let mut g = Guest::boot(&cfg).expect("spawning the resuming supervisor");
     let outcome = g.wait_supervisor_exit(Duration::from_secs(60));
@@ -641,4 +673,5 @@ fn assert_refused_and_kept(cfg: GuestConfig, snap: &std::path::Path) {
     );
     assert!(kept, "the refused snapshot must be back at {snap:?}\n{log}");
     assert!(!left_consumed, "no .consumed copy may be left behind");
+    log
 }

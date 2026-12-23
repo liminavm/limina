@@ -549,8 +549,13 @@ impl WindowedSession {
                     Ok(n) => n,
                     Err(e) => {
                         log::error!("relaunch after guest reboot failed: {e:#}; stopping");
+                        // The spawn puts back a session it took and could not start.
+                        let kept = snapshot_file.as_deref().is_some_and(|s| s.exists());
+                        if resuming && kept {
+                            window::mark_restore_refused(&monitor_shared);
+                        }
                         window::mark_worker_exited(&monitor_shared);
-                        if resuming {
+                        if resuming && !kept {
                             window::mark_resume_dead(&monitor_shared);
                         }
                         break;

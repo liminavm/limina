@@ -23,20 +23,28 @@ pub const DEFAULT_SSH_PORT: u16 = 2222;
 /// The lowest host port a forward may take: below it are the privileged ports.
 pub const SSH_PORT_MIN: u16 = 1024;
 
+/// Where a forward listens.
+struct At {
+    port: u16,
+    /// limina chose the port, so it may choose another: nobody asked for this one.
+    chosen: bool,
+}
+
 /// The host end of the guest's SSH forward, shared between the run that started the worker and
 /// whoever moves it at runtime (the supervisor's runtime socket). Cloning shares the same forward.
 #[derive(Clone)]
 pub struct SshForward {
-    port: Arc<Mutex<u16>>,
+    at: Arc<Mutex<At>>,
     /// The worker's network control link; `None` only in tests that never move the forward.
     link: Option<Endpoint>,
 }
 
 impl SshForward {
-    /// The forward a worker holds, moved over its control `link`.
-    pub fn on_worker(port: u16, link: Endpoint) -> Self {
+    /// The forward a worker holds, moved over its control `link`. `chosen` says limina picked the
+    /// port rather than the user.
+    pub fn on_worker(port: u16, chosen: bool, link: Endpoint) -> Self {
         SshForward {
-            port: Arc::new(Mutex::new(port)),
+            at: Arc::new(Mutex::new(At { port, chosen })),
             link: Some(link),
         }
     }
@@ -45,26 +53,48 @@ impl SshForward {
     #[cfg(test)]
     pub(crate) fn for_tests(port: u16) -> Self {
         SshForward {
-            port: Arc::new(Mutex::new(port)),
+            at: Arc::new(Mutex::new(At {
+                port,
+                chosen: false,
+            })),
             link: None,
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, u16> {
-        self.port.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, At> {
+        self.at.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The host port the forward listens on now.
     pub fn port(&self) -> u16 {
-        *self.lock()
+        self.lock().port
+    }
+
+    /// With no worker holding the forward, take another free port if limina chose this one and
+    /// something else has it now. The new port, if it moved. A port the user asked for stays: the
+    /// start then fails saying it is in use.
+    pub fn repick_if_taken(&self) -> Option<u16> {
+        let mut at = self.lock();
+        if !at.chosen || port_is_free(at.port) {
+            return None;
+        }
+        let port = allocate_ssh_port(None).ok()?;
+        log::info!(
+            "forward: port {} was taken meanwhile; using {port}",
+            at.port
+        );
+        at.port = port;
+        Some(port)
     }
 
     /// Move the forward to `port` without disturbing the guest. The new listener opens before the
     /// old one closes, so a refusal (the port is taken, the worker said no) leaves the old forward
     /// working. Moving to the current port is a no-op.
     pub fn set(&self, port: u16) -> Result<()> {
-        let mut current = self.lock();
-        if *current == port {
+        let mut at = self.lock();
+        let current = at.port;
+        if current == port {
+            at.chosen = false;
             return Ok(());
         }
         anyhow::ensure!(
@@ -78,13 +108,16 @@ impl SshForward {
             .context("this forward has no worker to move it")?;
         worker_request(link, &format!("forward 127.0.0.1:{port} 22"))
             .with_context(|| format!("opening the SSH forward on port {port}"))?;
-        if let Err(e) = worker_request(link, &format!("unforward 127.0.0.1:{}", *current)) {
+        if let Err(e) = worker_request(link, &format!("unforward 127.0.0.1:{current}")) {
             // The guest is reachable on the new port either way; the old one lingering until the
             // worker is next replaced is untidy, not broken.
             log::warn!("forward: could not close the old SSH forward on {current}: {e:#}");
         }
         log::info!("forward: SSH forward moved from {current} to {port}");
-        *current = port;
+        *at = At {
+            port,
+            chosen: false,
+        };
         Ok(())
     }
 }
@@ -150,6 +183,26 @@ mod tests {
         assert_eq!(f.port(), 2222);
         // Moving to where it already is asks the worker nothing.
         f.set(2222).unwrap();
+    }
+
+    /// A VM suspended in its window holds no port, and another VM may take the one it had. The
+    /// resume must find another, unless the user asked for that very one.
+    #[test]
+    fn a_chosen_port_taken_meanwhile_is_picked_again_and_an_asked_one_is_not() {
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let forward = SshForward::for_tests(port);
+        assert_eq!(forward.repick_if_taken(), None);
+        assert_eq!(forward.port(), port, "the user asked for this one");
+
+        forward.lock().chosen = true;
+        let moved = forward.repick_if_taken().expect("the port is taken");
+        assert_ne!(moved, port);
+        assert_eq!(forward.port(), moved);
+
+        drop(taken);
+        forward.lock().port = port;
+        assert_eq!(forward.repick_if_taken(), None, "free again, so it stays");
     }
 
     #[test]

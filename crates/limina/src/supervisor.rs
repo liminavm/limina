@@ -50,16 +50,17 @@ pub const WORKER_EXIT_REBOOT: i32 = 125;
 /// leaves it alone (it only ever relaunches [`WORKER_EXIT_REBOOT`]); we just report it distinctly.
 pub const WORKER_EXIT_SNAPSHOT: i32 = 126;
 
-/// Worker process exit code meaning "the snapshot was taken on a machine whose devices differ
-/// from this one's, so the worker refused to restore it" — restoring would leave the guest's
-/// drivers bound to slots that now hold other devices. Mirrors limina-vmm's constant by hand,
-/// like the two above. The supervisor puts the snapshot back ([`keep_refused_snapshot`]).
+/// Worker process exit code meaning "the snapshot was not restored and the guest has not run".
+/// Either the machine it was taken on differs from this one, and restoring would leave the guest's
+/// drivers bound to slots that now hold other devices, or the VM could not be set up at all: a disk
+/// or a port it needs is in use. Mirrors limina-vmm's constant by hand, like the two above. The supervisor puts the snapshot back ([`keep_refused_snapshot`]).
 pub const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
 
 /// What a refused resume tells the user, in the log, the window and the control center alike.
-pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session does not fit the VM it \
-    would resume into, so it was not resumed, and the session is kept. Usually the VM was \
-    suspended with other hardware than it has now: another number of virtual CPUs or amount of \
+pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session could not be resumed, and \
+    the session is kept. A disk or the SSH port it needs may be in use by another VM: stop that \
+    one and resume again. Otherwise the session does not fit the VM it would resume into, usually \
+    because the VM was suspended with other hardware than it has now: another number of virtual CPUs or amount of \
     memory, a window where it now has none, input devices ([hardware] input, start --input) it no \
     longer has or the other way round, or a limina build older than the one resuming it (a new \
     device moves the others, or a device now offers the guest something else). The session file \
@@ -678,7 +679,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     install_signal_handlers()?;
     install_panic_kill_hook();
     let mut args: Vec<OsString> = spec.args.iter().map(OsString::from).collect();
-    if let Some(port) = crate::runtime_ctl::forward_port() {
+    if let Some(port) = crate::runtime_ctl::forward_port_for_spawn() {
         forward_on(&mut args, port);
     }
     // What the worker's environment adds to ours; applied the same way on either path.
@@ -914,9 +915,18 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
                     Ok(())
                 });
             }
-            let child = cmd
-                .spawn()
-                .with_context(|| format!("spawning worker {:?}", spec.vmm_bin))?;
+            let child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    // No worker ran, so the session this start took is untouched: put it back.
+                    // (A launch through launchd that failed halfway is not this case: a worker
+                    // may exist, and may be running the guest.)
+                    if resumed && let Some(snap) = &spec.snapshot_file {
+                        keep_refused_snapshot(snap, spec.suspend_state_file.as_deref());
+                    }
+                    return Err(e).with_context(|| format!("spawning worker {:?}", spec.vmm_bin));
+                }
+            };
             log::info!(
                 "VM worker started (pid {}); Ctrl-C to power off",
                 child.id()

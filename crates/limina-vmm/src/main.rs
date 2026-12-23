@@ -676,6 +676,11 @@ fn raise_fd_limit() {
 static LOG_GUARD: std::sync::Mutex<Option<tracing_appender::non_blocking::WorkerGuard>> =
     std::sync::Mutex::new(None);
 
+/// The worker's exit code for a snapshot it did not restore, with the guest never run: the
+/// supervisor keeps the snapshot. Mirrored by hand in limina's
+/// `supervisor::WORKER_EXIT_RESTORE_REFUSED`.
+pub(crate) const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
+
 /// Exit the worker with `code` once the log lines already emitted have reached stderr. A
 /// plain `process::exit` right after a log line races the logger's writer thread, and the
 /// line that explains the exit is the one lost (a refused restore's device difference).
@@ -784,7 +789,21 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    let restoring = cli.restore.is_some();
+    match run(cli) {
+        // Whatever stopped a restoring worker before its VM was built -- a disk another VM holds,
+        // a taken port -- stopped it before the guest ran. The disk is as the suspend left it, so
+        // the session is still good: refuse it rather than exit as a crash, which costs it.
+        Err(e) if restoring && !krun::vm_was_built() => {
+            log::error!("restore refused: the VM could not be set up: {e:#}");
+            exit_flushing_logs(WORKER_EXIT_RESTORE_REFUSED)
+        }
+        ran => ran,
+    }
+}
 
+/// Set the VM up as `cli` asks and run it.
+fn run(cli: Cli) -> Result<()> {
     // Bound the host GPU memory the guest can hold (mechanism: virglrs's
     // `budget.rs`, which reads this once at its first allocation). Policy is here
     // because guest RAM is here. An explicit setting always wins; `0` keeps the ledger

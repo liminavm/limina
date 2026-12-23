@@ -20,6 +20,7 @@ mod switch;
 mod uplink;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::unbounded;
@@ -873,6 +874,14 @@ fn block_device(disk: &DiskSpec) -> Result<BlockDevice> {
     Ok(device)
 }
 
+/// Whether [`boot`] got as far as a VM whose guest may have run.
+static VM_BUILT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the guest may have run in this process. Until it has, its disk is as it was.
+pub fn vm_was_built() -> bool {
+    VM_BUILT.load(Ordering::SeqCst)
+}
+
 /// Build and run the microVM. Blocks indefinitely running our own event loop.
 ///
 /// On guest power-off, libkrun's `Vmm::stop` calls `libc::exit` and tears down this
@@ -916,9 +925,6 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         spec.shares.len(),
         spec.display.is_some(),
     );
-    /// The snapshot was taken on a machine whose devices differ from this one's. Mirrored by
-    /// hand in limina's `supervisor::WORKER_EXIT_RESTORE_REFUSED`.
-    const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
     let vmm = match vmm::builder::build_microvm(
         &vmr,
         &mut event_manager,
@@ -935,7 +941,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         // before the exit. Nothing is running yet, so no other teardown is needed; the
         // distinct code tells the supervisor to keep the snapshot.
         Err(vmm::builder::StartMicrovmError::Internal(vmm::Error::RestoreRefused(_))) => {
-            crate::exit_flushing_logs(WORKER_EXIT_RESTORE_REFUSED)
+            crate::exit_flushing_logs(crate::WORKER_EXIT_RESTORE_REFUSED)
         }
         // Any other failure to build a restoring VM is a snapshot this machine cannot take: other
         // vCPUs or memory than it was saved with, or a damaged file. The guest has not run, so
@@ -944,10 +950,13 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         // told, rather than exiting as a crash that costs them the session.
         Err(e) if spec.restore_file.is_some() => {
             log::error!("restore refused: the snapshot cannot be restored into this VM: {e:?}");
-            crate::exit_flushing_logs(WORKER_EXIT_RESTORE_REFUSED)
+            crate::exit_flushing_logs(crate::WORKER_EXIT_RESTORE_REFUSED)
         }
         Err(e) => return Err(anyhow!("build_microvm: {e:?}")),
     };
+    // Before anything else that can fail: from here on the guest may be writing its disk, so a
+    // snapshot restored above is spent whatever happens next.
+    VM_BUILT.store(true, Ordering::SeqCst);
     if let Some(path) = &spec.restore_file {
         log::info!("restoring from snapshot {path:?}");
     }

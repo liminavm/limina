@@ -365,9 +365,16 @@ pub fn set_forward(forward: Option<SshForward>) {
     push();
 }
 
-/// The host port the SSH forward is on now, if the VM has one.
-pub fn forward_port() -> Option<u16> {
-    lock(&FORWARD).as_ref().map(SshForward::port)
+/// The host port a worker about to be spawned is to hold the SSH forward on, if the VM has one:
+/// where it was, unless limina chose that one and another process has taken it since. Nothing
+/// holds the port while a VM sits suspended in its window.
+pub fn forward_port_for_spawn() -> Option<u16> {
+    let forward = lock(&FORWARD).clone()?;
+    if let Some(port) = forward.repick_if_taken() {
+        println!("guest SSH forward ready: ssh -p {port} <user>@127.0.0.1");
+        push();
+    }
+    Some(forward.port())
 }
 
 /// Publish the address the guest's NIC holds (and tell every watcher). A change is printed too, as

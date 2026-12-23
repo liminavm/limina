@@ -2384,7 +2384,11 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             runtime_ctl::set_net_control(Some(link.clone()));
         }
         runtime_ctl::follow_address(link.clone());
-        ssh_forward = Some(forward::SshForward::on_worker(port, link));
+        ssh_forward = Some(forward::SshForward::on_worker(
+            port,
+            cli.ssh_port.is_none(),
+            link,
+        ));
         println!("guest SSH forward ready: ssh -p {port} <user>@127.0.0.1");
     }
     runtime_ctl::set_forward(ssh_forward.clone());
