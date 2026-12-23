@@ -163,8 +163,9 @@ position in the full list. Escape in the field clears it.
 **A9. The menu-bar icon.** With `LIMINA_MENU_BAR_ICON=1`, the icon's menu lists the machines under
 Running, Suspended and Stopped headers, each with what a click does (Show Window, Resume, Start) and
 a running one's memory held; then New Machine…, Open Limina, Show Icon in Menu Bar (ticked) and Quit
-Limina. Clicking a machine does what double-clicking its card does, also with another application
-in front: a running machine's window comes forward and has the keyboard. Open Limina brings the window
+Limina. Clicking a machine does what double-clicking its card does. With another application in
+front, the machine's window comes forward and has the keyboard, whether the click showed it, started
+the machine or resumed it. Open Limina brings the window
 back after ⌘W. Show Icon in Menu Bar removes the icon; View ▸ Show Icon in Menu Bar brings it back.
 Without the variable a test center shows no icon.
 

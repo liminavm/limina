@@ -203,6 +203,10 @@ static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
 /// Asked for by [`show`]; the window's next tick does it.
 static SHOW: AtomicBool = AtomicBool::new(false);
 
+/// Set for a VM the control center starts: its window opens in front of every application's. One
+/// started from a shell or a script opens behind the application in use, which keeps the keyboard.
+pub const IN_FRONT_ENV: &str = "LIMINA_WINDOW_IN_FRONT";
+
 /// Bring the VM's window in front of every other application's, from any thread.
 pub fn show() -> Result<(), String> {
     if !HAS_WINDOW.load(Ordering::Relaxed) {
@@ -2331,6 +2335,9 @@ pub fn run(
     window.makeKeyAndOrderFront(None);
     app.activate();
     HAS_WINDOW.store(true, Ordering::Relaxed);
+    if std::env::var_os(IN_FRONT_ENV).is_some() {
+        SHOW.store(true, Ordering::Relaxed);
+    }
 
     // Per-timer state (main thread only).
     // Restore the fullscreen the VM stopped in, on the first tick rather than here:

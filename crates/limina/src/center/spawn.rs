@@ -49,6 +49,9 @@ const LOG_TAIL_LINES: usize = 12;
 ///
 /// Refuses before spawning when pre-flight finds a blocker, so "the disk is missing" is an
 /// error the caller can show rather than a line in a log nobody opens.
+///
+/// Its window comes up in front of every application's: someone just asked for it here, perhaps
+/// from the menu-bar icon with another application in front.
 pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let cfg = bundle
         .load()
@@ -65,6 +68,7 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let child = Command::new(exe)
         .arg("start")
         .arg(&bundle.path)
+        .env(crate::window::IN_FRONT_ENV, "1")
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(log.try_clone().context("duplicating the log fd")?)
