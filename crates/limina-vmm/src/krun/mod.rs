@@ -866,10 +866,17 @@ fn detect_image_type(path: &std::path::Path) -> DiskFormat {
 
 /// A virtio-blk device on `disk`. libkrun picks write-back caching for an image file.
 fn block_device(disk: &DiskSpec) -> Result<BlockDevice> {
-    let format = detect_image_type(&disk.path);
+    let format = if disk.qcow2 {
+        DiskFormat::Qcow2
+    } else {
+        detect_image_type(&disk.path)
+    };
     let mut device = BlockDevice::new(&disk.id, &disk.path, format)
         .map_err(|e| anyhow!("virtio-blk {}: {e:?}", disk.id))?;
     device.set_read_only(disk.read_only);
+    // Found by its magic alone, a qcow2 header may be something the guest wrote on a raw disk, and
+    // it can name any file on the host.
+    device.set_open_referenced_files(disk.qcow2);
     device.set_sync_mode(SyncMode::Full);
     Ok(device)
 }

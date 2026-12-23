@@ -50,8 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # and a filter that matches no test passes -- which the sweep would report as a hole it is not.
 TEST_ARGS = {
     'third_party/libkrun/src/devices': ['--features', 'usb'],
-    # The same crate with the TPM, whose build the proofs above have no use for.
-    'third_party/libkrun/src/devices/.': ['--features', 'usb,gpu,tpm'],
+    # The same crate with the TPM and the disks, whose build the proofs above have no use for.
+    'third_party/libkrun/src/devices/.': ['--features', 'usb,gpu,tpm,blk'],
 }
 
 # (name, file to edit, what to replace, what with, crate directory, witness)
@@ -684,6 +684,24 @@ SABOTAGES = [
         """        if row.broken {""",
         'crates/limina',
         'each_state_offers_what_can_be_done_in_it',
+    ),
+    (
+        'a guest may name files on the Mac in a header it wrote',
+        'crates/limina/src/vmlib/preflight.rs',
+        """            && !cfg.disks.iter().any(vouched)""",
+        """            && cfg.disks.iter().any(vouched)""",
+        'crates/limina',
+        'a_disk_that_names_a_file_waits_for_the_users_word',
+    ),
+    (
+        'an image opens the files it names when they are closed',
+        'third_party/libkrun/src/devices/src/virtio/block/device.rs',
+        """                if open_referenced_files {
+                    qcow2""",
+        """                if true {
+                    qcow2""",
+        'third_party/libkrun/src/devices/.',
+        'an_image_opens_the_files_it_names_only_when_allowed',
     ),
     (
         'agreeing to a machine agrees to whatever it asks for later',

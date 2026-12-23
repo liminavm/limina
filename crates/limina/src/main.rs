@@ -114,12 +114,12 @@ struct Cli {
     #[arg(long)]
     rootfs: Option<PathBuf>,
 
-    /// Attach a disk to the guest as virtio-blk (repeatable): `PATH[:ro][:create=SIZE]`. The
+    /// Attach a disk to the guest as virtio-blk (repeatable): `PATH[:qcow2][:ro][:create=SIZE]`. The
     /// first `--disk` is the boot disk (`vda`), the next `vdb`, and so on — attach order is
     /// device order. `:ro` opens it read-only; `:create=SIZE` (e.g. `50G`, `512M`) creates a
     /// blank sparse raw image at PATH if it doesn't already exist, then attaches it. Optional
     /// for a direct kernel boot.
-    #[arg(long, value_name = "PATH[:ro][:create=SIZE]")]
+    #[arg(long, value_name = "PATH[:qcow2][:ro][:create=SIZE]")]
     disk: Vec<String>,
 
     /// Open the FIRST `--disk` read-only (back-compat alias; prefer a per-disk `:ro` suffix).
@@ -1749,7 +1749,12 @@ fn cli_from_definition(
     for d in &cfg.disks {
         let p = bundle.resolve_path(&d.path);
         let s = path_arg(&p)?;
-        disk.push(format!("{s}{}", if d.ro { ":ro" } else { "" }));
+        let qcow2 = d.format == Some(vmlib::schema::DiskFormat::Qcow2);
+        disk.push(format!(
+            "{s}{}{}",
+            if qcow2 { ":qcow2" } else { "" },
+            if d.ro { ":ro" } else { "" }
+        ));
     }
     let cdrom: Vec<PathBuf> = cfg
         .cdroms
@@ -3100,16 +3105,18 @@ fn parse_share(spec: &str) -> Result<ShareSpec> {
     })
 }
 
-/// A parsed `--disk PATH[:ro][:create=SIZE]` option.
+/// A parsed `--disk PATH[:qcow2][:ro][:create=SIZE]` option.
 #[derive(Debug, PartialEq, Eq)]
 struct DiskOpt {
     path: PathBuf,
     read_only: bool,
+    /// A qcow2 image whose header may name other files to open.
+    qcow2: bool,
     /// When set, create a blank sparse raw of this many bytes at `path` if it's absent.
     create: Option<u64>,
 }
 
-/// Parse `--disk PATH[:ro][:create=SIZE]`. Recognized `:`-suffixes (`:ro`, `:create=SIZE`) are
+/// Parse `--disk PATH[:qcow2][:ro][:create=SIZE]`. Recognized `:`-suffixes are
 /// stripped from the right in any order; everything left is the path, so interior colons in a
 /// path are fine. The one un-escapable edge (shared with `--share`): a path that literally ends
 /// in `:ro` is read as the flag. `SIZE` accepts a `K`/`M`/`G`/`T` binary suffix (bare = bytes).
@@ -3203,12 +3210,16 @@ fn fido_store_path(cli: &Cli) -> Option<PathBuf> {
 fn parse_disk(spec: &str) -> Result<DiskOpt> {
     let mut rest = spec;
     let mut read_only = false;
+    let mut qcow2 = false;
     let mut create = None;
     while let Some(colon) = rest.rfind(':') {
         let token = &rest[colon + 1..];
         if token == "ro" {
             anyhow::ensure!(!read_only, "--disk {spec:?}: ':ro' given twice");
             read_only = true;
+        } else if token == "qcow2" {
+            anyhow::ensure!(!qcow2, "--disk {spec:?}: ':qcow2' given twice");
+            qcow2 = true;
         } else if let Some(size) = token.strip_prefix("create=") {
             anyhow::ensure!(create.is_none(), "--disk {spec:?}: ':create=' given twice");
             create =
@@ -3219,9 +3230,14 @@ fn parse_disk(spec: &str) -> Result<DiskOpt> {
         rest = &rest[..colon];
     }
     anyhow::ensure!(!rest.is_empty(), "--disk has an empty path: {spec:?}");
+    anyhow::ensure!(
+        !(qcow2 && create.is_some()),
+        "--disk {spec:?}: ':create=' makes a raw image, so it can't be ':qcow2'"
+    );
     Ok(DiskOpt {
         path: PathBuf::from(rest),
         read_only,
+        qcow2,
         create,
     })
 }
@@ -3253,10 +3269,21 @@ fn build_disk_args(disks: &[String], read_only: bool, cdroms: &[PathBuf]) -> Res
         }
         vmlib::preflight::validate_disk_path(&disk.path)?;
         check_unique(&disk.path)?;
+        if !disk.qcow2
+            && let Some(named) = vmlib::approval::named_file(&disk.path)
+        {
+            anyhow::bail!(
+                "{:?} is a qcow2 image that needs {named}, which limina opens only if you say the \
+                 image is yours: add :qcow2 after its path. Don't if it was ever a guest's raw \
+                 disk, because the guest may have written that name",
+                disk.path
+            );
+        }
         out.push("--disk".into());
         out.push(format!(
-            "{}{}",
+            "{}{}{}",
             path_arg(&disk.path)?,
+            if disk.qcow2 { ":qcow2" } else { "" },
             if disk.read_only { ":ro" } else { "" }
         ));
     }
@@ -3672,6 +3699,29 @@ mod tests {
     }
 
     #[test]
+    fn a_qcow2_image_that_names_a_file_needs_the_users_word() {
+        let dir = std::env::temp_dir().join(format!("limina-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("overlay.qcow2");
+        let mut head = vec![0u8; 512];
+        head[..4].copy_from_slice(b"QFI\xfb");
+        head[4..8].copy_from_slice(&2u32.to_be_bytes());
+        head[8..16].copy_from_slice(&100u64.to_be_bytes());
+        head[16..20].copy_from_slice(&9u32.to_be_bytes());
+        head[100..109].copy_from_slice(b"/etc/host");
+        std::fs::write(&image, head).unwrap();
+        let spec = path_arg(&image).unwrap().to_string();
+        let refused = build_disk_args(std::slice::from_ref(&spec), false, &[]).unwrap_err();
+        assert!(format!("{refused:#}").contains("/etc/host"), "{refused:#}");
+        assert_eq!(
+            build_disk_args(&[format!("{spec}:ro:qcow2")], false, &[]).unwrap(),
+            vec!["--disk".to_string(), format!("{spec}:qcow2:ro")]
+        );
+        assert!(parse_disk("/d/new:qcow2:create=1G").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn parse_disk_keeps_interior_colons_in_path() {
         // A colon that isn't a recognized trailing option stays part of the path.
         let d = parse_disk("/weird:dir/disk.raw").unwrap();
@@ -3821,10 +3871,12 @@ mod tests {
                 DiskEntry {
                     path: "disks/root.raw".into(),
                     ro: false,
+                    format: None,
                 },
                 DiskEntry {
                     path: "/elsewhere/data.raw".into(),
                     ro: true,
+                    format: None,
                 },
             ],
             cdroms: vec![CdromEntry {

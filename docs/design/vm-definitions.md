@@ -56,6 +56,7 @@ serial_console = "off"          # ACPI machine: off|both|only
 
 [[disk]]                        # ordered: attach order is device order
 path = "disks/root.raw"         # relative = inside the bundle
+# format = "qcow2"              # only to vouch for an image that names other files (a backing file)
 [[disk]]
 path = "/Volumes/Big/scratch.raw"
 ro   = false

@@ -68,6 +68,8 @@ pub enum Code {
     DiskMissing,
     DiskUnreadable,
     DiskNotAFile,
+    /// A qcow2 image whose header names another file, without the user having vouched for it.
+    DiskNamesAFile,
     DiskInUse,
     CdromMissing,
     ImageAttachedTwice,
@@ -439,6 +441,26 @@ fn check_images(bundle: &VmBundle, cfg: &VmConfig, depth: Depth, out: &mut Vec<F
             seen.push((key, shown.clone()));
         }
 
+        let vouched = |d: &super::schema::DiskEntry| {
+            bundle.resolve_path(&d.path) == path && d.format.is_some()
+        };
+        if is_disk
+            && !cfg.disks.iter().any(vouched)
+            && let Some(named) = super::approval::named_file(&path)
+        {
+            out.push(
+                Finding::blocker(
+                    Code::DiskNamesAFile,
+                    shown.clone(),
+                    format!("{shown} is a qcow2 image that needs {named}"),
+                )
+                .with_remedy(
+                    "if you made the image that way, add format = \"qcow2\" to its [[disk]] in \
+                     vm.toml; if it was a guest's raw disk, the guest may have written that name",
+                ),
+            );
+        }
+
         // Opening every image read-write on the center's refresh would be wasteful, and a
         // running VM holds its own locks — so this is a click/CLI-time check only.
         if depth == Depth::Full && is_disk && !ro && disk_is_locked_elsewhere(&path) {
@@ -781,6 +803,34 @@ mod tests {
         // The absolute path, not the "disks/root.raw" the config spells.
         assert!(msg.contains(disk.to_str().unwrap()), "{msg}");
         assert!(msg.contains(":create=SIZE"), "{msg}");
+
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// A guest can write a qcow2 header on its raw disk, naming any file on the Mac.
+    #[test]
+    fn a_disk_that_names_a_file_waits_for_the_users_word() {
+        let _g = env_lock();
+        let (lib, bundle, mut cfg) = startable("pf-named");
+        let disk = bundle.resolve_path(&cfg.disks[0].path);
+        let mut head = vec![0u8; 512];
+        head[..4].copy_from_slice(b"QFI\xfb");
+        head[4..8].copy_from_slice(&2u32.to_be_bytes());
+        std::fs::write(&disk, &head).unwrap();
+        assert!(check(&bundle, &cfg, Depth::Cheap).is_startable());
+
+        head[8..16].copy_from_slice(&100u64.to_be_bytes());
+        head[16..20].copy_from_slice(&10u32.to_be_bytes());
+        head[100..110].copy_from_slice(b"/etc/hosts");
+        std::fs::write(&disk, &head).unwrap();
+        let r = check(&bundle, &cfg, Depth::Cheap);
+        assert!(codes(&r).contains(&Code::DiskNamesAFile), "{:?}", codes(&r));
+        let msg = format!("{:#}", r.ensure_startable().unwrap_err());
+        assert!(msg.contains("/etc/hosts"), "{msg}");
+
+        cfg.disks[0].format = Some(crate::vmlib::schema::DiskFormat::Qcow2);
+        assert!(check(&bundle, &cfg, Depth::Cheap).is_startable());
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

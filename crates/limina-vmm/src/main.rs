@@ -572,16 +572,20 @@ fn parse_share(spec: &str) -> Result<FsShare> {
     })
 }
 
-/// Parse a `--disk PATH[:ro]` attach spec. The `:ro` suffix is a flag only when it's the exact
-/// trailing token; interior colons stay in the path. (`:create` is resolved by the supervisor,
-/// so the worker only ever sees `PATH[:ro]`.)
-fn parse_disk_attach(spec: &str) -> Result<(PathBuf, bool)> {
-    let (path, read_only) = match spec.strip_suffix(":ro") {
+/// Parse a `--disk PATH[:qcow2][:ro]` attach spec into the path, `ro` and `qcow2`. A suffix is a
+/// flag only when it's the exact trailing token; interior colons stay in the path. (`:create` is
+/// resolved by the supervisor, which always writes the two others in this order.)
+fn parse_disk_attach(spec: &str) -> Result<(PathBuf, bool, bool)> {
+    let (rest, read_only) = match spec.strip_suffix(":ro") {
         Some(p) => (p, true),
         None => (spec, false),
     };
+    let (path, qcow2) = match rest.strip_suffix(":qcow2") {
+        Some(p) => (p, true),
+        None => (rest, false),
+    };
     anyhow::ensure!(!path.is_empty(), "--disk has an empty path: {spec:?}");
-    Ok((PathBuf::from(path), read_only))
+    Ok((PathBuf::from(path), read_only, qcow2))
 }
 
 /// Take a non-blocking advisory exclusive lock (`flock(LOCK_EX)`) on each writable disk's
@@ -856,7 +860,7 @@ fn run(cli: Cli) -> Result<()> {
         .iter()
         .enumerate()
         .map(|(i, spec)| {
-            let (path, mut read_only) = parse_disk_attach(spec)?;
+            let (path, mut read_only, qcow2) = parse_disk_attach(spec)?;
             if i == 0 && cli.read_only {
                 read_only = true;
             }
@@ -869,6 +873,7 @@ fn run(cli: Cli) -> Result<()> {
                 id,
                 path,
                 read_only,
+                qcow2,
             })
         })
         .collect::<Result<_>>()?;
@@ -1130,14 +1135,19 @@ mod tests {
 
     #[test]
     fn parse_disk_attach_ro_suffix() {
-        let (p, ro) = parse_disk_attach("/d/a.raw").unwrap();
+        let (p, ro, _) = parse_disk_attach("/d/a.raw").unwrap();
         assert_eq!(p, PathBuf::from("/d/a.raw"));
         assert!(!ro);
-        let (p, ro) = parse_disk_attach("/d/a.raw:ro").unwrap();
+        let (p, ro, qcow2) = parse_disk_attach("/d/a.raw:ro").unwrap();
+        assert!(!qcow2);
         assert_eq!(p, PathBuf::from("/d/a.raw"));
         assert!(ro);
         // Interior colon is part of the path.
-        let (p, ro) = parse_disk_attach("/weird:dir/a.raw").unwrap();
+        let given = parse_disk_attach("/d/a.qcow2:qcow2:ro").unwrap();
+        assert_eq!(given, (PathBuf::from("/d/a.qcow2"), true, true));
+        // The name alone says nothing: the guest wrote what is inside it.
+        assert!(!parse_disk_attach("/d/a.qcow2").unwrap().2);
+        let (p, ro, _) = parse_disk_attach("/weird:dir/a.raw").unwrap();
         assert_eq!(p, PathBuf::from("/weird:dir/a.raw"));
         assert!(!ro);
         assert!(parse_disk_attach(":ro").is_err());
@@ -1171,11 +1181,13 @@ mod tests {
             id: "root".into(),
             path: path.clone(),
             read_only: false,
+            qcow2: false,
         };
         let ro = DiskSpec {
             id: "root".into(),
             path: path.clone(),
             read_only: true,
+            qcow2: false,
         };
 
         // First writable attach takes the lock.

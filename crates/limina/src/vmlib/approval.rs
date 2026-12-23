@@ -207,6 +207,11 @@ fn based_on(image: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// A file `image` can't be opened without besides itself, if it is a qcow2 image that names one.
+pub fn named_file(image: &Path) -> Option<String> {
+    qcow2_names(image)?.into_iter().next()
+}
+
 /// The files a qcow2 image's header names. `None` for anything else.
 fn qcow2_names(image: &Path) -> Option<Vec<String>> {
     // Longer than the format lets a name be.
@@ -649,6 +654,7 @@ mod tests {
             cfg.disks = vec![DiskEntry {
                 path: path.into(),
                 ro: false,
+                format: None,
             }];
             reach(&b, &cfg)
         };

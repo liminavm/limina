@@ -312,6 +312,78 @@ fn qcow2_data_disk_reads_writes_and_survives_reboot() {
     eprintln!("teardown outcome: {outcome:?}");
 }
 
+/// A guest cannot turn its raw disk into a view of another file on the Mac.
+///
+/// A qcow2 header can name a file the image is based on, and a guest can write any bytes it likes
+/// at the start of a raw disk. The worker reads those bytes again at every boot, so a guest that
+/// writes such a header and reboots must not find the named file on its disk. What the machine
+/// does instead is not this test's business: it may refuse to start, saying why, or show the disk
+/// as it is.
+#[test]
+fn a_raw_disk_cannot_become_a_view_of_a_host_file() {
+    if !limina_test::require_hvf_or_skip("a_raw_disk_cannot_become_a_view_of_a_host_file") {
+        return;
+    }
+    const SECRET: &str = "limina-host-file-no-guest-was-given";
+    let secret = std::env::temp_dir().join(format!("limina-test-secret-{}", std::process::id()));
+    let mut contents = SECRET.as_bytes().to_vec();
+    contents.resize(64 * 1024, b'\n');
+    std::fs::write(&secret, contents).expect("writing the host's file");
+
+    let cfg = GuestConfig::fedora_from_env()
+        .expect("resolving guest config")
+        .with_net()
+        .with_blank_data_disk(DATA_DISK_BYTES);
+    let mut guest = Guest::boot(&cfg).expect("spawning the limina supervisor");
+    guest
+        .wait_for_ssh(Duration::from_secs(180))
+        .expect("guest did not reach sshd");
+    guest
+        .ssh_poll("test -b /dev/vdb && echo ok", Duration::from_secs(30))
+        .expect("/dev/vdb never appeared");
+
+    // A version 2 image of 64 KiB with nothing allocated: every read falls through to the file it
+    // says it is based on.
+    let script = format!(
+        "import struct,os\n\
+         name=b'{}'\n\
+         c=65536\n\
+         d=bytearray(4*c)\n\
+         d[0:72]=struct.pack('>4sIQIIQIIQQIIQ',b'QFI\\xfb',2,1024,len(name),16,c,0,1,c,2*c,1,0,0)\n\
+         d[1024:1024+len(name)]=name\n\
+         d[2*c:2*c+8]=struct.pack('>Q',3*c)\n\
+         for i in range(4): d[3*c+2*i:3*c+2*i+2]=struct.pack('>H',1)\n\
+         f=os.open('/dev/vdb',os.O_WRONLY)\n\
+         os.write(f,d)\n\
+         os.fsync(f)\n",
+        secret.display()
+    );
+    guest
+        .ssh_exec(&format!("sudo python3 - <<'PY'\n{script}PY\n"))
+        .expect("writing a qcow2 header on the raw disk");
+
+    match guest.reboot_and_wait(Duration::from_secs(180)) {
+        Ok(_) => {
+            let head = guest
+                .ssh_exec("sudo head -c 64 /dev/vdb | base64 -w0")
+                .expect("reading the disk after the reboot");
+            let wanted = guest
+                .ssh_exec(&format!("printf %s {SECRET} | base64 -w0"))
+                .expect("encoding what must not be there");
+            assert!(
+                !head.starts_with(&wanted.trim()[..40]),
+                "the guest reads the host's {} through its own disk",
+                secret.display()
+            );
+            guest
+                .shutdown(Duration::from_secs(20))
+                .expect("supervisor did not stop");
+        }
+        Err(e) => eprintln!("the machine did not come back, which is a refusal: {e:#}"),
+    }
+    let _ = std::fs::remove_file(&secret);
+}
+
 /// M10 Phase 3a — **boot from install media**. An EFI-bootable aarch64 installer ISO, attached as
 /// the *sole* disk (so it is `vda`, read-only) via the firmware path, must reach its own
 /// bootloader: the firmware's El Torito + FAT driver stack discovers the embedded ESP and

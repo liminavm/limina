@@ -280,7 +280,7 @@ libkrun." Multiple disks themselves need **no** patch.
 ## 9. CLI / API surface
 
 ```
---disk PATH[:ro][:create=SIZE]   # repeatable; first --disk is the boot disk.
+--disk PATH[:qcow2][:ro][:create=SIZE]   # repeatable; first --disk is the boot disk.
 --cdrom PATH                     # sugar for --disk PATH:ro (read-only ISO); appended after data disks.
 --read-only                      # back-compat: the SUPERVISOR folds it into disks[0]:ro at arg-emit
                                  #   time (so it applies to the FIRST disk only — documented in help);
@@ -289,7 +289,7 @@ libkrun." Multiple disks themselves need **no** patch.
 
 - **Suffix grammar** (order-independent; reuses the codebase's exact-trailing-`:ro` convention,
   `main.rs:889-892`): a recognized suffix is stripped only when it matches exactly (`:ro`,
-  `:create=SIZE`, later `:qcow2`); everything before is the path. Interior colons in a path are
+  `:qcow2`, `:create=SIZE`); everything before is the path. Interior colons in a path are
   fine; a path literally ending in `:ro` is the un-escapable edge — documented, not solved (same
   limitation `--share` has). Multi-suffix order (`PATH:ro:create=10G` vs `PATH:create=10G:ro`) is
   accepted either way.
@@ -298,13 +298,17 @@ libkrun." Multiple disks themselves need **no** patch.
   ENOENT from EACCES with a clear message), unless `:create=SIZE` is given (then create a sparse
   raw of SIZE if absent; error if present-but-wrong-size). Duplicate-PATH detection is a new
   path-keyed `HashSet` at the supervisor call site (`--share` dedups by *tag*, not path).
-- **Worker contract:** the supervisor emits one `--disk PATH[:ro]` per entry, in declared order;
+- **Worker contract:** the supervisor emits one `--disk PATH[:qcow2][:ro]` per entry, in declared order;
   the worker builds one `DiskSpec` per arg with a positional `block_id` (`disk0`=boot/`"root"`,
   `disk1`, …) — collision-free by construction.
 - **Format** is **auto-detected** (Phase 4, shipped): the worker sniffs the 4-byte magic
   (`detect_image_type`, `krun/mod.rs`) and passes the right `ImageType` to libkrun — no `:qcow2`
   suffix needed. This supersedes the planned explicit suffix and removes the footgun of opening a
   qcow2 as raw. (`:create=SIZE` still makes a *raw*; qcow2 *creation* via `--disk` is out of scope.)
+  A guest can write those four bytes on its own raw disk, so an image found by its magic may not name
+  another file: a qcow2 header can name the file it is based on and one its data is in, and either
+  can be any file on the Mac. Such an image is refused, naming the file, unless the user vouches for
+  it with `:qcow2` (`format = "qcow2"` in a managed VM's `[[disk]]`), which opens the files too.
 - **macOS reachability:** Phase-1 CLI inherits the launching terminal's TCC grants (the worker is
   ad-hoc signed with only the hypervisor entitlement, `hvf-entitlements.plist`), so terminal-run
   works. The eventual `.app` will need TCC handling (user-selected paths / security-scoped

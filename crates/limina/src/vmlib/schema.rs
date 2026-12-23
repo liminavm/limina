@@ -292,6 +292,19 @@ pub struct DiskEntry {
     pub path: PathBuf,
     #[serde(default)]
     pub ro: bool,
+    /// Without it the image's first bytes say whether it is qcow2, and it may not name other
+    /// files: a guest can write those bytes on a raw disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<DiskFormat>,
+}
+
+/// What the user vouches a disk image is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskFormat {
+    /// A qcow2 image. The files its header names, the one it is based on and its data file, are
+    /// opened with it.
+    Qcow2,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -958,6 +971,7 @@ mod tests {
             disks: vec![DiskEntry {
                 path: "disks/root.raw".into(),
                 ro: false,
+                format: Some(DiskFormat::Qcow2),
             }],
             cdroms: vec![],
             networks: vec![NetworkEntry {

@@ -23,6 +23,9 @@ pub struct DiskSpec {
     pub path: PathBuf,
     /// Open the image read-only (protects it from guest writes).
     pub read_only: bool,
+    /// The user says this is a qcow2 image, so the files its header names may be opened. Without
+    /// that the header may be the guest's own writing, and only the image itself is opened.
+    pub qcow2: bool,
 }
 
 /// Where the guest's serial console is wired.

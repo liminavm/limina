@@ -90,6 +90,7 @@ pub fn create(opts: &CreateOpts, dest_dir: &Path) -> Result<VmBundle> {
                 vec![DiskEntry {
                     path: rel,
                     ro: false,
+                    format: None,
                 }]
             }
             (None, None) => vec![],
@@ -182,6 +183,7 @@ fn import_disk(src: &Path, bundle: &VmBundle, mode: ImportMode) -> Result<DiskEn
             Ok(DiskEntry {
                 path: abs,
                 ro: false,
+                format: None,
             })
         }
         ImportMode::CloneIntoBundle => {
@@ -196,6 +198,7 @@ fn import_disk(src: &Path, bundle: &VmBundle, mode: ImportMode) -> Result<DiskEn
             Ok(DiskEntry {
                 path: rel,
                 ro: false,
+                format: None,
             })
         }
     }
