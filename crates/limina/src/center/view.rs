@@ -705,12 +705,16 @@ pub fn memory_bar(
     let all = stack(mtm, true, 4.0, &[&ground]);
     all.setCustomSpacing_afterView(8.0, &ground);
     same_width(&ground, &all, 0.0);
-    let widths: Vec<f64> = items.iter().map(|i| i.fittingSize().width).collect();
+    let widths: Vec<f64> = items.iter().map(|i| i.fittingSize().width.ceil()).collect();
     for line in legend_lines(&widths, width) {
         let views: Vec<&NSView> = items[line].iter().map(|i| &***i).collect();
         let legend = stack(mtm, false, LEGEND_GAP, &views);
         legend.setDistribution(NSStackViewDistribution::Fill);
         legend.addView_inGravity(&spacer(mtm), NSStackViewGravity::Leading);
+        // `legend_lines` fills the line to its end, so the spacer may not cost it a gap.
+        if let Some(last) = views.last() {
+            legend.setCustomSpacing_afterView(0.0, last);
+        }
         all.addView_inGravity(&legend, NSStackViewGravity::Leading);
         same_width(&legend, &all, 0.0);
     }

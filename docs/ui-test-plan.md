@@ -119,7 +119,7 @@ Machines view. Double-click opens the machine (Show Window when running, Start w
 **A5. Narrow and wide.** Ask for a 620-point-wide window: it stops at its minimum width, the cards
 fall to one column, and nothing overlaps or clips. At 1000 points they go back to two, and a
 headless machine's lines are whole. The memory bar's legend goes on to another line before any of its
-items is cut: look at the narrowest width with two machines running. Wherever a card cuts a configuration line short, hovering over
+items is cut: with two machines running, look at every 10 points from the narrowest width to 60 above it. Wherever a card cuts a configuration line short, hovering over
 it shows the whole line.
 
 **A6. Menus follow the selection.** For a selected machine in each state, the enabled items of the
@@ -224,8 +224,9 @@ guest's last frame as its tile (it may land a second after the state), the bar n
 
 **B6. Resume from the card.** From B5, click Resume. The machine runs again, the marker is still
 there, `/proc/uptime` carries on from before the suspend, and `run/` holds
-`snapshot.bin.consumed`. Across B5 and B6 the card's memory held stays within about 1 GB of the
-machine's maximum, however full the guest was.
+`snapshot.bin.consumed`. Across B5 and B6 the card's memory held stays within about 1 GB of
+what it was with the machine running, however full the guest was (graphics memory comes on top of
+the machine's maximum).
 
 **B7. Suspend and resume from the VM window.** Click the header bar's button. The window's status
 reads "Suspended · …", the card goes Suspended with a frame while its supervisor stays alive, and
