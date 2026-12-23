@@ -178,7 +178,8 @@ the state line update in place; at rest they read "—". The SSH box's command i
 puts the command on the clipboard and flips to "Copied ✓" for a moment; without a command it says
 why (the port is picked at start, an address is awaited) or, red, why the network failed. A machine
 that cannot start says why in red under its state, and its Start is greyed out; one that cannot be
-read shows its error in red, Move to Trash… and only its Location. Wide, the boxes stand in two
+read has Open vm.toml (when there is one) and Show in Finder, a What is wrong box (D2) and only its
+Location. Wide, the boxes stand in two
 columns; at the narrowest window, one. The buttons act on that machine, and the page follows its
 state (Resume → Running with Show Window and Suspend). Opening it from a list at the 740-point
 minimum leaves the window at that width. Machine ▸ Show Details (or the card's
@@ -320,20 +321,26 @@ center on it, and enlarge the window so every card is visible:
 
 | Bundle | Break it with |
 |---|---|
-| Bad Toml | `vm.toml` replaced by invalid TOML |
+| Bad Toml | a line `this is [not toml` added to `vm.toml` under `[identity]` |
+| Newer | `config_version = 2` in `vm.toml` |
 | No Toml | `vm.toml` deleted |
 | No Disk | `disks/root.raw` deleted |
 | Bad Snapshot | `run/snapshot.bin` replaced by 4 KiB of random bytes, a real `splash.png` beside it |
 | Bad Frame | a random `snapshot.bin` and `splash.png` holding a few bytes of text |
 
-**D1. The center opens.** All five cards are there, and none takes the window or the others down.
-The summary counts the two that cannot be read by themselves: "2 unreadable · 2 suspended · 1 stopped",
+**D1. The center opens.** All six cards are there, and none takes the window or the others down.
+The summary counts the three that cannot be read by themselves: "3 unreadable · 2 suspended · 1 stopped",
 with the first part whole at every width.
 
-**D2. Cannot be read.** Bad Toml and No Toml say Cannot be read, with Move to Trash… as the action
-and Show in Finder in the menu.
-**Undecided:** how much of the reason the card shows. It prints the TOML parser's whole message,
-caret diagram included, for Bad Toml, and a path cut short before the reason for No Toml.
+**D2. Cannot be read.** Bad Toml, No Toml and Newer say Cannot be read, then why in one red
+sentence of at most two lines, without a path: "Line N of vm.toml is not valid: key with no value.",
+"vm.toml is missing.", "It was made by a newer Limina." There are no figures under it. The list says
+the same under the name, on one line. The card's button is Details, and Move to Trash… is in the "…"
+menu. Details, or a double click on the card or the list row, opens the machine's page. Its What is
+wrong box has the whole error; for Bad Toml, also the line itself, numbered, with the word at fault
+underlined in red. Copy Error puts the raw error, path included, on the clipboard and reads
+"Copied ✓" for a moment. Open vm.toml opens the file in the text editor; No Toml has no such button.
+Put each file right: within two seconds the page becomes the machine's own, without a click.
 
 **D3. Cannot start.** No Disk is Stopped with Start disabled, Start's tooltip says why ("Cannot
 start: …not found"), and `limina check "No Disk"` exits 1 with the same reason. The card says it

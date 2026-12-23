@@ -27,6 +27,7 @@ mod overview;
 mod settings;
 mod settings_window;
 mod spawn;
+mod trouble;
 mod view;
 
 use std::os::fd::AsRawFd;

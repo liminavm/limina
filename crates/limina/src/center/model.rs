@@ -7,6 +7,7 @@
 //! snapshots and only rebuilds the row views when something actually changed.
 
 use super::live;
+use super::trouble::Trouble;
 use crate::runtime_ctl::{GuestAddress, Info};
 use crate::vmlib::{bundle, preflight, runtime, schema};
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ pub struct VmRow {
     pub running: bool,
     /// Supervisor pid when running (0 = unknown-but-running).
     pub pid: i32,
-    /// "8 vCPU · 4G..12G" — or the load error for broken bundles.
+    /// "8 vCPU · 4G..12G" — or, for a machine that cannot be read, why in one sentence.
     pub summary: String,
     /// "root.raw (40 GB) · data.raw (ro)" — the disks/cdroms line ("" = none).
     pub disks: String,
@@ -33,6 +34,8 @@ pub struct VmRow {
     /// vm.toml failed to load/validate: show the row (with the error) but offer no
     /// lifecycle actions except Delete.
     pub broken: bool,
+    /// All there is to say about why, for its details page. Only a `broken` row has it.
+    pub trouble: Option<Trouble>,
     /// Why Start cannot work right now — pre-flight's first blocker, already phrased for a
     /// person. `None` means nothing known is wrong. Only computed while stopped: a running
     /// VM holds its own disk locks, and "why can't it start" is not a question about it.
@@ -145,6 +148,7 @@ pub fn snapshot() -> Vec<VmRow> {
                             running,
                             pid,
                             broken: false,
+                            trouble: None,
                             suspended,
                             bundle: b,
                             colour: 0,
@@ -153,34 +157,38 @@ pub fn snapshot() -> Vec<VmRow> {
                         kept,
                     )
                 }
-                Err(e) => (
-                    VmRow {
-                        cpus: 0,
-                        mem_max_mib: 0,
-                        windowed: false,
-                        network: Network::None,
-                        disk_capacity: 0,
-                        disk_used: 0,
-                        parked,
-                        since,
-                        usage,
-                        thumbnail,
-                        name: b.dir_name(),
-                        summary: format!("broken: {e:#}"),
-                        disks: String::new(),
-                        ssh: None,
-                        forward: false,
-                        blocked: Some(format!("{e:#}")),
-                        running,
-                        pid,
-                        broken: true,
-                        suspended,
-                        bundle: b,
-                        colour: 0,
-                    },
-                    String::new(),
-                    None,
-                ),
+                Err(e) => {
+                    let trouble = Trouble::of(&b, &e);
+                    (
+                        VmRow {
+                            cpus: 0,
+                            mem_max_mib: 0,
+                            windowed: false,
+                            network: Network::None,
+                            disk_capacity: 0,
+                            disk_used: 0,
+                            parked,
+                            since,
+                            usage,
+                            thumbnail,
+                            name: b.dir_name(),
+                            summary: trouble.reason.clone(),
+                            disks: String::new(),
+                            ssh: None,
+                            forward: false,
+                            blocked: Some(format!("{e:#}")),
+                            running,
+                            pid,
+                            broken: true,
+                            trouble: Some(trouble),
+                            suspended,
+                            bundle: b,
+                            colour: 0,
+                        },
+                        String::new(),
+                        None,
+                    )
+                }
             }
         })
         .collect();
@@ -554,7 +562,41 @@ mod tests {
         assert_eq!(alpha.ssh.as_deref(), Some("ssh -p 2299 127.0.0.1"));
         let trash = rows.iter().find(|r| r.name == "Trash").unwrap();
         assert!(trash.broken);
-        assert!(trash.summary.starts_with("broken:"), "{}", trash.summary);
+        assert!(trash.trouble.is_some());
+
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// A machine that cannot be read says why in one plain sentence: no parser diagram, no path.
+    #[test]
+    fn a_machine_that_cannot_be_read_says_why_in_a_sentence() {
+        let _guard = crate::vmlib::bundle::tests::env_lock();
+        let lib = crate::vmlib::bundle::tests::scratch_library("unreadable");
+        unsafe { std::env::set_var("LIMINA_VM_LIBRARY", &lib) };
+        for (name, text) in [
+            ("Bad", Some("this is [not toml\n")),
+            ("Gone", None),
+            ("Newer", Some("config_version = 99\n")),
+        ] {
+            let dir = lib.join(format!("{name}.liminavm"));
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(text) = text {
+                std::fs::write(dir.join("vm.toml"), text).unwrap();
+            }
+        }
+        let rows = snapshot();
+        let said = |name: &str| {
+            let row = rows.iter().find(|r| r.name == name).unwrap();
+            assert!(row.broken, "{name}");
+            crate::center::cards::config_lines(row)
+        };
+        assert_eq!(
+            said("Bad"),
+            ["Line 1 of vm.toml is not valid: key with no value.", ""]
+        );
+        assert_eq!(said("Gone"), ["vm.toml is missing.", ""]);
+        assert_eq!(said("Newer"), ["It was made by a newer Limina.", ""]);
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

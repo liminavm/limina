@@ -411,23 +411,31 @@ define_class!(
             let Some(ssh) = row.ssh.as_deref().filter(|s| s.starts_with("ssh ")) else {
                 return;
             };
-            let pb = NSPasteboard::generalPasteboard();
-            pb.clearContents();
-            pb.setString_forType(&NSString::from_str(ssh), unsafe { NSPasteboardTypeString });
-            // Feedback in place when the card's own command was clicked: flip it to
-            // "Copied ✓", and put it back a moment later.
-            if let Some(button) = sender.downcast_ref::<NSButton>() {
-                button.setTitle(&NSString::from_str("Copied ✓"));
-                let button = button.retain();
-                let ssh = ssh.to_string();
-                let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
-                    button.setTitle(&NSString::from_str(&ssh));
-                });
-                let timer =
-                    unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.2, false, &block) };
-                unsafe {
-                    NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-                }
+            copy(ssh, sender, ssh);
+        }
+
+        // The details page of a machine that cannot be read: its error, as it came.
+        #[unsafe(method(copyErrorClicked:))]
+        fn copy_error_clicked(&self, sender: &AnyObject) {
+            if let Some(t) = self.row_for(sender).and_then(|r| r.trouble) {
+                copy(&t.raw, sender, overview::COPY_ERROR);
+            }
+        }
+
+        // And its vm.toml, in the user's text editor.
+        #[unsafe(method(openDefinitionClicked:))]
+        fn open_definition_clicked(&self, sender: &AnyObject) {
+            let Some(row) = self.row_for(sender) else { return };
+            // `-t`: a Mac without a program for .toml files still has a text editor.
+            let opened = std::process::Command::new("/usr/bin/open")
+                .arg("-t")
+                .arg(row.bundle.vm_toml())
+                .status();
+            if !opened.is_ok_and(|s| s.success()) {
+                self.alert(
+                    "Could not open vm.toml",
+                    &format!("It is at {}.", row.bundle.vm_toml().display()),
+                );
             }
         }
 
@@ -1119,12 +1127,15 @@ impl CenterController {
         }
     }
 
-    /// Opening a VM: bring its window forward if it is running, else start or resume it.
+    /// Opening a VM: bring its window forward if it is running, else start or resume it. One that
+    /// cannot be read opens on its details, which say why.
     fn open(&self, row: &VmRow) {
         if self.allowed(sel!(showWindowClicked:), row) {
             show_vm_window(row);
         } else if self.allowed(sel!(startClicked:), row) {
             self.start(row);
+        } else if row.broken {
+            self.show_details(true);
         }
     }
 
@@ -1698,7 +1709,30 @@ impl CenterController {
     ) -> Vec<Retained<NSButton>> {
         let target: &AnyObject = self.as_ref();
         let mut buttons = Vec::new();
-        let main = self.main_button(mtm, row, phase, tag);
+        // The card's button is the way here: a machine that cannot be read has its ways out.
+        let main = match &row.trouble {
+            Some(t) => {
+                if t.has_file {
+                    let open = view::button(
+                        mtm,
+                        target,
+                        "Open vm.toml",
+                        sel!(openDefinitionClicked:),
+                        tag,
+                    );
+                    open.setBezelColor(Some(&NSColor::controlAccentColor()));
+                    buttons.push(open);
+                }
+                Some(view::button(
+                    mtm,
+                    target,
+                    "Show in Finder",
+                    sel!(showInFinderClicked:),
+                    tag,
+                ))
+            }
+            None => self.main_button(mtm, row, phase, tag),
+        };
         let main_action = main.as_ref().and_then(|b| b.action());
         buttons.extend(main);
         for (title, action) in [
@@ -1787,7 +1821,7 @@ impl CenterController {
                         cards::blocked_line(row)
                     }
                     .as_deref(),
-                    note_alert: !row.broken && row.blocked.is_some(),
+                    note_alert: row.blocked.is_some(),
                     dot: &phase_colour(phase),
                     // A bundle that cannot be read has no vCPUs or network to speak of.
                     cpus: &if row.broken {
@@ -1857,6 +1891,15 @@ impl CenterController {
         // A stack gives a hidden view's space back: a broken bundle's one line stands alone.
         rest_label.setHidden(rest.is_empty() && blocked.is_none());
         let compute_label = view::secondary(mtm, &compute, 11.5);
+        if row.broken {
+            compute_label.setTextColor(Some(&NSColor::systemRedColor()));
+            // A sentence, not a list: it wraps before it is cut.
+            compute_label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByWordWrapping);
+            compute_label.setMaximumNumberOfLines(2);
+            if let Some(cell) = compute_label.cell() {
+                cell.setTruncatesLastVisibleLine(true);
+            }
+        }
         // A narrow card cuts these lines short; the whole of each is a hover away.
         for (l, text) in [
             (&compute_label, compute.as_str()),
@@ -1916,11 +1959,27 @@ impl CenterController {
         }
         bottom.addView_inGravity(&more, NSStackViewGravity::Trailing);
 
+        // It costs nothing the Mac can tell, so it has no figures.
+        numbers.setHidden(row.broken);
         let info = view::stack(mtm, true, 6.0, &[&title, &config, &numbers]);
+        if row.broken {
+            view::same_width(&config, &info, 0.0);
+            view::same_width(&compute_label, &config, 0.0);
+        }
+        if row.broken {
+            // Its text can be shorter than the picture: the button still goes at the bottom, and
+            // the space above it is this view's, not the title's to stretch into.
+            info.addView_inGravity(&NSView::new(mtm), NSStackViewGravity::Top);
+        }
         info.addView_inGravity(&bottom, NSStackViewGravity::Top);
         view::same_width(&bottom, &info, 0.0);
         let body = view::stack(mtm, false, 12.0, &[&picture, &info]);
         body.setAlignment(NSLayoutAttribute::Top);
+        if row.broken {
+            info.heightAnchor()
+                .constraintGreaterThanOrEqualToAnchor(&picture.heightAnchor())
+                .setActive(true);
+        }
         info.setContentHuggingPriority_forOrientation(
             1.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
@@ -1955,7 +2014,7 @@ impl CenterController {
                 b.setEnabled(false);
                 return Some(b);
             }
-            Phase::Broken => ("Move to Trash…", sel!(deleteClicked:)),
+            Phase::Broken => ("Details", sel!(showDetailsClicked:)),
             Phase::Stopping => ("Force Stop", sel!(forceStopClicked:)),
             Phase::Running | Phase::Parked if row.windowed => {
                 ("Show Window", sel!(showWindowClicked:))
@@ -2539,6 +2598,29 @@ fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Put `text` on the clipboard. A button that was clicked for it says so in place: it reads
+/// "Copied ✓" for a moment, then `title` again.
+fn copy(text: &str, sender: &AnyObject, title: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: an AppKit constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    let Some(button) = sender.downcast_ref::<NSButton>() else {
+        return;
+    };
+    button.setTitle(&NSString::from_str("Copied ✓"));
+    let button = button.retain();
+    let title = title.to_string();
+    let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+        button.setTitle(&NSString::from_str(&title));
+    });
+    // SAFETY: the block runs on this, the main, thread's run loop.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(1.2, false, &block);
+        NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
 }
 
 /// The sidebar dot's colour for a VM's phase.

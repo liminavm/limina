@@ -14,13 +14,19 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSBox, NSButton, NSColor, NSFont, NSImage, NSImageView, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSLineBreakMode, NSStackView, NSStackViewDistribution,
-    NSStackViewGravity, NSTextField, NSView,
+    NSStackViewGravity, NSTextField, NSUnderlineStyle, NSView,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSString,
+};
 
 use super::cards::{self, Phase};
 use super::model::{Network, VmRow};
+use super::trouble::{Excerpt, Trouble};
 use super::view;
+
+/// The title of the button that copies why a machine cannot be read.
+pub const COPY_ERROR: &str = "Copy Error";
 
 /// The memory section's three figures, each a value and what it is.
 pub fn memory_figures(row: &VmRow) -> [(String, &'static str); 3] {
@@ -198,12 +204,7 @@ pub fn build(
     let title = view::stack(mtm, false, 8.0, &[&swatch, &name]);
     let state = view::secondary(mtm, "", 13.0);
     let head = view::stack(mtm, true, 6.0, &[&title, &state]);
-    let trouble = if row.broken {
-        Some(row.summary.clone())
-    } else {
-        cards::blocked_line(row)
-    };
-    if let Some(t) = &trouble {
+    if let Some(t) = &cards::blocked_line(row) {
         let l = wrapping(mtm, t, 12.5);
         l.setTextColor(Some(&NSColor::systemRedColor()));
         head.addView_inGravity(&l, NSStackViewGravity::Top);
@@ -276,6 +277,11 @@ pub fn build(
         left.push(memory);
         left.push(cpu_box);
     }
+    if let Some(t) = &row.trouble {
+        let views = trouble(mtm, target, t, parts.index as isize);
+        let refs: Vec<&NSView> = views.iter().map(|v| &**v).collect();
+        right.push(section(mtm, "What is wrong", &refs));
+    }
     right.push(config);
 
     if !row.broken {
@@ -329,7 +335,7 @@ pub fn build(
         left.push(section(mtm, "SSH", &[&body]));
     }
 
-    // A machine that cannot be read has one box: it takes the width alone.
+    // A machine that cannot be read has nothing to put beside: its boxes take the whole width.
     if parts.columns >= 2 && !left.is_empty() {
         let l = column(mtm, &left);
         let r = column(mtm, &right);
@@ -357,6 +363,80 @@ pub fn build(
             picture: live,
         },
     )
+}
+
+/// What the page says of a machine that cannot be read: the error in words, the line it is about,
+/// and a button that copies it as it came.
+fn trouble(
+    mtm: MainThreadMarker,
+    target: &AnyObject,
+    t: &Trouble,
+    tag: isize,
+) -> Vec<Retained<NSView>> {
+    let as_view = |l: Retained<NSTextField>| Retained::into_super(Retained::into_super(l));
+    let mut views = vec![as_view(wrapping(mtm, &t.full, 12.5))];
+    if let Some(x) = &t.excerpt {
+        views.push(excerpt(mtm, x));
+    }
+    let note = view::secondary(mtm, t.way_out, 11.5);
+    let copy = view::button(mtm, target, COPY_ERROR, objc2::sel!(copyErrorClicked:), tag);
+    let line = view::stack(mtm, false, 12.0, &[&note, &view::spacer(mtm), &copy]);
+    line.setDistribution(NSStackViewDistribution::Fill);
+    views.push(Retained::into_super(line));
+    views
+}
+
+/// The faulty line on a ground of its own, numbered, the fault underlined in red.
+fn excerpt(mtm: MainThreadMarker, x: &Excerpt) -> Retained<NSView> {
+    // SAFETY: AppKit constants.
+    let (font_key, colour_key, underline_key, weight) = unsafe {
+        (
+            objc2_app_kit::NSFontAttributeName,
+            objc2_app_kit::NSForegroundColorAttributeName,
+            objc2_app_kit::NSUnderlineStyleAttributeName,
+            objc2_app_kit::NSFontWeightRegular,
+        )
+    };
+    let font = NSFont::monospacedSystemFontOfSize_weight(12.0, weight);
+    let thick = NSNumber::new_isize(NSUnderlineStyle::Thick.0);
+    let text = NSMutableAttributedString::new();
+    let add = |part: &str, colour: &NSColor, fault: bool| {
+        let attributes = if fault {
+            NSDictionary::<NSString, AnyObject>::from_slices(
+                &[font_key, colour_key, underline_key],
+                &[font.as_ref(), colour.as_ref(), thick.as_ref()],
+            )
+        } else {
+            NSDictionary::<NSString, AnyObject>::from_slices(
+                &[font_key, colour_key],
+                &[font.as_ref(), colour.as_ref()],
+            )
+        };
+        // SAFETY: each attribute has the class its key asks for.
+        let piece = unsafe {
+            NSAttributedString::new_with_attributes(&NSString::from_str(part), &attributes)
+        };
+        text.appendAttributedString(&piece);
+    };
+    let ink = NSColor::labelColor();
+    add(
+        &format!("{}  ", x.line),
+        &NSColor::secondaryLabelColor(),
+        false,
+    );
+    add(&x.before, &ink, false);
+    add(&x.fault, &NSColor::systemRedColor(), true);
+    add(&x.after, &ink, false);
+    let line = view::label(mtm, "", 12.0, false);
+    line.setAttributedStringValue(&text);
+    let name = view::secondary(mtm, "vm.toml", 11.5);
+    let inner = view::stack(mtm, true, 4.0, &[&name, &line]);
+    let b = NSBox::new(mtm);
+    view::hold(&b, &inner, 12.0, 10.0);
+    b.setBorderWidth(0.0);
+    b.setCornerRadius(7.0);
+    b.setFillColor(&NSColor::systemGrayColor().colorWithAlphaComponent(0.12));
+    Retained::into_super(b)
 }
 
 /// A titled box of the page, its views one under the other.
@@ -428,6 +508,7 @@ mod tests {
             ssh: Some("ssh -p 2222 127.0.0.1".into()),
             forward: true,
             broken: false,
+            trouble: None,
             blocked: None,
             suspended: false,
             parked: false,
