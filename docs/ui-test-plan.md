@@ -147,7 +147,9 @@ box under a header: Machine, State, vCPU, Memory held, CPU, Disk, Network, and a
 stopped machine's memory reads "up to N GB"; a running one's "X GB of N GB", its CPU a percentage,
 both updated in place; disk reads "X of Y". The View menu ticks As List. Clicking a row selects it
 (an accent tint; the sidebar still marks Machines), double-clicking opens it, a right click or "…" gives the
-card's menu. Narrowed, the list drops Disk and Network (below a ~1000-point window), then vCPU and
+card's menu. A long
+name is cut short and nothing else in its row is: the colour square and the state stay, also after
+widening the window from its narrowest. Narrowed, the list drops Disk and Network (below a ~1000-point window), then vCPU and
 CPU, and the columns stay lined up with the header at every width; the window stops at 740 points.
 Light and dark both readable. As Cards brings the cards back.
 
@@ -325,8 +327,8 @@ center on it, and enlarge the window so every card is visible:
 | Bad Frame | a random `snapshot.bin` and `splash.png` holding a few bytes of text |
 
 **D1. The center opens.** All five cards are there, and none takes the window or the others down.
-The summary counts the two that cannot be read by themselves: "2 suspended · 1 stopped · 2 cannot be
-read".
+The summary counts the two that cannot be read by themselves: "2 unreadable · 2 suspended · 1 stopped",
+with the first part whole at every width.
 
 **D2. Cannot be read.** Bad Toml and No Toml say Cannot be read, with Move to Trash… as the action
 and Show in Finder in the menu.

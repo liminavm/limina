@@ -202,7 +202,8 @@ pub fn memory_tip(row: &VmRow) -> String {
     }
 }
 
-/// "1 running · 1 suspended · 2 stopped", leaving out the zeros.
+/// "1 running · 1 suspended · 2 stopped", leaving out the zeros. What is wrong comes first: a
+/// narrow window cuts the end.
 pub fn summary(phases: &[Phase]) -> String {
     let count = |f: fn(Phase) -> bool| phases.iter().filter(|&&p| f(p)).count();
     let running = count(|p| matches!(p, Phase::Running | Phase::Stopping | Phase::Busy));
@@ -210,10 +211,10 @@ pub fn summary(phases: &[Phase]) -> String {
     let stopped = count(|p| matches!(p, Phase::Stopped));
     let broken = count(|p| matches!(p, Phase::Broken));
     let parts: Vec<String> = [
+        (broken, "unreadable"),
         (running, "running"),
         (suspended, "suspended"),
         (stopped, "stopped"),
-        (broken, "cannot be read"),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -444,7 +445,7 @@ mod tests {
         );
         assert_eq!(summary(&[Parked, Stopped]), "1 suspended · 1 stopped");
         assert_eq!(summary(&[]), "No machines yet");
-        assert_eq!(summary(&[Stopped, Broken]), "1 stopped · 1 cannot be read");
+        assert_eq!(summary(&[Stopped, Broken]), "1 unreadable · 1 stopped");
     }
 
     #[test]

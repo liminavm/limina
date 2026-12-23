@@ -316,6 +316,7 @@ fn line(
 pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSButton) -> ListCells {
     let swatch = label(mtm, "■", 11.0, false);
     swatch.setTextColor(Some(&tint(row.colour)));
+    keep_whole(&swatch);
     let name = label(mtm, row.name, 13.0, true);
     let lines = stack(mtm, true, 1.0, &[&name]);
     if let Some(note) = row.note {
@@ -328,6 +329,7 @@ pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSBut
     }
     let dot = label(mtm, "●", 10.0, false);
     dot.setTextColor(Some(row.dot));
+    keep_whole(&dot);
     let state = secondary(mtm, "", 12.0);
     let held_value = label(mtm, row.held, 12.0, false);
     let cpu = label(mtm, row.cpu, 12.0, false);
@@ -416,6 +418,15 @@ pub fn label(mtm: MainThreadMarker, text: &str, size: f64, bold: bool) -> Retain
         NSLayoutConstraintOrientation::Horizontal,
     );
     l
+}
+
+/// Keep `l` whole when the text beside it is too long: a [`label`] gives way to any other alike, so
+/// a long name could take the space of the mark or the state next to it instead of its own.
+pub fn keep_whole(l: &NSTextField) {
+    l.setContentCompressionResistancePriority_forOrientation(
+        260.0,
+        NSLayoutConstraintOrientation::Horizontal,
+    );
 }
 
 pub fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {

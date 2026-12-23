@@ -273,6 +273,11 @@ in `gui/<uid>` is as reachable as a path. `control::cleanup` removes the socket 
 `process::exit`; a SIGKILLed supervisor leaves a stray one that the next bind unlinks. **Do not add a
 startup sweep that reaps sockets whose embedded pid is dead** — pids are recycled.
 
+### Control center: two-line list rows shift down after the window narrows
+Narrowing the list from 1100 to 1000 points drops the values and the "…" button about 8 points in
+rows with a second line (a machine that cannot start or be read). They stand centred when the list is
+built at that width. Next: what the stale height is in `view::list_row` when the columns change.
+
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
 `~/Library/Application Support/Limina/config.toml` (env > config > default, re-read per call), and

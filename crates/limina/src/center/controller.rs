@@ -1562,6 +1562,7 @@ impl CenterController {
             for (i, row) in rows.iter().enumerate() {
                 let dot = view::label(mtm, "●", 10.0, false);
                 dot.setTextColor(Some(&phase_colour(self.phase(row))));
+                view::keep_whole(&dot);
                 let name = view::label(mtm, &row.name, 13.0, false);
                 let line = view::stack(mtm, false, 6.0, &[&dot, &name]);
                 let pick = Pick::new(mtm, self, Target::Details(i), &line, 4.0);
@@ -1845,6 +1846,7 @@ impl CenterController {
 
         let name = view::label(mtm, &row.name, 14.0, true);
         let state = view::secondary(mtm, "", 12.0);
+        view::keep_whole(&state);
         let title = view::stack(mtm, false, 8.0, &[&name, &state]);
         let [compute, rest] = cards::config_lines(row);
         let blocked = cards::blocked_line(row);
