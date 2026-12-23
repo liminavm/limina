@@ -297,6 +297,11 @@ video). `docs/research/GAPS-and-verification.md` tracks claims still needing ver
   then the fix turns it green. Tests drive the *shipped binaries* (`limina` → `limina-vmm`),
   not libkrun internals — the harness is `crates/limina-test`. See the testing section in
   `docs/roadmap.md` for the L0/L1/L2 layers.
+- **How we fix, test and claim things is in `docs/disciplines.md`**, shared with virglrs, Cardea and
+  janus. A milestone or large piece of work ends with a design review (`docs/reviews/README.md`);
+  read `docs/reviews/risky-patterns.md` before a change that touches the guest boundary, a
+  snapshot, fences or shared buffers, and record a deliberate difference in
+  `docs/reviews/exceptions.md`.
 - **Spikes prove the risky assumptions.** Standalone experiments live in `spikes/`
   with a `RESULTS.md` (source kept, build artifacts gitignored). When a finding
   drives an architecture decision, measure it before committing to it. **Read the

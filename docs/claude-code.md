@@ -41,6 +41,14 @@ field. The brief and the tree are what keep the proposers blind, so build them f
 reaches only the judge and the skeptics, as inline text. Run it only when the user asks for
 it.
 
+## Design reviews
+
+`scripts/reviews/design-review.workflow.js` runs the three reviewers and three verifiers of
+`docs/reviews/README.md` as a Workflow (six agents). Pass it as `scriptPath` with `args`
+`{project, trees: [{path, base, head}], against, next, lastReview?, since?, hints?}`; its header
+describes each field. It serves virglrs, Cardea and janus too, with their tree and their `REVIEW.md`
+in `against`. Propose it at the end of a large piece of work, and run it when the user agrees.
+
 ## Temporary files
 
 Use the session scratchpad the harness names in its system prompt, never `/tmp`. Anything

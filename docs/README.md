@@ -62,8 +62,15 @@ Decision-oriented design docs — the founding one plus one per major feature
 - [In-crate checkers](design/in-crate-checkers.md) — Kani, loom, Miri, cargo-fuzz and a
   sabotage sweep for what the HVF suite cannot state; phases 1–4 landed.
 
-## Reviews
+## Reviews and disciplines
 
+- [Disciplines](disciplines.md) — how we fix, test and claim things, here and in virglrs, Cardea and
+  janus.
+- [Design reviews](reviews/README.md) — the process: three focuses, a second agent that tries to
+  refute, and what the owner decides.
+- [Risky patterns](reviews/risky-patterns.md) — shapes that have cost limina real bugs.
+- [Deliberate exceptions](reviews/exceptions.md) — what we do differently on purpose, and what pins
+  it.
 - [2026-07-01 full review](reviews/2026-07-01-full-review.md) — VMM design/implementation,
   per-patch upstreamability triage of all carried series, plans/risks; feeds the
   upstreaming effort.
