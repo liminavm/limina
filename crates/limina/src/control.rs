@@ -44,6 +44,11 @@ use limina_proto::{
 /// button, then the stock guest agent).
 pub const AGENT_GRACE: Duration = Duration::from_secs(5);
 
+/// How long after a shutdown was asked for an agent that connects is still told of it. As long
+/// as `limina stop` waits before it reports the guest still running; past that the guest is one
+/// its user kept, and a reconnecting agent must not power it off.
+const LATE_AGENT_WINDOW: Duration = Duration::from_secs(60);
+
 /// Socket path to remove on exit (the windowed path leaves via `process::exit`, which
 /// skips destructors — same pattern as `debug_ctl::cleanup`).
 static CLEANUP_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -214,6 +219,9 @@ struct QgaSlot {
 
 struct Inner {
     peers: Peers,
+    /// When the guest was last asked to power off, for the agent that was not connected yet
+    /// ([`LATE_AGENT_WINDOW`]).
+    shutdown_asked: Mutex<Option<Instant>>,
     next_id: AtomicU64,
     /// The one pasteboard owner, shared with the vdagent transport (M12 #37): both the
     /// control plane's peers and `spice-vdagent` feed the same clipboard state.
@@ -335,6 +343,7 @@ impl ControlPlane {
             guest_io_full_avg10: Mutex::new(None),
             balloon_policy,
             vcpu_policy,
+            shutdown_asked: Mutex::new(None),
             guest_vcpus_online: Mutex::new(None),
             last_cpu_target: Mutex::new(None),
             agent_cpu_report_at: Mutex::new(None),
@@ -582,7 +591,12 @@ impl ControlPlane {
     /// at least one request was sent (the caller should give it [`AGENT_GRACE`] before
     /// escalating); `false` if no capable agent is connected or every send failed
     /// (escalate immediately). Peers whose send fails are dropped from the registry.
+    ///
+    /// The request stands for [`LATE_AGENT_WINDOW`]: an agent that connects within it is asked
+    /// as it is admitted ([`Inner::tell_late_agent`]).
     pub fn request_shutdown(&self, grace: Duration) -> bool {
+        // Before the registry is read: an agent that this send misses then finds it.
+        *self.inner.shutdown_asked.lock().unwrap() = Some(Instant::now());
         let msg = Message::Shutdown(Shutdown {
             grace_ms: grace.as_millis() as u64,
         });
@@ -790,6 +804,29 @@ impl Inner {
         // to read; until that lands the profile still moves reclaim, and `balanced` — what a
         // guest reports unless its user says otherwise — asks for today's defaults anyway.
         grow
+    }
+
+    /// Ask a just-admitted `peer` to power the guest off, when a stop was asked for while it
+    /// was not connected: a guest resuming or booting, whose desktop may hold the power button.
+    ///
+    /// Called once the peer is in the registry, so a stop asked for meanwhile reaches it one
+    /// way or the other; being asked twice does no harm.
+    fn tell_late_agent<W: Write>(&self, peer: &Peer<W>) {
+        let asked = *self.shutdown_asked.lock().unwrap();
+        if !peer.has_cap("shutdown") || asked.is_none_or(|at| at.elapsed() >= LATE_AGENT_WINDOW) {
+            return;
+        }
+        let msg = Message::Shutdown(Shutdown {
+            grace_ms: AGENT_GRACE.as_millis() as u64,
+        });
+        match peer.send(&msg, CHANNEL_CONTROL) {
+            Ok(()) => log::info!(
+                "control: SHUTDOWN sent to {}, which connected after the guest was asked to \
+                 power off",
+                peer.agent
+            ),
+            Err(e) => log::warn!("control: SHUTDOWN to {} failed ({e})", peer.agent),
+        }
     }
 
     /// Send `msg` to every peer with `cap`, returning the agents that took it and
@@ -1404,7 +1441,9 @@ fn serve_agent(mut stream: UnixStream, inner: &Inner, pending: Pending) -> std::
         silent: Arc::new(AtomicBool::new(false)),
         idle_inhibited: idle_inhibited.clone(),
     });
-    admit(&inner.peers, peer, &inner.clipboard, time_sync_now);
+    admit(&inner.peers, peer.clone(), &inner.clipboard, time_sync_now);
+    inner.tell_late_agent(&peer);
+    drop(peer);
     publish_guest_inhibitors(&inner.peers);
 
     // Per-peer CTAPHID state: the agent creates one uhid FIDO device per connection,
@@ -2207,6 +2246,50 @@ mod tests {
         // The wedged peer must have been dropped from the registry.
         assert!(!plane.request_shutdown(Duration::from_secs(0)));
         drop(wedged);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Whether `agent` is sent a SHUTDOWN within `wait`, whatever else it is told first.
+    fn told_to_shut_down(agent: &mut UnixStream, wait: Duration) -> bool {
+        agent.set_read_timeout(Some(wait)).unwrap();
+        while let Ok((_, msg)) = read_message(agent) {
+            if matches!(msg, Message::Shutdown(_)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A guest just resumed or still booting has no agent to ask, and its desktop may answer
+    /// the power button with a dialog: the agent that connects a moment later is the one that
+    /// can carry the request out.
+    #[test]
+    fn an_agent_that_connects_after_a_shutdown_was_asked_for_is_told() {
+        let path =
+            std::env::temp_dir().join(format!("limina-ctl-late-{}.sock", std::process::id()));
+        let plane = ControlPlane::start(&path, None, None, None, false).unwrap();
+        assert!(!plane.request_shutdown(AGENT_GRACE), "nobody was there");
+
+        let mut session = connect_agent(&path, &["idleinhibit"]);
+        assert!(
+            !told_to_shut_down(&mut session, Duration::from_millis(300)),
+            "an agent that cannot shut the guest down was asked to"
+        );
+        let mut late = connect_agent(&path, &["shutdown"]);
+        assert!(told_to_shut_down(&mut late, Duration::from_secs(5)));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The guest that ignored a stop keeps running, and its user keeps working: an agent that
+    /// reconnects long after must not power it off.
+    #[test]
+    fn a_shutdown_asked_for_long_ago_is_not_repeated() {
+        let path = std::env::temp_dir().join(format!("limina-ctl-old-{}.sock", std::process::id()));
+        let plane = ControlPlane::start(&path, None, None, None, false).unwrap();
+        plane.request_shutdown(AGENT_GRACE);
+        *plane.inner.shutdown_asked.lock().unwrap() = Instant::now().checked_sub(LATE_AGENT_WINDOW);
+        let mut late = connect_agent(&path, &["shutdown"]);
+        assert!(!told_to_shut_down(&mut late, Duration::from_millis(500)));
         let _ = std::fs::remove_file(&path);
     }
 }

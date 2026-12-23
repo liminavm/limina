@@ -735,6 +735,14 @@ SABOTAGES = [
         'every_edge_press_sequence_releases_exactly_when_the_rules_say',
     ),
     (
+        'a stop its user outlived still powers the guest off',
+        'crates/limina/src/control.rs',
+        """asked.is_none_or(|at| at.elapsed() >= LATE_AGENT_WINDOW)""",
+        """asked.is_none()""",
+        'crates/limina',
+        'control::tests::a_shutdown_asked_for_long_ago_is_not_repeated',
+    ),
+    (
         'an agent is registered only after its greeting',
         'crates/limina/src/control.rs',
         """    peers.lock().unwrap().push(peer.clone());
