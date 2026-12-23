@@ -293,9 +293,6 @@ built at that width. Next: what the stale height is in `view::list_row` when the
 - **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
 - **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
   it by hand first.
-- **A Start right after a Force Stop can be refused** with "already attached read-write to another
-  running VM": the worker holds the disks 15–50 ms longer than the supervisor holds the run lock.
-  `runtime::wait_stopped` (Reset, `limina stop`) waits for them; the card's Start does not.
 
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in

@@ -451,7 +451,7 @@ the as-built note).
   `block/mod.rs:38-60`, `block/worker.rs:231-304`, `devices/src/fdt/aarch64.rs:307-444`,
   `arch/src/aarch64/layout.rs:75-78`.
 - Lifecycle/reboot/snapshot: `patches/libkrun/0023-*.patch`, `crates/limina/src/supervisor.rs:29-33,57-75`,
-  `docs/design/m9-suspend-resume.md:79-80,270-271,286-290`.
+  `docs/design/m9-suspend-resume.md` §1 and §8.
 - ISO/boot-order/firmware: `third_party/cardea/crates/bootmgr/src/lib.rs`,
   `third_party/cardea/crates/partition/src/el_torito.rs`, `third_party/cardea/firmware/src/bds.rs`,
   `scripts/prepare-efi-image.sh:77-79,90-93`.

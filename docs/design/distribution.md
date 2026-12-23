@@ -148,8 +148,7 @@ is ~app-sized itself). Design:
   printing the exact one-line `sudo` invocation for the user (the bootstrap floor: the
   stock tier must be able to receive tools with nothing pre-installed, per the two-tier
   tenet).
-- The installed `tools_version` is recorded in the VM definition
-  (`vm-definitions.md` §3 `[guest]`) and re-checked on connect; mismatch = a prompt to
+- The installed `tools_version` is to be recorded in the VM definition (it has no key for it yet) and re-checked on connect; mismatch = a prompt to
   update tools, never a refusal to boot.
 
 ## 6. Crash reporting & telemetry

@@ -35,8 +35,8 @@ into the local `third_party/` checkouts).
 Decision-oriented design docs — the founding one plus one per major feature
 (shipped docs double as as-built records):
 
-- [Architecture](design/architecture.md) — process model, libkrun patch strategy,
-  crate/module layout, FFI boundary, feature→component mapping.
+- [Architecture](design/architecture.md) — process model, the forks, crate layout,
+  how we call libkrun.
 - [Graphics](graphics.md) — **the** render/present document: the tier ladder, the coexist
   device, IOSurface scanout, blob mapping, the GPU-memory budget, pitfalls and open items.
   Deep dives: [16 KiB page requirement](design/16k-page-requirement.md),
@@ -49,7 +49,8 @@ Decision-oriented design docs — the founding one plus one per major feature
 - [M6 dynamic memory](design/m6-dynamic-memory.md) — shipped.
 - [M7 USB passthrough](design/m7-usb-passthrough.md) — mock shipped; real-device
   capture rides the [privileged helper](design/privileged-helper.md) (deferred).
-- [M9 suspend/resume + VM snapshots](design/m9-suspend-resume.md) — designed, not started.
+- [M9 suspend/resume + VM snapshots](design/m9-suspend-resume.md) — suspend/resume
+  shipped; named snapshots not built.
 - [M10 multiple disks](design/m10-multiple-disks.md) — shipped.
 - [Firmware and ACPI](design/firmware-and-acpi.md) — Cardea, our Rust UEFI firmware, and ACPI
   for the guest (the default machine).
