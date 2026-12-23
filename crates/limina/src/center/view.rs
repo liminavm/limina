@@ -618,12 +618,36 @@ fn block(mtm: MainThreadMarker, colour: &NSColor, radius: f64) -> Retained<NSBox
     b
 }
 
-/// The Mac memory bar: each segment as wide as its share, coloured as the VM it is, the free
-/// part as the bar's own ground; a legend underneath.
+/// Between two items of the memory bar's legend.
+const LEGEND_GAP: f64 = 16.0;
+
+/// Which items stand on each line of a legend `available` points wide, each `widths` wide. An
+/// item too wide for any line has one to itself.
+fn legend_lines(widths: &[f64], available: f64) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let (mut from, mut taken) = (0, 0.0);
+    for (i, w) in widths.iter().enumerate() {
+        if i > from && taken + LEGEND_GAP + w > available {
+            lines.push(from..i);
+            (from, taken) = (i, *w);
+        } else {
+            taken += w + if i > from { LEGEND_GAP } else { 0.0 };
+        }
+    }
+    if from < widths.len() {
+        lines.push(from..widths.len());
+    }
+    lines
+}
+
+/// The Mac memory bar, `width` points wide: each segment as wide as its share, coloured as the VM
+/// it is, the free part as the bar's own ground; a legend underneath, on as many lines as it
+/// needs.
 pub fn memory_bar(
     mtm: MainThreadMarker,
     segments: &[Segment],
     colours: &[usize],
+    width: f64,
 ) -> Retained<NSView> {
     let colour = |s: &Segment, last: bool| -> Retained<NSColor> {
         match s.vm {
@@ -651,7 +675,7 @@ pub fn memory_bar(
         .constraintEqualToAnchor(&ground.bottomAnchor())
         .setActive(true);
 
-    let legend = stack(mtm, false, 16.0, &[]);
+    let mut items = Vec::new();
     let n = segments.len();
     for (k, s) in segments.iter().enumerate() {
         let last = k + 1 == n;
@@ -672,15 +696,24 @@ pub fn memory_bar(
         let swatch = block(mtm, &colour(s, last), 1.0);
         fixed_size(&swatch, 8.0, 8.0);
         let value = label(mtm, &s.label, 12.0, true);
+        // A name too long for a line of its own is what gives way, not its figure.
+        keep_whole(&value);
         let caption = secondary(mtm, &s.caption, 12.0);
         let item = stack(mtm, false, 4.0, &[&swatch, &value, &caption]);
-        legend.addView_inGravity(&item, NSStackViewGravity::Leading);
+        items.push(item);
     }
-    legend.setDistribution(NSStackViewDistribution::Fill);
-    legend.addView_inGravity(&spacer(mtm), NSStackViewGravity::Leading);
-    let all = stack(mtm, true, 8.0, &[&ground, &legend]);
-    same_width(&legend, &all, 0.0);
+    let all = stack(mtm, true, 4.0, &[&ground]);
+    all.setCustomSpacing_afterView(8.0, &ground);
     same_width(&ground, &all, 0.0);
+    let widths: Vec<f64> = items.iter().map(|i| i.fittingSize().width).collect();
+    for line in legend_lines(&widths, width) {
+        let views: Vec<&NSView> = items[line].iter().map(|i| &***i).collect();
+        let legend = stack(mtm, false, LEGEND_GAP, &views);
+        legend.setDistribution(NSStackViewDistribution::Fill);
+        legend.addView_inGravity(&spacer(mtm), NSStackViewGravity::Leading);
+        all.addView_inGravity(&legend, NSStackViewGravity::Leading);
+        same_width(&legend, &all, 0.0);
+    }
     Retained::into_super(all)
 }
 
@@ -697,6 +730,24 @@ mod tests {
             "Suspended 365 days"
         );
         assert!(Col::Memory.width() >= 106.0 + 4.0, "1012 MB of 64 GB");
+    }
+
+    /// The legend's items go on another line before any of them is cut.
+    #[test]
+    fn a_legend_that_does_not_fit_takes_another_line() {
+        // What two running machines and a 740-point window come to.
+        let widths = [147.0, 134.0, 132.0, 72.0];
+        let lines = |widths: &[f64], available: f64| -> Vec<(usize, usize)> {
+            legend_lines(widths, available)
+                .into_iter()
+                .map(|l| (l.start, l.end))
+                .collect()
+        };
+        assert_eq!(lines(&widths, 760.0), [(0, 4)]);
+        assert_eq!(lines(&widths, 533.0), [(0, 4)]);
+        assert_eq!(lines(&widths, 532.0), [(0, 3), (3, 4)]);
+        assert_eq!(lines(&[900.0, 50.0], 500.0), [(0, 1), (1, 2)]);
+        assert_eq!(lines(&[], 500.0), []);
     }
 
     /// The list drops columns as the window narrows, the name always keeping its least width.

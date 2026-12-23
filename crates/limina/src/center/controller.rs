@@ -72,6 +72,10 @@ pub const SNAPSHOT_EVERY: std::time::Duration = std::time::Duration::from_secs(1
 
 /// Margin around the Machines view's content.
 const MARGIN: f64 = 20.0;
+/// What the memory box shows: the bar's segments, the note under it, and the bar's width.
+type MemoryShown = (Vec<cards::Segment>, Option<String>, f64);
+/// Between the memory box's edge and what it holds, at the sides.
+const MEMORY_INSET: f64 = 14.0;
 
 /// Gap between cards.
 const GAP: f64 = 12.0;
@@ -156,7 +160,7 @@ pub struct CenterIvars {
     cards: RefCell<Vec<CardRefs>>,
     shape: RefCell<Option<Shape>>,
     /// The memory bar's last contents, so it is rebuilt only when they change.
-    memory_shown: RefCell<Option<(Vec<cards::Segment>, Option<String>)>>,
+    memory_shown: RefCell<Option<MemoryShown>>,
     /// The selected VM, by bundle path, so it survives a rebuild and a reorder.
     selected: RefCell<Option<PathBuf>>,
     /// Suspended frames, decoded once per file version.
@@ -1509,13 +1513,17 @@ impl CenterController {
         }
     }
 
-    fn columns(&self) -> usize {
-        let width = self
-            .ivars()
+    /// How wide the part of the window beside the sidebar is.
+    fn body_width(&self) -> f64 {
+        self.ivars()
             .scroll
             .borrow()
             .as_ref()
-            .map_or(0.0, |s| s.contentView().bounds().size.width);
+            .map_or(0.0, |s| s.contentView().bounds().size.width)
+    }
+
+    fn columns(&self) -> usize {
+        let width = self.body_width();
         if self.ivars().list.get() && !self.ivars().details.get() {
             view::list_level(width, 2.0 * MARGIN)
         } else if width >= TWO_COLUMNS_FROM {
@@ -2137,7 +2145,9 @@ impl CenterController {
                 ..s.clone()
             })
             .collect();
-        let shown = Some((labels.clone(), note.clone()));
+        // The bar's own width: the legend breaks its lines by it.
+        let width = (self.body_width() - 2.0 * MARGIN - 2.0 * MEMORY_INSET).round();
+        let shown = Some((labels.clone(), note.clone(), width));
         if *iv.memory_shown.borrow() == shown {
             return;
         }
@@ -2155,7 +2165,7 @@ impl CenterController {
             12.0,
         );
         let head = view::stack(mtm, false, 10.0, &[&title, &about]);
-        let bar = view::memory_bar(mtm, &labels, &colours);
+        let bar = view::memory_bar(mtm, &labels, &colours, width);
         let inner = view::stack(mtm, true, 10.0, &[&head, &bar]);
         if let Some(note) = note {
             let n = view::secondary(mtm, &note, 11.5);
@@ -2163,7 +2173,7 @@ impl CenterController {
         }
         view::same_width(&bar, &inner, 0.0);
         let boxed = NSBox::new(mtm);
-        view::hold(&boxed, &inner, 14.0, 12.0);
+        view::hold(&boxed, &inner, MEMORY_INSET, 12.0);
         view::style_card(&boxed, false);
         slot.addView_inGravity(&boxed, NSStackViewGravity::Top);
         view::same_width(&boxed, &slot, 0.0);
