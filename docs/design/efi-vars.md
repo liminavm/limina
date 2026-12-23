@@ -2,7 +2,7 @@
 
 ## Why
 
-Without a store, our firmware (`ArmVirtKrun`) keeps UEFI variables in RAM, so every boot starts
+Without a store, our firmware (Cardea) keeps UEFI variables in RAM, so every boot starts
 with none. A stock Fedora disk then always boots from the removable path: shim finds no Fedora
 boot entry and runs `fallback.efi` to recreate it. With a TPM present, fallback then resets so the
 PCRs reflect a boot that did not go through fallback (shim `fallback.c`,
@@ -10,23 +10,31 @@ PCRs reflect a boot that did not go through fallback (shim `fallback.c`,
 variables turn that into a reset loop. Persistent variables also make boot-order changes made
 inside the guest stick, and Secure Boot will need them for enrolled keys.
 
-## Mechanism: a file mapped as the emulated store
+## Mechanism: a file mapped as the store
 
 - **libkrun** maps a file `MAP_SHARED` into guest memory at `EFI_VARS_START` (`0x0400_0000`,
   256 KiB, between the firmware and RAM) and describes it with a `libkrun,efi-variable-store`
   device-tree node (`VmResources::efi_vars`). A missing or empty file is created at the store's
   size. A file of any other size is refused, never truncated.
-- **The firmware** stays in emulated variable mode. `KrunEfiVarsPei` finds the node, maps the range
-  as write-back data memory, reserves it as runtime-services memory so the OS keeps it and
-  `SetVariable()` reaches it at runtime, and sets `PcdEmuVariableNvStoreReserved`. The variable
-  driver adopts a store whose header is valid and formats one that isn't
-  (`InitEmuNonVolatileVariableStore`). Without the node, variables stay in RAM.
+- **Cardea** finds the node, adds the range to the memory map as write-back runtime-services memory
+  so the OS keeps it and `SetVariable()` reaches it at runtime, and keeps the store in place there,
+  in edk2's emulated-NV authenticated-variable format (`third_party/cardea/crates/varstore`). It
+  formats a range that is erased or blank. A range that holds anything else and does not parse is
+  left untouched: that boot keeps its variables in RAM, and only the serial line says so. Without
+  the node, variables stay in RAM.
 
-Every variable write lands in the file through the page cache, so a worker crash loses nothing. A
-host power loss before writeback can tear a write, and nothing makes that atomic: the firmware
-then rejects the header and formats a new store. Today that costs one more fallback boot; once
-Secure Boot keys live there, it would lose them. ArmVirtQemu's CFI flash with fault-tolerant
-writes is the fix, and it's in `docs/hardening-backlog.md`, due before Secure Boot.
+Every variable write lands in the file through the page cache. An update is crash-safe in edk2's
+order, so a worker crash in the middle of one leaves the old value or the new one. Two cases are
+not covered: reclaim (and the fallback that reuses the old record's space when the store is full)
+is not crash-safe, and a host power loss sees only what writeback reached the file, in no promised
+order. Today a lost store costs a fallback boot; once Secure Boot keys live there, it would lose
+them. Whether the store gets an atomic commit, and in what layout, is an open decision, due before
+Secure Boot (`docs/hardening-backlog.md`, "UEFI variable writes are crash-safe except reclaim").
+
+A store whose header is damaged stays damaged: nothing repairs or resets it, so every later boot
+runs on RAM variables too, and with a TPM that would be the reset loop described above. A notice the
+user can see and a reset are owed (`docs/hardening-backlog.md`, "A store Cardea cannot parse
+leaves the VM on RAM variables for good").
 
 ## Policy
 

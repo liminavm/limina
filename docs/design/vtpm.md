@@ -1,8 +1,9 @@
 # vTPM: a TPM 2.0 device backed by our own Rust TPM
 
-Status: **design agreed, P0 done** (`spikes/vtpm-p0/RESULTS.md`), P1 next · Scope: a new TPM 2.0 engine crate (ours outright, like
-virglrs), a TIS device in the libkrun fork, TPM2 support in Cardea
-(`third_party/cardea/crates/tpm`, `firmware/src/tcg.rs`), and the limina-side state file and VM setting.
+Status: **built, P0 to P4** (§Phases) · Parts: the TPM 2.0 engine janus (ours outright, like
+virglrs), a TIS device and its janus backend in the libkrun fork, TPM2 support in Cardea
+(`third_party/cardea/crates/tpm`, `firmware/src/tcg.rs`), and the limina-side state
+file and VM setting.
 
 ## What it buys, and what it does not
 
@@ -56,13 +57,13 @@ touches the guest disk, and the host can gate it on Touch ID or refuse a clone.
 - **Firmware work is in scope**, so measured boot is part of the deliverable, not a follow-up.
 - **The engine is `janus`**, `MIT OR Apache-2.0`, its own repository under liminavm. It is not
   published: the name is taken on crates.io.
-- **RSA uses RustCrypto's `rsa` 0.10** (a release candidate at the time of writing) as it
-  stands. Its timing advisory (RUSTSEC-2023-0071, "Marvin") is unpatched and accepted
-  knowingly; ssh-tpm-agent's raw `RSA_Decrypt` is the exposed operation. RSA is one module that
-  nothing else depends on, so replacing it stays local, and the advisory is re-checked before
-  each release.
-- **One PCR bank, SHA-256.** The allocation is part of the persisted state, so a bank can be
-  added later without a new identity.
+- **RSA uses RustCrypto's `rsa` 0.10** as it stands. Its timing advisory (RUSTSEC-2023-0071,
+  "Marvin") is unpatched and accepted knowingly; ssh-tpm-agent's raw `RSA_Decrypt` is the exposed
+  operation. RSA is one module that nothing else depends on, so replacing it stays local, and the
+  advisory is re-checked before each release.
+- **One PCR bank, SHA-256.** The persisted state records the PCR values and no allocation: its
+  format implies one SHA-256 bank. How a further bank is allocated and persisted is an open
+  decision, to be made with the SHA-384 work.
 - **Every TPM carries an EK certificate from a per-install limina CA**, as a manufactured TPM
   does: systemd-tpm2-setup (systemd 262 on) persists an endorsement key only when a certificate
   in the TPM certifies it. janus provides the mechanism: the public key of template H-2 (ECC
@@ -78,33 +79,40 @@ touches the guest disk, and the host can gate it on Touch ID or refuse a clone.
 ## Architecture
 
 ```
-guest tpm_tis driver ──MMIO──▶ libkrun TIS device ──▶ Backend trait ──▶ engine crate
-                                (fork, `limina`)      (one call:          (own repo,
-                                 DT: tcg,tpm-tis-mmio  command → response)  #![forbid(unsafe_code)])
-                                                                │
+guest tpm_tis driver ──MMIO──▶ libkrun TIS device ──▶ Backend trait ──▶ janus
+                                (fork, `limina`)      (command →          (own repo,
+                                 DT: tcg,tpm-tis-mmio  response)           #![forbid(unsafe_code)])
+                                 ACPI: MSFT0101               │
                                           limina: per-VM state file, vm.toml setting, snapshot
 ```
 
-- **Device: TIS over MMIO, found through the device tree.** libkrun's aarch64 builds no ACPI
-  tables (only `third_party/libkrun/src/arch/src/x86_64/acpi.rs` exists), so CRB, which Linux
-  finds through ACPI's TPM2 table, is out. The node is `tcg,tpm-tis-mmio`, the same as QEMU's
-  `virt` machine, so Fedora's `tpm_tis` driver binds without help. The device is mechanism only:
-  register file, localities, FIFO, and one call into the backend per command. It is the
-  upstreamable half.
-- **Engine: `janus`, a crate of its own**, consumed by libkrun as a path dependency the way rutabaga
-  consumes virglrs, pinned by `third_party/manifest.toml`. It knows nothing about TIS, libkrun or
+- **Device: TIS over MMIO.** The device-tree machine describes it as `tcg,tpm-tis-mmio`, the same
+  as QEMU's `virt` machine. The ACPI machine, the default, describes it as `MSFT0101` with a TPM2
+  table naming the TIS start method (`build_tpm2` in libkrun's `devices/src/acpi.rs`). Fedora's
+  `tpm_tis` driver binds either without help. A CRB interface is not built; it is the route for
+  Debian guests (`docs/hardening-backlog.md` §TPM). The device is mechanism only: register file,
+  localities, FIFO, and one call into the backend per command. It is the upstreamable half.
+- **Engine: `janus`, a crate of its own**, an optional path dependency of libkrun's `krun-devices`
+  (`tpm` feature), pinned by `third_party/manifest.toml`. It knows nothing about TIS, libkrun or
   files: bytes in, bytes out, plus an explicit state value the caller persists. Randomness and
   time are injected, so a test can replay a command stream deterministically.
+- **Storing the state** is the backend's job (libkrun's `devices/src/tpm/janus_backend.rs`). It
+  writes a changed state (owner-only sibling file, sync, rename, directory sync) before it answers
+  the command. A command whose change cannot be stored is undone and answered
+  `TPM_RC_NV_UNAVAILABLE`. Startup, PCR extends and events, self-tests, commands that failed and
+  commands that changed nothing stand. A failed command keeps its effect so that a full disk does
+  not reset the count of failed authorizations. A resume that cannot store the state returns the
+  error and leaves the TPM and its file as they were.
 - **Firmware.** Cardea speaks the MMIO TIS interface (no CRB, no SPI), serves
   `EFI_TCG2_PROTOCOL` and hands the TCG2 event log to Linux (`crates/tpm`, `firmware/src/tcg.rs`).
   It extends every active bank it can hash (SHA-256 among them): the platform into PCR 0, the
   boot disk's GPT into PCR 5, the Secure Boot policy into PCR 7, and every image it loads into
-  PCR 4. A TPM needs persistent UEFI variables (`docs/design/efi-vars.md`): with a TPM present, shim's fallback
-  resets after recreating the boot entry, and volatile variables make that a loop. A managed VM
-  keeps them in the bundle's `efi.vars`. An ad-hoc run with a TPM keeps them in a temporary
-  store for as long as its supervisor runs, unless `--efi-vars <file>` names one.
+  PCR 4. A TPM needs persistent UEFI variables (`docs/design/efi-vars.md`): with a TPM present,
+  shim's fallback resets after recreating the boot entry, and volatile variables make that a loop.
+  A managed VM keeps them in the bundle's `efi.vars`. An ad-hoc run with a TPM keeps them in a
+  temporary store for as long as its supervisor runs, unless `--efi-vars <file>` names one.
 - **limina** owns policy: whether a VM has a TPM, where its state file lives (beside the VM's
-  disks), snapshot inclusion, and later the reset action.
+  disks), snapshot inclusion, the EK CA and the reset action.
 
 Stock Fedora boots through GRUB, not a UKI, and our firmware has no Secure Boot. PCR policy is
 therefore weaker on the stock tier than with systemd-pcrlock and a measured UKI (our journals
@@ -113,21 +121,26 @@ to the stable PCRs, still works, and covers items 1–3.
 
 ## The Rust discipline, from the first commit
 
-The rules are virglrs's (`third_party/virglrs/CLAUDE.md`), and they apply unchanged. What they
-mean for a TPM:
+The rules are virglrs's (`third_party/virglrs/CLAUDE.md`), and janus states them for itself
+(`third_party/janus/CLAUDE.md`). What they mean for a TPM:
 
 - **No unsafe at all.** The engine is `#![forbid(unsafe_code)]`; it has no FFI, no guest memory
-  and no threads, so it never needs any. Miri then covers every test.
+  and no threads, so it never needs any.
 - **Bad state is unrepresentable.** TPM 2.0 is a soup of `u32`s in the same way virgl is:
-  - A `TPM_HANDLE` encodes its class in the top byte. It is classified **once**, at unmarshal,
-    into distinct types (`TransientHandle`, `PersistentHandle`, `NvIndex`, `PcrHandle`,
-    `SessionHandle`, a `Hierarchy` enum). A handler cannot be handed the wrong class.
-  - **Authorization is a token, not a check.** A handler that touches an object takes an
-    `Authorized<'_, T>` that only the session layer mints after the HMAC or policy has been
-    verified. A handler cannot forget to check, because it cannot obtain the object otherwise.
-  - **Sessions are typed by kind.** HMAC, policy and trial sessions are distinct types, so a
-    policy command applied to an HMAC session does not compile, and a trial session cannot
-    authorize.
+  - A `TPM_HANDLE` encodes its class in the top byte. Each interface type is a function from the
+    raw `u32` to a type that can only hold what that interface accepts (`HierarchyAuth`,
+    `PcrOrNull`, `ObjectHandle`, `EntityHandle`, `ContextHandle`, `AuthSessionHandle`). Most of
+    their variants still carry the raw `u32`.
+  - **Authorization makes a token, and a count backs it.** Only the session layer mints an
+    `Authorized<_>`, after the HMAC or policy has been verified, and finishing a command panics if
+    a handle that needs authorization was never checked. Some handlers act on the token (create,
+    load, create-primary, PCR extend, hierarchy auth change); others, the NV and dictionary-attack
+    commands among them, drop it and name the entity by its handle, so acting on the authorized
+    one is the handler's responsibility. Whether to make the token the only way to reach an entity
+    is an open decision.
+  - **HMAC and policy sessions are distinct types.** A trial session is a policy session with a
+    flag, refused for authorization by a runtime check, and policy commands look their session up
+    by its raw handle.
   - **Lifecycle is a typestate.** Before `TPM2_Startup` only `Startup` is accepted;
     `Tpm<Initialized>` and `Tpm<Running>` are different types, and a self-test failure is a
     third (`Failure` mode answers only `GetTestResult` and `GetCapability`).
@@ -140,38 +153,41 @@ mean for a TPM:
   worker. Malformed input answers the TPM response code the specification assigns; an `assert!`
   fires only on a violated engine invariant behind that boundary.
 - **No global state.** The engine is a value the device owns.
-- **Marshalling is generated, not hand-written per type.** A derive (or generator) emits the
-  marshal/unmarshal code for every structure from one description, so the hundreds of Part 2
-  types cannot drift from each other. A marshalling bug is fixed in the generator.
+- **Marshalling is generated where the structure is regular.** Declarative macros
+  (`wire_struct!`, `wire_union!` and their relatives in `src/marshal.rs`) emit the marshal and
+  unmarshal code from one description, so those types cannot drift. A marshalling bug in them is
+  fixed in the macro.
 
 ## Verification, from the first commit
 
 Each tool goes where `docs/design/in-crate-checkers.md` says it fits, and **every gate is armed
-by a sabotage entry** (janus's `harness/sabotage/sweep.py`) that breaks the property and watches it fail.
-An entry lands with its witness.
+by a sabotage entry** (janus's `harness/sabotage/sweep.py`) that breaks the property and watches it
+fail. An entry lands with its witness.
 
-- **Kani**, on fixed-shape code with wide data: the unmarshal primitives for every length a
-  guest can send; handle classification for every `u32`; `TPMS_PCR_SELECTION` bitmap parsing;
-  NV offset/size bounds (`offset + size <= dataSize` without overflow); the size arithmetic of
-  KDFa/KDFe and parameter encryption; the TIS register decoder for every offset and width.
-- **Exhaustive enumeration** (`every_sequence`), for state machines with small domains: the TIS
-  locality and command/response state machine; the session table; the transient object slots;
-  NV index define/write/lock/undefine; Startup/Shutdown(CLEAR|STATE) sequences; the
-  dictionary-attack lockout counter.
-- **cargo-fuzz** (its own `fuzz/` workspace): whole commands into a running engine (no panic,
-  and the response header's size equals the response length); a marshal round trip per type;
-  the state-file decoder; TIS MMIO access sequences. Corpora are seeded from the P0 captures.
-- **Miri** over the whole engine test suite.
-- **Differential testing** against the TCG reference TPM and libtpms, driven with the same
-  command stream. Where no randomness enters (PCR extends and reads, policy digests, names,
-  capabilities, hash sequences, NV contents) responses must match byte for byte. Where it does,
-  the comparison is structural, and correctness is checked by round trips through the real
-  clients.
-- **The consumers themselves**, as L2 tests on the HVF suite: the kernel probes `/dev/tpmrm0`;
-  `systemd-cryptenroll` enrolls and the volume unlocks on the next boot; `systemd-creds` seals
-  and unseals; `ssh-tpm-agent` signs; the `tpm2-tools` and `tpm2-pkcs11` test suites pass to the
-  extent of the implemented command set; the firmware event log replays to the PCR values the
-  TPM reports (`systemd-pcrlock log` / `tpm2_eventlog`), which is a real oracle for item 4.
+- **Kani**, on fixed-shape code with wide data: the wire reader and framing, handle
+  classification for every `u32`, response-code assembly, NV offset/size bounds, saved-context
+  handles, and in libkrun the TIS register decoder. Planned: `TPMS_PCR_SELECTION` bitmap parsing
+  and the size arithmetic of KDFa/KDFe and parameter encryption.
+- **Exhaustive enumeration**, for state machines with small domains: Startup/Shutdown(CLEAR|STATE)
+  sequences and the dictionary-attack lockout counter (janus's `tests/every_sequence.rs`), and the
+  TIS locality and command/response state machine (libkrun's `devices/src/tpm/tis.rs`). Planned:
+  the session table, the transient object slots, NV index define/write/lock/undefine.
+- **cargo-fuzz**: whole commands and command sequences into a running engine, and the state and
+  snapshot decoders (janus's `fuzz/` workspace); TIS MMIO access sequences (libkrun's `tpm_tis`
+  target). Corpora are seeded from the guest captures. Planned: a marshal round trip per type.
+- **Miri** over janus's unit and command tests. The session, replay and exhaustive-walk suites
+  stay out; Miri cannot finish generating RSA keys.
+- **Differential testing** against captured answers of swtpm (libtpms): janus replays the guest
+  command streams (`tests/replay.rs`) up to the first command an HMAC or policy session protects,
+  and `tests/sessions.rs`, a client written from the specification, takes over from there. Where
+  randomness enters, the comparison is structural. Planned: a live comparison that drives the TCG
+  reference TPM and libtpms with the same stream.
+- **The consumers themselves**, as L2 tests on the HVF suite (`crates/limina-test/tests/l2_tpm.rs`):
+  the kernel binds the device; `systemd-cryptenroll` enrolls and the volume unlocks after a
+  reboot; `systemd-creds` and clevis seal and unseal; `ssh-tpm-agent`, `tpm2-pkcs11` and the tpm2
+  OpenSSL provider sign; the firmware event log replays (`tpm2_eventlog`) to the PCR values the TPM
+  reports, which is a real oracle for item 4. Planned: the `tpm2-tools` and `tpm2-pkcs11` test
+  suites, to the extent of the implemented command set.
 
 ## Phases
 
@@ -188,17 +204,16 @@ An entry lands with its witness.
   encryption. The error answers clients depend on (`TPM_RC_INITIALIZE` to a repeated Startup,
   `TPM_RC_REFERENCE_H0` to the kernel's stale ContextSave, `TPM_RC_VALUE` to an unsupported
   `TestParms`) are part of the set. Signed PCR policies (PolicyAuthorize) and Import join it
-  with measured UKIs.
-- **P1, the engine.** Crate, marshalling generator, typestate core, sessions and authorization,
-  then commands in the order the corpus needs them, each landing with its tests, checkers and
-  differential run. Exit: the whole P0 corpus replays correctly, and every checker in the
-  section above is armed.
-- **P2, the device.** libkrun TIS device, device-tree node, backend trait, limina setting and
-  state file. Exit: a stock F44 guest under limina runs every P0 consumer, as L2 tests.
-- **P3, firmware.** Cardea's TCG2 measured boot and the event log. Exit: the event log
-  replays to the reported PCRs, and a PCR-7-bound LUKS volume unlocks.
-- **P4, snapshot.** TPM state in suspend/resume. Exit: a sealed credential unseals after a
-  restore, and a restore across a `Shutdown(STATE)` resumes the session state.
+  with measured UKIs. The
+  engine implements these and more that its consumers send (janus's `README.md` lists them).
+- **P1, the engine. Done.** Crate, marshalling macros, typestate core, sessions and authorization,
+  and the corpus's commands, checked as §Verification describes.
+- **P2, the device. Done.** libkrun TIS device, device-tree node and ACPI description, backend
+  trait, limina setting and state file. A stock F44 guest under limina runs every consumer.
+- **P3, firmware. Done.** Cardea's TCG2 measured boot and the event log. The event log replays to
+  the reported PCRs, and a PCR-7-bound LUKS volume unlocks after a reboot.
+- **P4, snapshot. Done.** TPM state in suspend/resume: a restored guest finds its PCRs, its loaded
+  key and its saved session, and unseals a secret sealed to them.
 - **Later:** Secure Enclave wrapping as an option.
 - **Later, larger algorithms.** The engine implements RSA-2048 and ECC P-256 only, which is every
   key the P0 consumers create; `TPM2_TestParms` refuses the rest, so `tpm2-pkcs11` (the one
@@ -210,7 +225,8 @@ An entry lands with its witness.
 
 ## Open questions
 
-None open. Settled in P2:
+Open design decisions, each described above with what holds today: the `Authorized` token as the
+only way to reach an entity, and SHA-384 PCR banks. Settled:
 
 - **The `tss` group.** `/dev/tpmrm0` is `root:tss 0660`, so a user-level consumer (ssh-tpm-agent,
   tpm2-pkcs11, clevis as a user) needs the group. No limina image adds anyone to it, on either
