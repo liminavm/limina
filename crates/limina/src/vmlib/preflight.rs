@@ -243,7 +243,7 @@ fn check_bundle(bundle: &VmBundle, out: &mut Vec<Finding>) {
         );
         return;
     }
-    // `runtime::status` reads an unopenable lock as Stopped, so a bundle we cannot read
+    // `runtime::state` reads an unopenable lock as Stopped, so a bundle we cannot read
     // presents as startable and then fails at acquire. Say so instead.
     let lock = bundle.run_dir().join("lock");
     if let Err(e) = std::fs::File::open(&lock)
@@ -345,7 +345,7 @@ fn check_suspended_disks(
 }
 
 fn check_running(bundle: &VmBundle, out: &mut Vec<Finding>) {
-    if let runtime::VmStatus::Running { pid } = runtime::status(bundle) {
+    if let Some(pid) = runtime::state_told(bundle, |_| Default::default()).pid() {
         out.push(Finding::blocker(
             Code::AlreadyRunning,
             bundle.dir_name(),

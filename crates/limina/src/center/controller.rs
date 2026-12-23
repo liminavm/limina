@@ -66,6 +66,7 @@ use super::settings_window::SettingsWindow;
 use super::view::{self, Pick, Target};
 use super::{asking, model, model::VmRow, overview, spawn};
 use crate::vmlib;
+use crate::vmlib::runtime::MachineState;
 
 /// How often the center re-reads the library while nothing asks it to.
 pub const SNAPSHOT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -270,7 +271,7 @@ define_class!(
                     );
                     continue;
                 }
-                if !vmlib::runtime::status(&bundle).is_running() {
+                if !vmlib::runtime::is_up(&bundle) {
                     self.start(&bundle);
                 }
             }
@@ -459,7 +460,7 @@ define_class!(
                 return;
             };
             let errors = self.ivars().errors.clone();
-            let (pid, name) = (row.pid as u32, row.name.clone());
+            let (pid, name) = (row.state.pid().unwrap_or(0) as u32, row.name.clone());
             // Asks the worker, which is quick, but never on the main thread.
             std::thread::spawn(move || {
                 let req = crate::runtime_ctl::Request::SshPort(port);
@@ -504,7 +505,7 @@ define_class!(
         #[unsafe(method(suspendClicked:))]
         fn suspend_clicked(&self, sender: &AnyObject) {
             let Some(row) = self.row_for(sender) else { return };
-            let pid = row.pid;
+            let pid = row.state.pid().unwrap_or(0);
             // Up to 75 s of waiting for the snapshot.
             self.work_on(&row.bundle, "Suspending", move |bundle, _| {
                 vmlib::runtime::suspend_and_wait(bundle, pid)
@@ -683,7 +684,7 @@ fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
 
 /// Bring a running VM's window forward: it lives in the VM's own supervisor process.
 fn show_vm_window(row: &VmRow) {
-    let pid = row.pid;
+    let pid = row.state.pid().unwrap_or(0);
     let name = row.name.clone();
     // Asked of the machine's own process: macOS lets this one bring another's window forward only
     // while it is the active application, and choosing from the menu-bar icon's menu does not
@@ -934,11 +935,13 @@ impl CenterController {
                     _ => cards::state_line(phase, row.since, now),
                 };
                 let held = cards::figures(row)[0].clone();
-                item.setSubtitle(Some(&NSString::from_str(&if row.running && held != "—" {
-                    format!("{what} · {held} held")
-                } else {
-                    what
-                })));
+                item.setSubtitle(Some(&NSString::from_str(
+                    &if row.state.is_up() && held != "—" {
+                        format!("{what} · {held} held")
+                    } else {
+                        what
+                    },
+                )));
                 menu.addItem(&item);
             }
         }
@@ -1015,7 +1018,7 @@ impl CenterController {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
                 pending_separator = false;
             }
-            let title = if sel == sel!(startClicked:) && row.suspended {
+            let title = if sel == sel!(startClicked:) && row.state == MachineState::Suspended {
                 "Resume"
             } else {
                 title
@@ -1072,11 +1075,13 @@ impl CenterController {
         };
         // Start's title follows what it will do.
         if action == sel!(startClicked:) {
-            item.setTitle(&NSString::from_str(if row.suspended {
-                "Resume"
-            } else {
-                "Start"
-            }));
+            item.setTitle(&NSString::from_str(
+                if row.state == MachineState::Suspended {
+                    "Resume"
+                } else {
+                    "Start"
+                },
+            ));
         }
         self.allowed(action, &row)
     }
@@ -1526,7 +1531,7 @@ impl CenterController {
         // A bundle that is no longer running is done "stopping".
         iv.stopping
             .borrow_mut()
-            .retain(|p| snap.iter().any(|r| &r.bundle.path == p && r.running));
+            .retain(|p| snap.iter().any(|r| &r.bundle.path == p && r.state.is_up()));
         // A selection whose VM is gone goes with it.
         let gone = iv
             .selected
@@ -1584,7 +1589,7 @@ impl CenterController {
                     ssh: r.ssh.clone(),
                     since: r.since,
                     frame: r.thumbnail.as_ref().map(|p| {
-                        let stamp = (!r.running || r.parked)
+                        let stamp = (!r.state.has_guest())
                             .then(|| super::model::modified(p))
                             .flatten();
                         (p.clone(), stamp)
@@ -1924,7 +1929,7 @@ impl CenterController {
         let (picture, shown) =
             view::thumbnail(mtm, row.colour, frame.as_deref(), row.windowed, 128.0, 80.0);
         let live = shown
-            .filter(|_| row.running && !row.parked)
+            .filter(|_| row.state.has_guest())
             .zip(row.thumbnail.clone());
 
         let name = view::label(mtm, &row.name, 14.0, true);
@@ -2163,7 +2168,7 @@ impl CenterController {
         let holding: Vec<(usize, String, u64)> = rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.running)
+            .filter(|(_, r)| r.state.is_up())
             .filter_map(|(i, r)| {
                 let u = r.usage?;
                 (u.held_mib > 0).then(|| (i, r.name.clone(), u.held_mib * 1024 * 1024))
@@ -2173,7 +2178,7 @@ impl CenterController {
         let suspended: Vec<(String, u64)> = rows
             .iter()
             // A parked window's guest is suspended too, and takes its memory back the same way.
-            .filter(|r| (r.suspended && !r.running) || r.parked)
+            .filter(|r| r.state.is_suspended())
             .map(|r| (r.name.clone(), r.mem_max_mib))
             .collect();
         let note = cards::resume_note(&suspended);
@@ -2268,7 +2273,7 @@ impl CenterController {
         };
         for (path, w) in open {
             match rows.iter().find(|r| r.bundle.path == path) {
-                Some(r) => w.set_state(r.running, r.suspended),
+                Some(r) => w.set_state(r.state),
                 None => {
                     w.close();
                     self.ivars().settings.borrow_mut().remove(&path);
@@ -2358,10 +2363,7 @@ impl CenterController {
     /// (open windows, unsaved work), and unlike Delete nothing goes to the Trash.
     fn run_discard_suspend_flow(&self, row: &VmRow) {
         // The row is up to a refresh old: the VM may have been started since.
-        if matches!(
-            crate::vmlib::runtime::status(&row.bundle),
-            crate::vmlib::runtime::VmStatus::Running { .. }
-        ) {
+        if vmlib::runtime::is_up(&row.bundle) {
             self.alert(
                 "VM is running",
                 "The suspended session has already been resumed.",
@@ -2392,7 +2394,7 @@ impl CenterController {
     /// "Keep Disks" first relocates in-bundle disk images out beside the bundle,
     /// then trashes the rest. Disks referenced by absolute path are never touched.
     fn run_delete_flow(&self, row: &VmRow) {
-        if row.running {
+        if row.state.is_up() {
             self.alert("VM is running", "Stop the VM before deleting it.");
             return;
         }

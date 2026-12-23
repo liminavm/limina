@@ -18,9 +18,7 @@ pub struct VmRow {
     pub bundle: bundle::VmBundle,
     /// The optional identity override, falling back to the bundle directory name.
     pub name: String,
-    pub running: bool,
-    /// Supervisor pid when running (0 = unknown-but-running).
-    pub pid: i32,
+    pub state: runtime::MachineState,
     /// "8 vCPU · 4G..12G" — or, for a machine that cannot be read, why in one sentence.
     pub summary: String,
     /// "root.raw (40 GB) · data.raw (ro)" — the disks/cdroms line ("" = none).
@@ -44,12 +42,6 @@ pub struct VmRow {
     /// person. `None` means nothing known is wrong. Only computed while stopped: a running
     /// VM holds its own disk locks, and "why can't it start" is not a question about it.
     pub blocked: Option<String>,
-    /// Stopped with a suspended session waiting: Start resumes it. Read from the snapshot file,
-    /// which IS the resume-pending record (`supervisor::take_pending_resume`); `state.toml`'s
-    /// `[suspended]` is status only and can be stale.
-    pub suspended: bool,
-    /// Running, but its window is parked on a suspended guest (no worker until a click).
-    pub parked: bool,
     /// From the definition: vCPUs, the memory ceiling (MiB; 0 = unreadable), whether it has a
     /// window, and how it is networked.
     pub cpus: u32,
@@ -78,8 +70,7 @@ impl VmRow {
         VmRow {
             bundle: bundle::VmBundle::new(std::path::Path::new("/lib/Fedora.liminavm")),
             name: "Fedora".into(),
-            running: false,
-            pid: 0,
+            state: runtime::MachineState::Stopped,
             summary: String::new(),
             disks: "root.raw (64 GB) · iso: fedora.iso".into(),
             shares: Vec::new(),
@@ -89,8 +80,6 @@ impl VmRow {
             broken: false,
             trouble: None,
             blocked: None,
-            suspended: false,
-            parked: false,
             cpus: 4,
             mem_max_mib: 12 * 1024,
             windowed: true,
@@ -128,30 +117,28 @@ pub fn snapshot() -> Vec<VmRow> {
     let mut rows: Vec<(VmRow, String, Option<usize>)> = bundles
         .into_iter()
         .map(|b| {
-            let (running, pid) = match runtime::status(&b) {
-                runtime::VmStatus::Running { pid } => (true, pid),
-                runtime::VmStatus::Stopped => (false, 0),
-            };
-            let live = if running { live::info(pid) } else { None };
-            let suspended = !running && b.snapshot_bin().exists();
-            let parked = live.as_ref().is_some_and(|i| i.parked);
+            let mut live = None;
+            let state = runtime::state_told(&b, |pid| {
+                live = live::info(pid);
+                live.as_ref()
+                    .map(|i| runtime::Told {
+                        parked: i.parked,
+                        stopping: i.stopping,
+                    })
+                    .unwrap_or_default()
+            });
+            let running = state.is_up();
             // A parked VM is suspended for the user, whatever its supervisor's age.
-            let since = if parked {
-                modified(&b.snapshot_bin())
-            } else if running {
-                process_start(pid)
-            } else if suspended {
+            let since = if state.is_suspended() {
                 modified(&b.snapshot_bin())
             } else {
-                None
+                state.pid().and_then(process_start)
             };
             // Suspended: the frame saved with it. Running: what its window shows now.
-            let thumbnail = if suspended || parked {
+            let thumbnail = if state.is_suspended() {
                 Some(b.splash_png()).filter(|p| p.is_file())
-            } else if running {
-                live::picture(pid)
             } else {
-                None
+                state.pid().and_then(live::picture)
             };
             let usage = live.as_ref().and_then(|i| i.usage);
             match b.load() {
@@ -170,7 +157,6 @@ pub fn snapshot() -> Vec<VmRow> {
                             network: network_of(&cfg),
                             disk_capacity: disk_bytes(&b, &cfg).0,
                             disk_used: disk_bytes(&b, &cfg).1,
-                            parked,
                             since,
                             usage,
                             thumbnail: thumbnail.clone(),
@@ -184,11 +170,9 @@ pub fn snapshot() -> Vec<VmRow> {
                                 .network()
                                 .is_some_and(|n| n.mode == schema::NetMode::Nat),
                             blocked: (!running).then(|| blocking_reason(&b, &cfg)).flatten(),
-                            running,
-                            pid,
+                            state,
                             broken: false,
                             trouble: None,
-                            suspended,
                             bundle: b,
                             colour: 0,
                         },
@@ -207,7 +191,6 @@ pub fn snapshot() -> Vec<VmRow> {
                             network: Network::None,
                             disk_capacity: 0,
                             disk_used: 0,
-                            parked,
                             since,
                             usage,
                             thumbnail,
@@ -219,11 +202,9 @@ pub fn snapshot() -> Vec<VmRow> {
                             ssh: None,
                             forward: false,
                             blocked: Some(format!("{e:#}")),
-                            running,
-                            pid,
+                            state,
                             broken: true,
                             trouble: Some(trouble),
-                            suspended,
                             bundle: b,
                             colour: 0,
                         },
@@ -250,7 +231,7 @@ pub fn snapshot() -> Vec<VmRow> {
         row.colour = colour;
     }
     let rows: Vec<VmRow> = rows.into_iter().map(|(r, _, _)| r).collect();
-    let running: Vec<i32> = rows.iter().filter(|r| r.running).map(|r| r.pid).collect();
+    let running: Vec<i32> = rows.iter().filter_map(|r| r.state.pid()).collect();
     live::retain(&running);
     rows
 }
@@ -607,7 +588,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let alpha = rows.iter().find(|r| r.name == "Alpha").unwrap();
         assert!(!alpha.broken);
-        assert!(!alpha.running);
+        assert!(!alpha.state.is_up());
         assert_eq!(alpha.summary, "2 vCPU · 2G");
         assert_eq!(alpha.disks, "root.raw (2 MB)");
         assert_eq!(alpha.ssh.as_deref(), Some("ssh -p 2299 127.0.0.1"));
@@ -703,16 +684,16 @@ mod tests {
         let bundle = create(&crate::vmlib::bundle::tests::basic_opts("Alpha"), &lib).unwrap();
 
         let row = snapshot().into_iter().find(|r| r.name == "Alpha").unwrap();
-        assert!(!row.suspended);
+        assert_eq!(row.state, runtime::MachineState::Stopped);
 
         std::fs::create_dir_all(bundle.run_dir()).unwrap();
         std::fs::write(bundle.snapshot_bin(), b"snapshot").unwrap();
         let row = snapshot().into_iter().find(|r| r.name == "Alpha").unwrap();
-        assert!(row.suspended);
+        assert_eq!(row.state, runtime::MachineState::Suspended);
 
         bundle.discard_suspend().unwrap();
         let row = snapshot().into_iter().find(|r| r.name == "Alpha").unwrap();
-        assert!(!row.suspended);
+        assert_eq!(row.state, runtime::MachineState::Stopped);
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

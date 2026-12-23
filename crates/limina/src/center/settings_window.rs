@@ -37,6 +37,7 @@ use objc2_foundation::{
 use super::model::VmRow;
 use super::settings::{self as s, Caps, Form, NicChoice};
 use crate::vmlib::bundle::VmBundle;
+use crate::vmlib::runtime::MachineState;
 use crate::vmlib::schema::{DisplayResolution, VmConfig};
 
 /// The sidebar's sections: title, SF symbol, and the line under the section's title.
@@ -136,8 +137,7 @@ pub struct SettingsIvars {
     status: RefCell<Option<Retained<NSTextField>>>,
     save: RefCell<Option<Retained<NSButton>>>,
     revert: RefCell<Option<Retained<NSButton>>>,
-    running: Cell<bool>,
-    suspended: Cell<bool>,
+    state: Cell<MachineState>,
     tpm_reset_armed: Cell<bool>,
     selected: Cell<usize>,
     /// The window was closed; the center drops this controller on its next refresh.
@@ -254,8 +254,7 @@ impl SettingsWindow {
             status: RefCell::new(None),
             save: RefCell::new(None),
             revert: RefCell::new(None),
-            running: Cell::new(row.running),
-            suspended: Cell::new(row.suspended),
+            state: Cell::new(row.state),
             tpm_reset_armed: Cell::new(false),
             selected: Cell::new(PROCESSORS),
             closed: Cell::new(false),
@@ -300,13 +299,13 @@ impl SettingsWindow {
     /// The VM started, stopped or was suspended. With nothing edited the window re-reads the
     /// VM, which also picks up a name or setting changed elsewhere; with edits pending it keeps
     /// them and only re-decides what may be changed and saved.
-    pub fn set_state(&self, running: bool, suspended: bool) {
+    pub fn set_state(&self, state: MachineState) {
         let iv = self.ivars();
-        if iv.running.get() == running && iv.suspended.get() == suspended {
+        if iv.state.get() == state {
             return;
         }
-        iv.running.set(running);
-        iv.suspended.set(suspended);
+        iv.state.set(state);
+        let (running, suspended) = (state.is_up(), state == MachineState::Suspended);
         // A pending TPM reset was confirmed for a stopped VM; once it runs or is suspended the
         // TPM lives in the guest or its saved session, and deleting its state would leave a
         // session the worker refuses to resume. It has to be asked for again.
@@ -367,7 +366,7 @@ impl SettingsWindow {
     fn caps_now(&self) -> Caps {
         let iv = self.ivars();
         Caps {
-            suspended: iv.suspended.get() && !iv.running.get(),
+            suspended: iv.state.get() == MachineState::Suspended,
             ..iv.caps
         }
     }
@@ -741,8 +740,8 @@ impl SettingsWindow {
     /// edited dot.
     fn update(&self) {
         let iv = self.ivars();
-        let running = iv.running.get();
-        let suspended = iv.suspended.get() && !running;
+        let running = iv.state.get().is_up();
+        let suspended = iv.state.get() == MachineState::Suspended;
         let armed = iv.tpm_reset_armed.get();
         let candidate = self.candidate();
         let dirty = self.is_dirty();
@@ -873,10 +872,11 @@ impl SettingsWindow {
                 return false;
             }
         };
-        let running = held.is_none();
-        let suspended = !running && bundle.snapshot_bin().exists();
-        self.set_state(running, suspended);
-        if self.ivars().running.get() {
+        // By the run lock alone: this is the main thread, and a supervisor can be slow to answer.
+        self.set_state(crate::vmlib::runtime::state_told(bundle, |_| {
+            Default::default()
+        }));
+        if self.ivars().state.get().is_up() {
             alert(
                 mtm,
                 "The VM is running",

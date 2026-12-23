@@ -10,6 +10,7 @@
 //! > info
 //! < ssh-port 2223
 //! < parked no
+//! < stopping no
 //! < window yes
 //! < address 192.168.64.7
 //! < ok
@@ -280,6 +281,8 @@ pub struct Info {
     /// The guest is suspended and the supervisor's window is parked on it. A supervisor too old
     /// to say reads as not parked.
     pub parked: bool,
+    /// The VM was asked to stop, which is not taken back. A supervisor too old to say reads as not.
+    pub stopping: bool,
     /// Whether the run has a window. A supervisor too old to say reads as none.
     pub windowed: bool,
     /// The address the guest's NIC holds. A supervisor too old to say reads as none.
@@ -293,6 +296,7 @@ impl Info {
         Info {
             ssh_port: lock(&FORWARD).as_ref().map(SshForward::port),
             parked: PARKED.load(std::sync::atomic::Ordering::SeqCst),
+            stopping: crate::supervisor::stop_requested(),
             windowed: WINDOWED.load(std::sync::atomic::Ordering::SeqCst),
             address: lock(&ADDRESS).clone(),
             usage: *lock(&USAGE),
@@ -306,6 +310,7 @@ impl Info {
                 None => "ssh-port none".into(),
             },
             format!("parked {}", if self.parked { "yes" } else { "no" }),
+            format!("stopping {}", if self.stopping { "yes" } else { "no" }),
             format!("window {}", if self.windowed { "yes" } else { "no" }),
             format!("address {}", self.address.word()),
         ];
@@ -329,6 +334,8 @@ impl Info {
             self.ssh_port = v.trim().parse().ok();
         } else if let Some(v) = line.strip_prefix("parked ") {
             self.parked = v.trim() == "yes";
+        } else if let Some(v) = line.strip_prefix("stopping ") {
+            self.stopping = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("window ") {
             self.windowed = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("address ") {
@@ -891,22 +898,26 @@ fn ask(stream: &UnixStream, req: Request) -> Result<Info> {
 }
 
 /// Who a supervisor says it is: its run's boot disk (canonical; `None` from a run without one, or
-/// a build too old to say) and whether it is parked.
+/// a build too old to say) and what its VM is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub disk: Option<PathBuf>,
     pub parked: bool,
+    pub stopping: bool,
 }
 
 impl Identity {
     fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str> + Clone) -> Self {
+        let disk = lines
+            .clone()
+            .into_iter()
+            .find_map(|l| l.strip_prefix("disk "))
+            .map(PathBuf::from);
+        let info = Info::from_lines(lines);
         Identity {
-            disk: lines
-                .clone()
-                .into_iter()
-                .find_map(|l| l.strip_prefix("disk "))
-                .map(PathBuf::from),
-            parked: Info::from_lines(lines).parked,
+            disk,
+            parked: info.parked,
+            stopping: info.stopping,
         }
     }
 }
@@ -1099,6 +1110,7 @@ pub(crate) mod tests {
             Info {
                 ssh_port: Some(2223),
                 parked: false,
+                stopping: true,
                 windowed: false,
                 address: GuestAddress::At(Ipv4Addr::new(192, 168, 13, 77)),
                 usage: None,
@@ -1106,6 +1118,7 @@ pub(crate) mod tests {
             Info {
                 ssh_port: None,
                 parked: true,
+                stopping: false,
                 windowed: true,
                 address: GuestAddress::None,
                 usage: None,
@@ -1113,6 +1126,7 @@ pub(crate) mod tests {
             Info {
                 ssh_port: None,
                 parked: false,
+                stopping: false,
                 windowed: false,
                 address: GuestAddress::Failed(
                     "vmnet_start_interface failed with VMNET_NOT_AUTHORIZED (1010)".into(),

@@ -174,9 +174,9 @@ fn known_cause(log: &str) -> Option<&'static str> {
 /// Ask a running VM to stop (the graceful ladder); `force` skips the grace, and blocks for up to a
 /// second while it does: never on the AppKit main thread.
 pub fn stop_vm(bundle: &VmBundle, force: bool) -> Result<()> {
-    match runtime::status(bundle) {
-        runtime::VmStatus::Running { pid } => runtime::signal_stop(pid, force),
-        runtime::VmStatus::Stopped => Ok(()), // already what the user wanted
+    match runtime::state_told(bundle, |_| Default::default()).pid() {
+        Some(pid) => runtime::signal_stop(pid, force),
+        None => Ok(()), // already what the user wanted
     }
 }
 
@@ -238,7 +238,7 @@ mod tests {
             std::fs::read_to_string(&log).unwrap(),
             "from an earlier run\n"
         );
-        assert!(!runtime::status(&bundle).is_running());
+        assert!(!runtime::is_up(&bundle));
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

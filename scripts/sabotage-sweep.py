@@ -680,7 +680,7 @@ SABOTAGES = [
     (
         'an unreadable machine that runs can go to the Trash',
         'crates/limina/src/center/cards.rs',
-        """        if row.broken && !row.running {""",
+        """        if row.broken && !row.state.is_up() {""",
         """        if row.broken {""",
         'crates/limina',
         'each_state_offers_what_can_be_done_in_it',
@@ -692,6 +692,15 @@ SABOTAGES = [
         """(reach.iter().all(|r| r.covered_by(&m.reach)) || true)""",
         'crates/limina',
         'agreeing_covers_what_was_listed_and_no_more',
+    ),
+    (
+        'a machine whose guest is parked counts as running',
+        'crates/limina/src/vmlib/runtime.rs',
+        """            Some((pid, told)) if told.parked => MachineState::Parked { pid },
+""",
+        '',
+        'crates/limina',
+        'a_machine_is_in_one_state',
     ),
     (
         'a reset keeps the session it is to be rid of',

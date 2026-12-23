@@ -421,14 +421,6 @@ After a rename in Settings `limina ls` shows the new name, but `limina check` fi
 by its bundle directory's name, which a rename keeps. Next: one name lookup that reads `vm.toml`,
 used by every command that takes a name.
 
-### `limina ls` and the control center show a parked VM as running
-A supervisor parked behind the play button after a window-menu suspend holds the run lock, so
-`limina ls` reads the VM as running, never suspended, although its `[suspended]` record is
-written and the runtime socket reports `parked`. The control center derives its row the same way
-(`crates/limina/src/center/model.rs`, `snapshot`: `suspended` only when not running), so it shows
-the same running VM. Fix: one shared VM-state helper that consults the runtime socket's parked
-state (or the record) before the lock, used by both.
-
 ### Some device threads can still write guest RAM while a snapshot dumps it
 `save_snapshot` holds every device with a `DumpGate` (`VirtioDevice::dump_gate`) from the GPU
 capture until it returns: the block and virtio-net workers, the GPU worker and the GPU fence handler,

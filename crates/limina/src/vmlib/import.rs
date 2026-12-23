@@ -227,7 +227,7 @@ fn clone_or_copy(src: &Path, dst: &Path) -> Result<()> {
 /// cloned-in disks — but disks referenced by absolute path are never touched.
 pub fn remove(bundle: &VmBundle) -> Result<()> {
     anyhow::ensure!(
-        !runtime::status(bundle).is_running(),
+        !runtime::is_up(bundle),
         "VM {} is running; stop it before deleting",
         bundle.dir_name()
     );

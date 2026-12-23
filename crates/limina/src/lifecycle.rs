@@ -288,6 +288,7 @@ mod tests {
         let id = |disk: &str, parked| Identity {
             disk: Some(PathBuf::from(disk)),
             parked,
+            stopping: false,
         };
         let found = vec![
             (10, id("/v/poke-enhanced.raw", false)),
@@ -298,6 +299,7 @@ mod tests {
                 Identity {
                     disk: None,
                     parked: false,
+                    stopping: false,
                 },
             ),
             (14, id("/v/enhanced.raw", true)),

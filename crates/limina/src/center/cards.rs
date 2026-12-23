@@ -5,6 +5,7 @@
 //! memory bar's split. AppKit-free so it is unit-testable; `view` draws it.
 
 use super::model::{Network, VmRow};
+use crate::vmlib::runtime::MachineState;
 
 /// What a card's VM is doing, from the user's side. Busy and stopping are the controller's own
 /// state (an operation it started), the rest comes from the row.
@@ -24,20 +25,22 @@ pub enum Phase {
 
 impl Phase {
     pub fn of(row: &VmRow, busy: bool, stopping: bool) -> Phase {
-        if row.broken && !row.running {
-            Phase::Broken
-        } else if busy {
-            Phase::Busy
-        } else if stopping && row.running {
-            Phase::Stopping
-        } else if row.running && row.parked {
-            Phase::Parked
-        } else if row.running {
-            Phase::Running
-        } else if row.suspended {
-            Phase::Suspended
-        } else {
-            Phase::Stopped
+        if row.broken && !row.state.is_up() {
+            return Phase::Broken;
+        }
+        if busy {
+            return Phase::Busy;
+        }
+        match row.state {
+            // The supervisor says so too, a moment later than the click.
+            MachineState::Running { .. } | MachineState::Parked { .. } if stopping => {
+                Phase::Stopping
+            }
+            MachineState::Stopping { .. } => Phase::Stopping,
+            MachineState::Parked { .. } => Phase::Parked,
+            MachineState::Running { .. } => Phase::Running,
+            MachineState::Suspended => Phase::Suspended,
+            MachineState::Stopped => Phase::Stopped,
         }
     }
 
@@ -182,7 +185,7 @@ fn configuration(
 pub fn figures(row: &VmRow) -> [String; 3] {
     let dash = || "—".to_string();
     let (held, cpu) = match row.usage {
-        Some(u) if row.running => (mib(u.held_mib), percent(u.cpu_permille)),
+        Some(u) if row.state.is_up() => (mib(u.held_mib), percent(u.cpu_permille)),
         _ => (dash(), dash()),
     };
     let disk = if row.disk_used > 0 {
@@ -430,7 +433,7 @@ mod tests {
         };
         let row = VmRow::for_test;
         let running = || VmRow {
-            running: true,
+            state: MachineState::Running { pid: 1 },
             windowed: true,
             forward: true,
             ..row()
@@ -450,7 +453,7 @@ mod tests {
         assert_eq!(
             offers(
                 &VmRow {
-                    parked: true,
+                    state: MachineState::Parked { pid: 1 },
                     ..running()
                 },
                 false,
@@ -472,6 +475,15 @@ mod tests {
                 ShowInFinder
             ]
         );
+        // Stopped from the command line: the supervisor says it is on its way.
+        let stopping = VmRow {
+            state: MachineState::Stopping { pid: 1 },
+            ..running()
+        };
+        assert_eq!(
+            offers(&stopping, false, false),
+            offers(&running(), false, true)
+        );
         assert_eq!(offers(&running(), true, false), [ShowInFinder]);
         assert_eq!(
             offers(&row(), false, false),
@@ -480,7 +492,7 @@ mod tests {
         assert_eq!(
             offers(
                 &VmRow {
-                    suspended: true,
+                    state: MachineState::Suspended,
                     ..row()
                 },
                 false,

@@ -81,7 +81,7 @@ A test center starts in Cards whatever was chosen last, and does not remember a 
 
 | What | Where |
 |---|---|
-| The VM's state | the card; `limina ls` (with `LIMINA_VM_LIBRARY`) tells running from not, but shows a suspended VM as "stopped"; the bundle's `run/`: a live `supervisor.pid` (the file can outlive its process), `snapshot.bin` + `splash.png` (suspended), `snapshot.bin.consumed` (a resume took it) |
+| The VM's state | the card; `limina ls` (with `LIMINA_VM_LIBRARY`), which says stopped, suspended, running or shutting down, with the supervisor's pid while there is one (a VM suspended with its window up is "suspended (pid N)"); the bundle's `run/`: a live `supervisor.pid` (the file can outlive its process), `snapshot.bin` + `splash.png` (suspended), `snapshot.bin.consumed` (a resume took it) |
 | Why it changed | `<bundle>/logs/supervisor.log`: `VM powered off cleanly (worker exit 0)`, `guest snapshotted (worker exit 126); VM suspended`, `resume pending: restoring from …`, `VM stopped — worker exited with code N`. A refused resume (exit 124) shows as `resume refused:` here and `restore refused:` with the reason in the worker's lines; the code itself is only visible as `$?` of a `limina start` run from the command line |
 | The guest | `P=$(scripts/wait-guest-ssh.sh "<bundle>/logs/supervisor.log" 180)` then `ssh -p $P -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null claude@127.0.0.1 …` |
 | The live picture | `$TMPDIR/limina-vm-<supervisor pid>.png` |

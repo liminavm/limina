@@ -31,7 +31,7 @@ pub const COPY_ERROR: &str = "Copy Error";
 /// The memory section's three figures, each a value and what it is.
 pub fn memory_figures(row: &VmRow) -> [(String, &'static str); 3] {
     let dash = || "—".to_string();
-    let usage = row.usage.filter(|_| row.running);
+    let usage = row.usage.filter(|_| row.state.is_up());
     let held = usage.map_or_else(dash, |u| cards::mib(u.held_mib));
     let in_use = usage
         .and_then(|u| u.in_use_mib)
@@ -71,7 +71,7 @@ pub fn memory_note(row: &VmRow, phase: Phase) -> String {
 /// The CPU section's figure and the line under it.
 pub fn cpu_figure(row: &VmRow) -> (String, String) {
     let value = match row.usage {
-        Some(u) if row.running => cards::percent(u.cpu_permille),
+        Some(u) if row.state.is_up() => cards::percent(u.cpu_permille),
         _ => "—".into(),
     };
     let vcpus = if row.cpus == 1 {
@@ -208,7 +208,7 @@ pub fn build(
     let (picture, shown) =
         view::thumbnail(mtm, row.colour, parts.frame, row.windowed, 176.0, 110.0);
     let live = shown
-        .filter(|_| row.running && !row.parked)
+        .filter(|_| row.state.has_guest())
         .zip(row.thumbnail.clone());
     let swatch = view::label(mtm, "■", 16.0, false);
     swatch.setTextColor(Some(&view::tint(row.colour)));
@@ -525,11 +525,11 @@ fn wrapping(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextFiel
 mod tests {
     use super::*;
     use crate::runtime_ctl::Usage;
+    use crate::vmlib::runtime::MachineState;
 
     fn row() -> VmRow {
         VmRow {
-            running: true,
-            pid: 1,
+            state: MachineState::Running { pid: 1 },
             ssh: Some("ssh -p 2222 127.0.0.1".into()),
             forward: true,
             usage: Some(Usage {
@@ -554,7 +554,7 @@ mod tests {
             "What macOS bills this machine, and what Linux says it uses of it."
         );
         let stopped = VmRow {
-            running: false,
+            state: MachineState::Stopped,
             usage: None,
             ..row()
         };
@@ -576,7 +576,7 @@ mod tests {
     fn a_stopped_machine_reads_its_last_usage_as_none() {
         // A report left over from before it stopped is not what it costs now.
         let r = VmRow {
-            running: false,
+            state: MachineState::Stopped,
             ..row()
         };
         assert_eq!(memory_figures(&r)[0].0, "—");

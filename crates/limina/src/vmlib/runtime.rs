@@ -72,7 +72,7 @@ pub fn acquire(bundle: &VmBundle) -> Result<RunLock> {
         .write(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    // A probe ([`status`]) and a save ([`hold_stopped`]) hold it for a moment too.
+    // A probe ([`is_up`]) and a save ([`hold_stopped`]) hold it for a moment too.
     let begun = std::time::Instant::now();
     let taken = loop {
         match try_flock(&file, libc::LOCK_EX) {
@@ -114,19 +114,89 @@ fn read_pid(bundle: &VmBundle) -> Option<i32> {
         .ok()
 }
 
+/// What a machine is doing: the one answer to it, which the command line, the control center and
+/// Settings all go by. [`state`] works it out.
+///
+/// `pid` is its supervisor's, from the pidfile; 0 if that is unreadable, though the machine is
+/// certainly up: the flock says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VmStatus {
+pub enum MachineState {
     Stopped,
+    /// Stopped, with a session its next start resumes.
+    Suspended,
     Running {
-        /// The supervisor pid from the pidfile; 0 if the pidfile is unreadable
-        /// (running is still certain — the flock says so).
+        pid: i32,
+    },
+    /// Suspended, with its window still up: the supervisor waits there for a click to resume.
+    Parked {
+        pid: i32,
+    },
+    /// Asked to stop, and on its way: a guest takes a while to power off.
+    Stopping {
         pid: i32,
     },
 }
 
-impl VmStatus {
-    pub fn is_running(&self) -> bool {
-        matches!(self, VmStatus::Running { .. })
+/// What a supervisor says of itself: whether it is parked, and whether it was asked to stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Told {
+    pub parked: bool,
+    pub stopping: bool,
+}
+
+impl MachineState {
+    /// `up` is the supervisor, if one holds the run lock, with what it says of itself; `session`
+    /// whether there is one to resume.
+    fn of(up: Option<(i32, Told)>, session: bool) -> MachineState {
+        match up {
+            Some((pid, told)) if told.stopping => MachineState::Stopping { pid },
+            Some((pid, told)) if told.parked => MachineState::Parked { pid },
+            // A session on disk under a live supervisor is one it is writing, or has just resumed.
+            Some((pid, _)) => MachineState::Running { pid },
+            None if session => MachineState::Suspended,
+            None => MachineState::Stopped,
+        }
+    }
+
+    /// The supervisor's pid while there is one.
+    pub fn pid(self) -> Option<i32> {
+        match self {
+            MachineState::Running { pid }
+            | MachineState::Parked { pid }
+            | MachineState::Stopping { pid } => Some(pid),
+            MachineState::Stopped | MachineState::Suspended => None,
+        }
+    }
+
+    /// Its supervisor runs: it cannot be started, and its definition and disks are in use.
+    pub fn is_up(self) -> bool {
+        self.pid().is_some()
+    }
+
+    /// Its guest is on disk, whether or not a window waits on it.
+    pub fn is_suspended(self) -> bool {
+        matches!(self, MachineState::Suspended | MachineState::Parked { .. })
+    }
+
+    /// A guest runs in it.
+    pub fn has_guest(self) -> bool {
+        self.is_up() && !self.is_suspended()
+    }
+}
+
+impl std::fmt::Display for MachineState {
+    /// As `limina ls` shows it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let word = match self {
+            MachineState::Stopped => "stopped",
+            MachineState::Suspended | MachineState::Parked { .. } => "suspended",
+            MachineState::Running { .. } => "running",
+            MachineState::Stopping { .. } => "shutting down",
+        };
+        match self.pid() {
+            Some(pid) => f.pad(&format!("{word} (pid {pid})")),
+            None => f.pad(word),
+        }
     }
 }
 
@@ -204,7 +274,7 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
     loop {
         // Lock first: the record is written before the supervisor exits, so reading it second
         // cannot miss a suspend that landed just before the exit.
-        let running = status(bundle).is_running();
+        let running = is_up(bundle);
         let landed = suspend_stamp(bundle).is_some_and(|s| Some(s) != before);
         let expired = std::time::Instant::now() >= deadline;
         let settled = landed && {
@@ -230,10 +300,21 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
 
 /// Whether the supervisor `pid` waits in its window on a suspended guest.
 pub fn is_parked(pid: i32) -> bool {
+    ask(pid).parked
+}
+
+/// What the supervisor `pid` says of itself. One that does not answer, or is too old to say, is
+/// simply running.
+fn ask(pid: i32) -> Told {
     u32::try_from(pid)
         .ok()
+        .filter(|p| *p > 0)
         .and_then(|p| crate::runtime_ctl::identity(p).ok())
-        .is_some_and(|i| i.parked)
+        .map(|i| Told {
+            parked: i.parked,
+            stopping: i.stopping,
+        })
+        .unwrap_or_default()
 }
 
 /// How long [`suspend_and_wait`] waits, after the suspend lands, for the supervisor to exit or
@@ -285,7 +366,7 @@ pub const DISK_RELEASE_GRACE: std::time::Duration = std::time::Duration::from_se
 pub fn wait_stopped(bundle: &VmBundle, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if !status(bundle).is_running() {
+        if !is_up(bundle) {
             break;
         }
         if std::time::Instant::now() >= deadline {
@@ -322,16 +403,31 @@ pub fn wait_for_disks(what: &str, disks: &[PathBuf], grace: std::time::Duration)
     }
 }
 
-/// Probe a bundle's run state via the flock (shared probe, immediately released).
-pub fn status(bundle: &VmBundle) -> VmStatus {
-    let Ok(file) = File::open(lock_path(bundle)) else {
-        return VmStatus::Stopped; // no lock file → never started
-    };
+/// What the machine is doing. Asks its supervisor, if it has one, so it can wait on a socket: the
+/// control center has the answer already, and uses [`state_told`].
+pub fn state(bundle: &VmBundle) -> MachineState {
+    state_told(bundle, ask)
+}
+
+/// What the machine is doing, with `told` for what its supervisor says of itself.
+pub fn state_told(bundle: &VmBundle, told: impl FnOnce(i32) -> Told) -> MachineState {
+    let up = supervisor(bundle).map(|pid| (pid, told(pid)));
+    // The snapshot file is what a start resumes; the record beside it can be out of date.
+    MachineState::of(up, bundle.snapshot_bin().exists())
+}
+
+/// Whether the machine has a supervisor, by the run lock alone.
+pub fn is_up(bundle: &VmBundle) -> bool {
+    supervisor(bundle).is_some()
+}
+
+/// Who holds the run lock (a shared probe, immediately released); 0 when the pidfile does not say.
+fn supervisor(bundle: &VmBundle) -> Option<i32> {
+    // No lock file: never started.
+    let file = File::open(lock_path(bundle)).ok()?;
     match try_flock(&file, libc::LOCK_SH) {
-        Ok(()) => VmStatus::Stopped, // lock free; fd close releases our probe
-        Err(_) => VmStatus::Running {
-            pid: read_pid(bundle).unwrap_or(0),
-        },
+        Ok(()) => None,
+        Err(_) => Some(read_pid(bundle).unwrap_or(0)),
     }
 }
 
@@ -340,6 +436,30 @@ mod tests {
     use super::*;
     use crate::vmlib::bundle::tests::{basic_opts, scratch_library};
     use crate::vmlib::import::create;
+
+    #[test]
+    fn a_machine_is_in_one_state() {
+        use MachineState::*;
+        let told = |parked, stopping| Some((7, Told { parked, stopping }));
+        for (up, session, want) in [
+            (None, false, Stopped),
+            (None, true, Suspended),
+            (told(false, false), false, Running { pid: 7 }),
+            // Suspending: the session is being written, and the guest is not gone yet.
+            (told(false, false), true, Running { pid: 7 }),
+            (told(true, false), true, Parked { pid: 7 }),
+            (told(false, true), false, Stopping { pid: 7 }),
+            // Its window closed while it was parked.
+            (told(true, true), true, Stopping { pid: 7 }),
+        ] {
+            assert_eq!(MachineState::of(up, session), want, "{up:?} {session}");
+        }
+        assert_eq!(Parked { pid: 7 }.to_string(), "suspended (pid 7)");
+        assert_eq!(Suspended.to_string(), "suspended");
+        assert_eq!(Stopping { pid: 7 }.to_string(), "shutting down (pid 7)");
+        assert!(Parked { pid: 7 }.is_up() && !Parked { pid: 7 }.has_guest());
+        assert!(!Suspended.is_up() && Suspended.is_suspended());
+    }
 
     /// A supervisor may keep running after a suspend it completed (parked, or still winding
     /// down), so a held run lock says nothing about whether the suspend landed; the recorded
@@ -378,7 +498,7 @@ mod tests {
             .open(bundle.resolve_path(&cfg.disks[0].path))
             .unwrap();
         try_flock(&disk, libc::LOCK_EX).unwrap();
-        assert!(!status(&bundle).is_running());
+        assert!(!is_up(&bundle));
 
         let begun = Instant::now();
         let worker = std::thread::spawn(move || {
@@ -402,13 +522,13 @@ mod tests {
         let lib = scratch_library("runtime");
         let bundle = create(&basic_opts("locky"), &lib).unwrap();
 
-        assert_eq!(status(&bundle), VmStatus::Stopped);
+        assert_eq!(state(&bundle), MachineState::Stopped);
 
         let lock = acquire(&bundle).unwrap();
         write_pidfile(&bundle).unwrap();
         assert_eq!(
-            status(&bundle),
-            VmStatus::Running {
+            state(&bundle),
+            MachineState::Running {
                 pid: std::process::id() as i32
             }
         );
@@ -425,11 +545,11 @@ mod tests {
 
         // Releasing the lock flips status back; the stale pidfile doesn't lie.
         drop(lock);
-        assert_eq!(status(&bundle), VmStatus::Stopped);
+        assert_eq!(state(&bundle), MachineState::Stopped);
 
         // Held for a save, it is stopped and cannot be started; then it can.
         let held = hold_stopped(&bundle).unwrap().expect("it is stopped");
-        assert_eq!(status(&bundle), VmStatus::Stopped);
+        assert_eq!(state(&bundle), MachineState::Stopped);
         assert!(acquire(&bundle).is_err());
         drop(held);
         acquire(&bundle).unwrap();

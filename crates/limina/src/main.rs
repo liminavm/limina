@@ -1252,28 +1252,19 @@ fn cmd_ls() -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<24} {:<18} {:>4}  {:<12} {:<6}",
+        "{:<24} {:<24} {:>4}  {:<12} {:<6}",
         "NAME", "STATUS", "CPUS", "MEMORY", "SSH"
     );
     for bundle in all {
-        let running = vmlib::runtime::status(&bundle);
-        let status = match running {
-            vmlib::runtime::VmStatus::Running { pid } => format!("running (pid {pid})"),
-            // A stopped VM that cannot start says so here rather than looking merely idle;
-            // `limina check <vm>` prints the reason.
-            vmlib::runtime::VmStatus::Stopped => match bundle
-                .load()
-                .ok()
-                .filter(|cfg| {
-                    !vmlib::preflight::check(&bundle, cfg, vmlib::preflight::Depth::Cheap)
-                        .is_startable()
-                })
-                .is_some()
-            {
-                true => "stopped (blocked)".to_string(),
-                false => "stopped".to_string(),
-            },
-        };
+        let state = vmlib::runtime::state(&bundle);
+        // One at rest that cannot start says so here rather than looking merely idle; `limina check
+        // <vm>` prints the reason.
+        let blocked = !state.is_up()
+            && bundle.load().is_ok_and(|cfg| {
+                !vmlib::preflight::check(&bundle, &cfg, vmlib::preflight::Depth::Cheap)
+                    .is_startable()
+            });
+        let status = format!("{state}{}", if blocked { " (blocked)" } else { "" });
         match bundle.load() {
             Ok(cfg) => {
                 let mem = cfg.hardware.memory.0.clone();
@@ -1284,7 +1275,7 @@ fn cmd_ls() -> Result<()> {
                     None => "-".to_string(),
                 };
                 println!(
-                    "{:<24} {:<18} {:>4}  {:<12} {:<6}",
+                    "{:<24} {:<24} {:>4}  {:<12} {:<6}",
                     bundle.display_name(&cfg),
                     status,
                     cfg.hardware.cpus,
@@ -1317,12 +1308,10 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
             return Ok(());
         }
     };
-    let pid = match vmlib::runtime::status(&bundle) {
-        vmlib::runtime::VmStatus::Stopped => {
-            println!("{} is not running", bundle.dir_name());
-            return Ok(());
-        }
-        vmlib::runtime::VmStatus::Running { pid } => pid,
+    let state = vmlib::runtime::state(&bundle);
+    let Some(pid) = state.pid() else {
+        println!("{} is not running ({state})", bundle.dir_name());
+        return Ok(());
     };
     vmlib::runtime::signal_stop(pid, args.force)?;
     // The default 60s covers a slow guest shutdown (a seated desktop's own teardown is ~30s). A
@@ -1396,17 +1385,21 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
             return Err(bundle_err);
         }
     };
-    let pid = match vmlib::runtime::status(&bundle) {
-        vmlib::runtime::VmStatus::Stopped => {
+    use vmlib::runtime::MachineState;
+    let pid = match vmlib::runtime::state(&bundle) {
+        MachineState::Stopped => {
             println!("{} is not running", bundle.dir_name());
             return Ok(());
         }
-        vmlib::runtime::VmStatus::Running { pid } => pid,
+        MachineState::Suspended | MachineState::Parked { .. } => {
+            println!("{} is already suspended", bundle.dir_name());
+            return Ok(());
+        }
+        MachineState::Stopping { .. } => {
+            anyhow::bail!("{} is shutting down", bundle.dir_name())
+        }
+        MachineState::Running { pid } => pid,
     };
-    if vmlib::runtime::is_parked(pid) {
-        println!("{} is already suspended", bundle.dir_name());
-        return Ok(());
-    }
     vmlib::runtime::suspend_and_wait(&bundle, pid)?;
     println!("{} suspended", bundle.dir_name());
     Ok(())
@@ -1697,11 +1690,10 @@ fn cmd_address(args: AddressArgs) -> Result<()> {
 fn debug_target_pid(vm: &str) -> Result<u32> {
     let bundle_err = match vmlib::bundle::resolve(vm) {
         Ok(bundle) => {
-            return match vmlib::runtime::status(&bundle) {
-                vmlib::runtime::VmStatus::Running { pid } => Ok(pid as u32),
-                vmlib::runtime::VmStatus::Stopped => {
-                    anyhow::bail!("{} is not running", bundle.dir_name())
-                }
+            let state = vmlib::runtime::state(&bundle);
+            return match state.pid() {
+                Some(pid) => Ok(pid as u32),
+                None => anyhow::bail!("{} is not running ({state})", bundle.dir_name()),
             };
         }
         Err(e) => e,
@@ -1718,7 +1710,7 @@ fn debug_target_pid(vm: &str) -> Result<u32> {
 
 fn cmd_rm(args: RmArgs) -> Result<()> {
     let bundle = vmlib::bundle::resolve(&args.vm)?;
-    if let vmlib::runtime::VmStatus::Running { pid } = vmlib::runtime::status(&bundle) {
+    if let Some(pid) = vmlib::runtime::state(&bundle).pid() {
         anyhow::ensure!(
             args.force,
             "{} is running; stop it first or pass --force",
