@@ -94,6 +94,7 @@ impl Form {
             ssh_port: cfg
                 .networks
                 .first()
+                .or(cfg.network_off.as_ref())
                 .map(|n| n.ssh_port)
                 .unwrap_or(0)
                 .to_string(),
@@ -477,11 +478,14 @@ pub fn nic_index(current: Option<&NetworkEntry>, choices: &[NicChoice]) -> isize
 }
 
 /// Set the VM's NIC to `choice`. The MAC stays the VM's own, so its DHCP leases follow it; a NAT
-/// SSH port is kept while bridged, for when the VM goes back to NAT.
+/// SSH port is kept while bridged, for when the VM goes back to NAT, and the whole interface while
+/// the network is off ([`VmConfig::network_off`]).
 pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
     let (mode, uplink) = match choice {
         NicChoice::None => {
-            cfg.networks.clear();
+            if let Some(net) = cfg.networks.drain(..).next() {
+                cfg.network_off = Some(net);
+            }
             return;
         }
         NicChoice::Nat => (NetMode::Nat, None),
@@ -489,12 +493,13 @@ pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
         NicChoice::BridgedUnset => (NetMode::Bridged, None),
     };
     if cfg.networks.is_empty() {
-        cfg.networks.push(NetworkEntry {
+        let net = cfg.network_off.take().unwrap_or_else(|| NetworkEntry {
             mode,
             mac: schema::mac_for_uuid(&cfg.identity.uuid),
             ssh_port: 0,
             uplink: None,
         });
+        cfg.networks.push(net);
     }
     let net = &mut cfg.networks[0];
     net.mode = mode;
@@ -672,6 +677,31 @@ mod tests {
                 assert_eq!(fingerprint(&saved), fingerprint(&cfg), "{:?}", cfg.networks);
             }
         }
+    }
+
+    /// Through Settings and the file, as someone turning the network off for a while does it.
+    #[test]
+    fn a_network_turned_off_comes_back_as_it_was() {
+        let mut cfg = created("Off and on");
+        cfg.networks = vec![entry(NetMode::Nat, None, 2299)];
+        cfg.networks[0].mac = "5a:94:ef:00:00:42".into();
+        let through = |cfg: &VmConfig, nic: NicChoice| -> VmConfig {
+            let mut form = Form::from_config(cfg, &nic_choices(cfg.networks.first(), &wifi()));
+            form.nic = nic;
+            toml::from_str(&fingerprint(&form.apply(cfg, BOTH[0]).unwrap())).unwrap()
+        };
+        let off = through(&cfg, NicChoice::None);
+        assert!(off.networks.is_empty());
+        // Saved again while off, for something else.
+        let off = through(&off, NicChoice::None);
+        let on = through(&off, NicChoice::Nat);
+        assert_eq!(on.networks[0].ssh_port, 2299);
+        assert_eq!(on.networks[0].mac, "5a:94:ef:00:00:42");
+        assert_eq!(
+            fingerprint(&on),
+            fingerprint(&cfg),
+            "nothing is left behind"
+        );
     }
 
     #[test]
@@ -891,6 +921,11 @@ mod tests {
 
         apply_nic(&mut cfg, NicChoice::None, 0);
         assert!(cfg.networks.is_empty());
+        apply_nic(&mut cfg, NicChoice::Nat, 0);
+        assert_eq!(cfg.networks[0].mac, "5a:94:ef:00:00:01");
+
+        // A VM that never had one gets the MAC it would have been created with.
+        cfg.networks.clear();
         apply_nic(&mut cfg, NicChoice::Nat, 0);
         assert_eq!(
             cfg.networks[0].mac,

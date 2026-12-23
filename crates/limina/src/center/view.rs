@@ -191,9 +191,9 @@ impl Col {
     /// Its width, in points.
     fn width(self) -> f64 {
         match self {
-            Col::State => 120.0,
+            Col::State => 146.0,
             Col::Cpus => 44.0,
-            Col::Memory => 130.0,
+            Col::Memory => 116.0,
             Col::Cpu => 52.0,
             Col::Disk => 110.0,
             Col::Network => 90.0,
@@ -221,7 +221,7 @@ fn columns(level: usize) -> &'static [Col] {
 /// The "…" column, the gap between columns, and the least the name is given.
 const MORE_W: f64 = 22.0;
 const COLUMN_GAP: f64 = 8.0;
-const NAME_MIN: f64 = 130.0;
+const NAME_MIN: f64 = 118.0;
 
 /// How many of the list's columns fit `width` points of the Machines view (its margins, the box
 /// and the rows' inset included): 3 for all of them, down to 1.
@@ -589,6 +589,24 @@ pub fn figure(
     (Retained::into_super(s), v)
 }
 
+/// The memory bar's free part and its swatch: the grey of "macOS and apps", thinned. The system
+/// fill colours are too faint for a swatch.
+fn free_colour() -> Retained<NSColor> {
+    NSColor::systemGrayColor().colorWithAlphaComponent(0.4)
+}
+
+/// A borderless box of one colour.
+fn block(mtm: MainThreadMarker, colour: &NSColor, radius: f64) -> Retained<NSBox> {
+    let b = NSBox::new(mtm);
+    b.setBoxType(NSBoxType::Custom);
+    b.setTitlePosition(NSTitlePosition::NoTitle);
+    b.setBorderWidth(0.0);
+    b.setCornerRadius(radius);
+    b.setFillColor(colour);
+    b.setTranslatesAutoresizingMaskIntoConstraints(false);
+    b
+}
+
 /// The Mac memory bar: each segment as wide as its share, coloured as the VM it is, the free
 /// part as the bar's own ground; a legend underneath.
 pub fn memory_bar(
@@ -599,18 +617,12 @@ pub fn memory_bar(
     let colour = |s: &Segment, last: bool| -> Retained<NSColor> {
         match s.vm {
             Some(i) => tint(colours.get(i).copied().unwrap_or(0)),
-            None if last => NSColor::quaternarySystemFillColor(),
+            None if last => free_colour(),
             None => NSColor::systemGrayColor(),
         }
     };
-    let ground = NSBox::new(mtm);
-    ground.setBoxType(NSBoxType::Custom);
-    ground.setTitlePosition(NSTitlePosition::NoTitle);
-    ground.setBorderWidth(0.0);
-    ground.setCornerRadius(4.0);
-    ground.setFillColor(&NSColor::quaternarySystemFillColor());
+    let ground = block(mtm, &free_colour(), 4.0);
     ground.setContentViewMargins(NSSize::new(0.0, 0.0));
-    ground.setTranslatesAutoresizingMaskIntoConstraints(false);
     ground
         .heightAnchor()
         .constraintEqualToConstant(12.0)
@@ -633,13 +645,7 @@ pub fn memory_bar(
     for (k, s) in segments.iter().enumerate() {
         let last = k + 1 == n;
         if !last && s.share >= 0.004 {
-            let piece = NSBox::new(mtm);
-            piece.setBoxType(NSBoxType::Custom);
-            piece.setTitlePosition(NSTitlePosition::NoTitle);
-            piece.setBorderWidth(0.0);
-            piece.setCornerRadius(3.0);
-            piece.setFillColor(&colour(s, last));
-            piece.setTranslatesAutoresizingMaskIntoConstraints(false);
+            let piece = block(mtm, &colour(s, last), 3.0);
             bar.addView_inGravity(&piece, NSStackViewGravity::Leading);
             piece
                 .widthAnchor()
@@ -650,8 +656,10 @@ pub fn memory_bar(
                 .constraintEqualToAnchor(&ground.heightAnchor())
                 .setActive(true);
         }
-        let swatch = label(mtm, "■", 11.0, false);
-        swatch.setTextColor(Some(&colour(s, last)));
+        // A box, not a "■": text in a translucent colour is drawn stronger than a fill, and the
+        // swatch has to match the bar.
+        let swatch = block(mtm, &colour(s, last), 1.0);
+        fixed_size(&swatch, 8.0, 8.0);
         let value = label(mtm, &s.label, 12.0, true);
         let caption = secondary(mtm, &s.caption, 12.0);
         let item = stack(mtm, false, 4.0, &[&swatch, &value, &caption]);
@@ -668,6 +676,17 @@ pub fn memory_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text widths measured at the list's 12 points, plus the 4 a label adds.
+    #[test]
+    fn the_longest_state_and_memory_fit_their_columns() {
+        let dot = 12.0 + 4.0 + 6.0;
+        assert!(
+            Col::State.width() >= dot + 120.0 + 4.0,
+            "Suspended 365 days"
+        );
+        assert!(Col::Memory.width() >= 106.0 + 4.0, "1012 MB of 64 GB");
+    }
 
     /// The list drops columns as the window narrows, the name always keeping its least width.
     #[test]

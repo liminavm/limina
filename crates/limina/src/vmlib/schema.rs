@@ -30,6 +30,10 @@ pub struct VmConfig {
     pub cdroms: Vec<CdromEntry>,
     #[serde(default, rename = "network", skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<NetworkEntry>,
+    /// The network interface of a VM whose network is turned off, kept so turning it on again
+    /// brings back its MAC, SSH port and uplink. Nothing boots from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_off: Option<NetworkEntry>,
     #[serde(default, rename = "share", skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<ShareEntry>,
     #[serde(default)]
@@ -956,6 +960,7 @@ mod tests {
                 ssh_port: 0,
                 uplink: None,
             }],
+            network_off: None,
             shares: vec![],
             boot: BootCfg::default(),
             display: DisplayCfg::default(),

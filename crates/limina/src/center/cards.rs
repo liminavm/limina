@@ -207,11 +207,13 @@ pub fn summary(phases: &[Phase]) -> String {
     let count = |f: fn(Phase) -> bool| phases.iter().filter(|&&p| f(p)).count();
     let running = count(|p| matches!(p, Phase::Running | Phase::Stopping | Phase::Busy));
     let suspended = count(|p| matches!(p, Phase::Parked | Phase::Suspended));
-    let stopped = count(|p| matches!(p, Phase::Stopped | Phase::Broken));
+    let stopped = count(|p| matches!(p, Phase::Stopped));
+    let broken = count(|p| matches!(p, Phase::Broken));
     let parts: Vec<String> = [
         (running, "running"),
         (suspended, "suspended"),
         (stopped, "stopped"),
+        (broken, "cannot be read"),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -442,6 +444,7 @@ mod tests {
         );
         assert_eq!(summary(&[Parked, Stopped]), "1 suspended · 1 stopped");
         assert_eq!(summary(&[]), "No machines yet");
+        assert_eq!(summary(&[Stopped, Broken]), "1 stopped · 1 cannot be read");
     }
 
     #[test]

@@ -372,7 +372,7 @@ define_class!(
                     errors
                         .lock()
                         .unwrap()
-                        .push(format!("Resetting {}: {e:#}", bundle.dir_name()));
+                        .push(format!("Resetting {}: {e:#}", bundle.shown_name()));
                 }
                 busy.end(&bundle.path);
             });

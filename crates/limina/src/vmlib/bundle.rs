@@ -45,6 +45,13 @@ impl VmBundle {
             .unwrap_or_else(|| self.dir_name())
     }
 
+    /// [`Self::display_name`] for a caller without the definition at hand; the directory's name
+    /// when it cannot be read.
+    pub fn shown_name(&self) -> String {
+        self.load()
+            .map_or_else(|_| self.dir_name(), |cfg| self.display_name(&cfg))
+    }
+
     pub fn vm_toml(&self) -> PathBuf {
         self.path.join("vm.toml")
     }

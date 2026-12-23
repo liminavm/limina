@@ -53,9 +53,10 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let cfg = bundle
         .load()
         .with_context(|| format!("reading {}'s definition", bundle.dir_name()))?;
+    let name = bundle.display_name(&cfg);
     preflight::check(bundle, &cfg, Depth::Full)
         .ensure_startable()
-        .with_context(|| format!("{} cannot start", bundle.dir_name()))?;
+        .with_context(|| format!("{name} cannot start"))?;
 
     let exe = std::env::current_exe().context("locating the limina binary")?;
     std::fs::create_dir_all(bundle.logs_dir())
@@ -75,7 +76,6 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         bundle.dir_name(),
         child.id()
     );
-    let name = bundle.dir_name();
     let errors = errors.clone();
     std::thread::spawn(move || {
         let mut child = child;
@@ -117,8 +117,8 @@ fn open_run_log(bundle: &VmBundle) -> Result<(PathBuf, std::fs::File)> {
     Ok((path, file))
 }
 
-/// What to tell the user about a supervisor that died in its first seconds: the tail of its
-/// log, plus a translation for the failures whose raw text explains nothing.
+/// What to tell the user about a supervisor that died in its first seconds: a cause we know, in
+/// words, or else the tail of its log.
 fn explain_early_exit(log_path: &std::path::Path) -> String {
     let text = std::fs::read_to_string(log_path).unwrap_or_default();
     let tail: Vec<&str> = text
@@ -129,7 +129,7 @@ fn explain_early_exit(log_path: &std::path::Path) -> String {
         .collect();
     let tail: String = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     if let Some(hint) = known_cause(&text) {
-        return format!("{hint}\n\n{tail}");
+        return format!("{hint}\n\nThe log is {}.", log_path.display());
     }
     if tail.is_empty() {
         return "the supervisor exited immediately and logged nothing.".into();
@@ -169,7 +169,7 @@ pub fn reset_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     anyhow::ensure!(
         runtime::wait_stopped(bundle, Duration::from_secs(30)),
         "{} did not stop within 30s; not restarting",
-        bundle.dir_name()
+        bundle.shown_name()
     );
     start_vm(bundle, errors)
 }
@@ -217,6 +217,28 @@ mod tests {
         std::fs::remove_dir_all(&lib).ok();
     }
 
+    /// A rename keeps the bundle's directory, so the directory's name is not the machine's.
+    #[test]
+    fn a_refused_start_names_the_machine_as_its_owner_does() {
+        let _g = env_lock();
+        let lib = scratch_library("spawn-renamed");
+        let mut opts = basic_opts("Old Name");
+        let src = lib.join("seed.raw");
+        std::fs::write(&src, vec![0u8; 1024]).unwrap();
+        opts.disk = Some(src);
+        let bundle = create(&opts, &lib).unwrap();
+        let mut cfg = bundle.load().unwrap();
+        cfg.identity.name = Some("New Name".into());
+        bundle.save(&cfg).unwrap();
+        std::fs::remove_file(bundle.resolve_path(&cfg.disks[0].path)).unwrap();
+
+        let errors: ErrorSink = Arc::new(Mutex::new(Vec::new()));
+        let err = start_vm(&bundle, &errors).expect_err("a missing disk must refuse the start");
+        let msg = format!("{err:#}");
+        assert!(msg.starts_with("New Name cannot start"), "{msg}");
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
     /// The crashed boot's log is the one worth reading, and opening the next run's used to
     /// truncate it — on 2026-08-31 a dogfood SIGSEGV was diagnosable only because the user
     /// saved a copy by hand before restarting.
@@ -258,6 +280,13 @@ mod tests {
         std::fs::write(&log, "noise\n\nError: something specific went wrong\n").unwrap();
         let out = explain_early_exit(&log);
         assert!(out.contains("something specific went wrong"), "{out}");
+
+        // A known cause is said in words, with where the rest is rather than the lines themselves.
+        std::fs::write(&log, "noise\nERROR restore refused: bad magic\n").unwrap();
+        let out = explain_early_exit(&log);
+        assert!(out.contains("--discard-suspend"), "{out}");
+        assert!(!out.contains("noise"), "{out}");
+        assert!(out.contains("supervisor.log"), "{out}");
 
         // A supervisor that died before writing anything still gets a sentence.
         std::fs::write(&log, "").unwrap();

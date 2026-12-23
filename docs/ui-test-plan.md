@@ -290,10 +290,12 @@ line ends "headless", and it starts with no window, no tile picture and answers 
 firmware is added it cannot start: Start is disabled and the card's second line, in red, says
 "Cannot start: a headless VM needs an explicit boot.firmware…", as `limina check` does.
 
-**C7. Network.** Network ▸ None and Save: the `[[network]]` section leaves `vm.toml`, the SSH port
-field is disabled, and the card says "no network". Started, the supervisor log has no `virtio-net`
-line and no `guest SSH forward ready`. Back to NAT: the card says shared network, the MAC in
-`vm.toml` is the one it had before, and SSH answers.
+**C7. Network.** Pin an SSH port and Save, then Network ▸ None and Save: in `vm.toml` the
+`[[network]]` section becomes `[network_off]`, the SSH port field is disabled and still shows the
+port, and the card says "no network". Started, the supervisor log has no `virtio-net`
+line and no `guest SSH forward ready`. Back to NAT: the card says shared network, the MAC and
+the SSH port in `vm.toml` are the ones it had before, `[network_off]` is gone, and SSH answers on
+that port.
 
 **C8. SSH.** Pin the SSH port in Settings (Network ▸ SSH port): Copy SSH Command is enabled while
 the machine is stopped. Running, Edit ▸ Copy SSH Command (⌥⌘C) puts `ssh -p N 127.0.0.1` on the
@@ -323,6 +325,8 @@ center on it, and enlarge the window so every card is visible:
 | Bad Frame | a random `snapshot.bin` and `splash.png` holding a few bytes of text |
 
 **D1. The center opens.** All five cards are there, and none takes the window or the others down.
+The summary counts the two that cannot be read by themselves: "2 suspended · 1 stopped · 2 cannot be
+read".
 
 **D2. Cannot be read.** Bad Toml and No Toml say Cannot be read, with Move to Trash… as the action
 and Show in Finder in the menu.
@@ -340,7 +344,8 @@ a picture.
 **D5. A session that cannot be restored.** Resume Bad Snapshot. The worker refuses it (`restore
 refused: … bad magic` in the log) and `snapshot.bin` stays where it was. The VM window says
 "“Bad Snapshot” can't resume" with the reason and what to do; after OK the control center reports
-the same failure, and the card is back to Suspended. Discard Suspended Session…, then Start, is a
+the same failure under the machine's name (rename it first: the name in Settings, not the bundle's),
+in words and with the log's path but none of its lines, and the card is back to Suspended. Discard Suspended Session…, then Start, is a
 cold boot. A hand-edited `vm.toml` with another vCPU count than the session's is refused the same
 way, and the session is kept.
 

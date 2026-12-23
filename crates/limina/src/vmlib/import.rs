@@ -136,6 +136,7 @@ pub fn create(opts: &CreateOpts, dest_dir: &Path) -> Result<VmBundle> {
                 ssh_port: opts.ssh_port,
                 uplink: None,
             }],
+            network_off: None,
             shares: vec![],
             boot: Default::default(),
             display: DisplayCfg {

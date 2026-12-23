@@ -932,7 +932,7 @@ impl SettingsWindow {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(&format!(
             "Reset the TPM for “{}”?",
-            self.ivars().bundle.dir_name()
+            self.ivars().bundle.shown_name()
         )));
         alert.setInformativeText(&NSString::from_str(
             "A fresh TPM is created the next time the VM starts. Every secret sealed to the \

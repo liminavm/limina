@@ -3752,6 +3752,7 @@ mod tests {
                 ssh_port: 2299,
                 uplink: None,
             }],
+            network_off: None,
             shares: vec![ShareEntry {
                 name: Some("Projects".into()),
                 path: "/Users/x/Projects".into(),
@@ -3886,6 +3887,7 @@ mod tests {
             disks: vec![],
             cdroms: vec![],
             networks: vec![],
+            network_off: None,
             shares: vec![],
             boot: BootCfg::default(),
             display: DisplayCfg::default(), // window = true, resolution = host
@@ -3973,6 +3975,7 @@ mod tests {
                 ssh_port: 0,
                 uplink: None,
             }],
+            network_off: None,
             shares: vec![],
             boot: BootCfg::default(),
             display: DisplayCfg::default(), // window = true
@@ -4034,6 +4037,7 @@ mod tests {
             disks: vec![],
             cdroms: vec![],
             networks: vec![],
+            network_off: None,
             shares: vec![],
             boot: BootCfg::default(),
             display: DisplayCfg {
