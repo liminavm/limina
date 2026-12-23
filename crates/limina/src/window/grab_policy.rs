@@ -2268,6 +2268,7 @@ mod every_sequence {
         Key,
         Space,
         Menu,
+        TitleBar,
         Screenshot,
         MacosInFront,
         Button,
@@ -2285,6 +2286,7 @@ mod every_sequence {
             Key,
             Space,
             Menu,
+            TitleBar,
             Screenshot,
             MacosInFront,
             Button,
@@ -2307,6 +2309,7 @@ mod every_sequence {
         key: bool,
         space: bool,
         menu: bool,
+        title_bar: bool,
         screenshot: bool,
         macos_in_front: bool,
         button: bool,
@@ -2326,6 +2329,7 @@ mod every_sequence {
                 key: true,
                 space: true,
                 menu: false,
+                title_bar: false,
                 screenshot: false,
                 macos_in_front: false,
                 button: false,
@@ -2372,6 +2376,7 @@ mod every_sequence {
                 .is_some_and(|since| self.t - since >= fit::REGRAB_DWELL);
             let grab = !self.latch
                 && !self.menu
+                && !self.title_bar
                 && !self.button
                 && !self.macos_in_front
                 && !self.screenshot
@@ -2397,7 +2402,7 @@ mod every_sequence {
                 buttons_down: self.button,
                 click,
                 menu_open: self.menu,
-                title_bar_out: false,
+                title_bar_out: self.title_bar,
             };
             let (in_front, screenshot) = (self.macos_in_front, self.screenshot);
             let got = free_step(&mut self.st, &s, || !in_front, || screenshot).grab;
@@ -2416,6 +2421,7 @@ mod every_sequence {
                 FreeOp::Key => self.key = !self.key,
                 FreeOp::Space => self.space = !self.space,
                 FreeOp::Menu => self.menu = !self.menu,
+                FreeOp::TitleBar => self.title_bar = !self.title_bar,
                 FreeOp::Screenshot => self.screenshot = !self.screenshot,
                 FreeOp::MacosInFront => self.macos_in_front = !self.macos_in_front,
                 FreeOp::Button => self.button = !self.button,

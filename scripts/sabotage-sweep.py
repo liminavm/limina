@@ -10,8 +10,11 @@ hole, named. Ported from virglrs's `harness/sabotage/sweep.py`; the design is in
 `docs/design/in-crate-checkers.md`.
 
     scripts/sabotage-sweep.py [pattern ...]
+    scripts/sabotage-sweep.py --check-targets
 
 Entries are matched by substring against their name; with none, every entry runs.
+`--check-targets` only looks whether each entry's target is still in the tree, which takes no time:
+the pre-commit hook asks it.
 
 The edits are exact string replacements and every one asserts it matched, so an entry whose target
 has been refactored away fails loudly instead of quietly testing nothing -- a sweep that reports
@@ -106,10 +109,8 @@ SABOTAGES = [
     (
         'inflation ignores the guest\'s sustained pressure',
         'crates/limina/src/balloon_policy.rs',
-        """        if p.some_avg10 > PRESSURE_LOW || p.some_avg60 > PRESSURE_LOW {
-            return Decision::Hold(Hold::NotCalm);""",
-        """        if p.some_avg10 > PRESSURE_LOW {
-            return Decision::Hold(Hold::NotCalm);""",
+        """        if p.some_avg10 > PRESSURE_LOW || p.some_avg60 > PRESSURE_LOW || refaulting""",
+        """        if p.some_avg10 > PRESSURE_LOW || refaulting""",
         'crates/limina',
         'kani:balloon_policy::proofs::inflation_needs_calm_and_moves_one_step',
     ),
@@ -359,17 +360,19 @@ SABOTAGES = [
     (
         'a heal forgets to take the pages out of the reusable state',
         'third_party/libkrun/src/hvf/src/released_ram.rs',
-        """        if let Err(e) = self.stage2.reuse(host, len) {""",
-        """        if let Err(e) = Ok::<(), std::io::Error>(()) {""",
+        """            && let Err(e) = self.stage2.reuse(host, len)""",
+        """            && let Err(e) = Ok::<(), std::io::Error>(())""",
         'third_party/libkrun/src/hvf',
         'every_release_and_heal_sequence_matches_the_model',
     ),
     (
         'a release discards its pages after letting the lock go',
         'third_party/libkrun/src/hvf/src/released_ram.rs',
-        """        insert_range(&mut released, gpa, len);
+        """            return true;
+        }
         let host = Self::host_of(region, gpa);""",
-        """        insert_range(&mut released, gpa, len);
+        """            return true;
+        }
         drop(released);
         let host = Self::host_of(region, gpa);""",
         'third_party/libkrun/src/hvf',
@@ -427,16 +430,16 @@ SABOTAGES = [
     (
         'a snapshot chunk sizes the frame buffers unchecked',
         'third_party/libkrun/src/libkrun/src/vmm/snapshot.rs',
-        """                    if chunk == 0 || chunk > CHUNK_SIZE as u64 {""",
-        """                    if chunk == 0 {""",
+        """        if chunk == 0 || chunk > CHUNK_SIZE as u64 {""",
+        """        if chunk == 0 {""",
         'third_party/libkrun/src/libkrun',
         'a_chunk_past_the_writers_is_refused_before_it_sizes_a_frame',
     ),
     (
         'a snapshot region may wrap the address space',
         'third_party/libkrun/src/libkrun/src/vmm/snapshot.rs',
-        """                    if gpa.checked_add(len).is_none() {""",
-        """                    if gpa.checked_add(len).is_none() && false {""",
+        """        if gpa.checked_add(len).is_none() {""",
+        """        if gpa.checked_add(len).is_none() && false {""",
         'third_party/libkrun/src/libkrun',
         'a_region_past_the_top_of_the_address_space_is_refused',
     ),
@@ -594,10 +597,68 @@ SABOTAGES = [
         'the dwell retakes the pointer under an open menu',
         'crates/limina/src/window/grab_policy.rs',
         """        && !s.menu_open
-        && fit::may_regrab""",
-        """        && fit::may_regrab""",
+        && !s.title_bar_out""",
+        """        && !s.title_bar_out""",
         'crates/limina',
         'every_free_pointer_sequence_grabs_exactly_when_the_rules_say',
+    ),
+    (
+        'the dwell retakes the pointer under the title bar',
+        'crates/limina/src/window/grab_policy.rs',
+        """        && !s.title_bar_out
+""",
+        "",
+        'crates/limina',
+        'every_free_pointer_sequence_grabs_exactly_when_the_rules_say',
+    ),
+    (
+        'an ended operation lets go of its card at once',
+        'crates/limina/src/center/model.rs',
+        """            .retain(|_, ended| ended.is_none_or(|e| e >= taken));""",
+        """            .retain(|_, ended| ended.is_none_or(|_| taken.elapsed().is_zero()));""",
+        'crates/limina',
+        'an_ended_operation_stays_busy_until_a_later_snapshot_lands',
+    ),
+    (
+        'a suspend that landed is reported before its supervisor settles',
+        'crates/limina/src/vmlib/runtime.rs',
+        """        (true, _, _) if settled => SuspendVerdict::Suspended,""",
+        """        (true, _, _) if settled || !expired => SuspendVerdict::Suspended,""",
+        'crates/limina',
+        'a_recorded_suspend_is_success_once_the_supervisor_settles',
+    ),
+    (
+        'a window goes fullscreen while another is on its way',
+        'crates/limina/src/window/space_change.rs',
+        """            .all(|&(_, since)| now.duration_since(since) >= PATIENCE)""",
+        """            .all(|_| true)""",
+        'crates/limina',
+        'the_next_window_waits_for_every_change_to_end',
+    ),
+    (
+        'a window goes fullscreen the moment another is there',
+        'crates/limina/src/window/space_change.rs',
+        """                .is_none_or(|end| now.duration_since(end) >= PAUSE)""",
+        """                .is_none_or(|_| true)""",
+        'crates/limina',
+        'the_next_window_waits_for_every_change_to_end',
+    ),
+    (
+        'an unreadable machine that runs can go to the Trash',
+        'crates/limina/src/center/cards.rs',
+        """        if row.broken && !row.running {""",
+        """        if row.broken {""",
+        'crates/limina',
+        'each_state_offers_what_can_be_done_in_it',
+    ),
+    (
+        'a reset keeps the session it is to be rid of',
+        'crates/limina/src/center/spawn.rs',
+        """    bundle.discard_suspend()?;
+""",
+        "",
+        'crates/limina',
+        'a_reset_leaves_no_session_to_resume',
     ),
     (
         'a drag against an edge releases the grab',
@@ -1022,8 +1083,21 @@ def uncommitted(rel):
     return run(['git', 'status', '--porcelain', '--', path.name], cwd=path.parent).stdout.strip()
 
 
+def stale():
+    """Print the entries that no longer name something in the tree, and how many there are."""
+    gone = [(n, r) for n, r, old, *_ in SABOTAGES if old not in (ROOT / r).read_text()]
+    for n, r in gone:
+        print('no longer in the tree: %s\n    %s' % (n, r))
+    return len(gone)
+
+
 def main():
     patterns = sys.argv[1:]
+    # Every target is where its entry says, without building anything.
+    if patterns == ['--check-targets']:
+        gone = stale()
+        print('%d of %d sabotage targets in place' % (len(SABOTAGES) - gone, len(SABOTAGES)))
+        return 1 if gone else 0
     chosen = [s for s in SABOTAGES if not patterns or any(p in s[0] for p in patterns)]
     if not chosen:
         sys.exit('no sabotage matches %r' % patterns)
@@ -1035,12 +1109,8 @@ def main():
         sys.exit('uncommitted changes in files the sweep edits; commit or stash them:\n  '
                  + '\n  '.join(dirty))
 
-    stale = [(n, r) for n, r, old, *_ in SABOTAGES if old not in (ROOT / r).read_text()]
-    if stale:
-        sys.exit(
-            'sabotage targets no longer in the tree -- fix or retire each:\n'
-            + '\n'.join('  %s\n    %s' % (n, r) for n, r in stale)
-        )
+    if stale():
+        sys.exit('fix or retire each of these sabotages')
 
     # Each crate's tests are the baseline for the entries witnessed by a test in it, and set the
     # clock those entries run against. Derived from the clean run rather than fixed, so a slow
