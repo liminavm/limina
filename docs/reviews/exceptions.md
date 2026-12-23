@@ -20,8 +20,9 @@ question for the next review. What is merely unfinished belongs in `docs/hardeni
   supervisor has no libkrun dependency and shares no crate with the worker for them. *Pinned* from
   the outside: `managed_vm_suspends_and_resumes` reboots, and
   `l1_resume_with_other_vcpus_is_refused_and_keeps_the_snapshot` is refused.
-- **`limina-vmm` builds the VM itself** where libkrun's `VmmBuilder` could, so that every use of
-  libkrun's internal API is in one module (`docs/design/architecture.md`, D2.1). *Pinned* by every
+- **`limina-vmm` builds the VM itself** where libkrun's `VmmBuilder` could, in one module
+  (`src/krun/`; `docs/design/architecture.md`, D2.1). A few helpers beside it (wake, quiesce, power, and
+  the sources of USB and audio devices) use libkrun's device types and `Vmm`. *Pinned* by every
   boot test.
 
 ## Panics

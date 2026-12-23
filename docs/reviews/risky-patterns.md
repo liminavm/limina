@@ -87,6 +87,8 @@ State that shapes the machine is missing from the snapshot, or the restore does 
 - A replay that dropped commands was reported as a complete restore, and the session broke a frame
   later ("virtio-gpu: fail a restore whose replay dropped commands").
 - Settings edited while a machine ran could be saved under it once it was suspended (7e606809).
+- Only one exit code kept the snapshot, so a resume that failed before the guest had run, over an SSH
+  port in use, deleted the session (c9ee02c2).
 
 **Closes it:** a new piece of device state names its place in the snapshot in the same change, and a
 restore compares what the guest was offered and refuses by name.
@@ -130,6 +132,18 @@ A guest reaches a panic; or a thread dies alone and everything that waited for i
 
 **Closes it:** guest input returns an error by name. For each thread, decide what its death ends, and
 make that happen.
+
+## A file written from what we know of it
+
+A file that others write too is read into our types and written back whole, so what the types do not
+hold is gone, or what changed meanwhile is.
+
+- Saving Settings dropped a newer limina's keys, every comment, and an edit made in a text editor
+  while the window was open (b40ca8cc).
+- A resume took the disks for the ones the guest had left, and nothing had looked (c95d7be2).
+
+**Closes it:** write only what changed, into the file as it is. Record what must not have changed, and
+compare it before relying on it.
 
 ## Another actor's doing, taken for ours
 
