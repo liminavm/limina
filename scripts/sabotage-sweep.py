@@ -712,6 +712,14 @@ SABOTAGES = [
         'agreeing_covers_what_was_listed_and_no_more',
     ),
     (
+        'only a change of usage reaches the watchers',
+        'crates/limina/src/runtime_ctl.rs',
+        """    let news = told.as_ref() != Some(&now);""",
+        """    let news = told.as_ref().map(|t| t.usage) != Some(now.usage);""",
+        'crates/limina',
+        'a_stop_is_news_with_the_usage_unchanged',
+    ),
+    (
         'a machine whose guest is parked counts as running',
         'crates/limina/src/vmlib/runtime.rs',
         """            Some((pid, told)) if told.parked => MachineState::Parked { pid },

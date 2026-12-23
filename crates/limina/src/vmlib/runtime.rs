@@ -263,7 +263,11 @@ pub fn signal_suspend(pid: i32) -> Result<()> {
 ///
 /// One already parked is suspended: there is no worker behind it to ask.
 pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
-    if is_parked(pid) {
+    let told = ask(pid);
+    // A stop is not taken back, so the supervisor would drop the request: say so now rather than
+    // when the wait runs out.
+    anyhow::ensure!(!told.stopping, "{} is shutting down", bundle.shown_name());
+    if told.parked {
         return Ok(());
     }
     // A snapshot already on disk before the request must not read as this suspend's success.

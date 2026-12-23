@@ -814,11 +814,11 @@ impl SettingsWindow {
             banner.setHidden(!running);
         }
         if let Some(text) = iv.banner_text.borrow().as_ref() {
-            text.setStringValue(&NSString::from_str(&if dirty {
-                format!("{name} is running. Your changes are kept: shut it down to save them.")
-            } else {
-                format!("{name} is running. Shut it down to change its settings.")
-            }));
+            text.setStringValue(&NSString::from_str(&why_locked(
+                &name,
+                iv.state.get(),
+                dirty,
+            )));
         }
 
         let error = match &candidate {
@@ -873,14 +873,18 @@ impl SettingsWindow {
             }
         };
         // By the run lock alone: this is the main thread, and a supervisor can be slow to answer.
-        self.set_state(crate::vmlib::runtime::state_told(bundle, |_| {
-            Default::default()
-        }));
-        if self.ivars().state.get().is_up() {
+        // One that is up may be shutting down or suspended in its window, which the lock does not
+        // tell: what the last refresh said stands.
+        let state = crate::vmlib::runtime::state_told(bundle, |_| Default::default());
+        if !(state.is_up() && self.ivars().state.get().is_up()) {
+            self.set_state(state);
+        }
+        let state = self.ivars().state.get();
+        if state.is_up() {
             alert(
                 mtm,
-                "The VM is running",
-                "Shut it down to save these settings. Your changes stay in this window until then.",
+                "These settings cannot be saved now",
+                &why_locked(&bundle.shown_name(), state, true),
             );
             return false;
         }
@@ -1577,4 +1581,41 @@ fn alert(mtm: MainThreadMarker, title: &str, text: &str) {
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+/// Why the settings of a machine that is up cannot be changed, and what to do about it. `dirty`:
+/// there are changes waiting in the window.
+fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
+    let (is, first) = match state {
+        MachineState::Stopping { .. } => ("is shutting down", "wait until it has"),
+        MachineState::Parked { .. } => ("is suspended, with its window open", "close its window"),
+        _ => ("is running", "shut it down"),
+    };
+    if dirty {
+        format!("{name} {is}. Your changes are kept: {first} to save them.")
+    } else {
+        let first = first[..1].to_uppercase() + &first[1..];
+        format!("{name} {is}. {first} to change its settings.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_note_says_what_the_machine_is_doing() {
+        let pid = 7;
+        for (state, says) in [
+            (MachineState::Running { pid }, "is running"),
+            (MachineState::Stopping { pid }, "is shutting down"),
+            (MachineState::Parked { pid }, "is suspended"),
+        ] {
+            for dirty in [false, true] {
+                let note = why_locked("Fedora", state, dirty);
+                assert!(note.starts_with(&format!("Fedora {says}")), "{note}");
+                assert_eq!(note.contains("Your changes are kept"), dirty, "{note}");
+            }
+        }
+    }
 }

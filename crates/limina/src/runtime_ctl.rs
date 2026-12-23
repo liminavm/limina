@@ -516,8 +516,15 @@ fn child_pids(pid: i32) -> Vec<i32> {
     pids
 }
 
+/// Whether a report differs from the last one the sampler saw, which it becomes.
+fn is_news(told: &mut Option<Info>, now: Info) -> bool {
+    let news = told.as_ref() != Some(&now);
+    *told = Some(now);
+    news
+}
+
 /// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
-/// lifetime, telling every watcher when it changes.
+/// lifetime, telling every watcher when anything in the report changes.
 pub fn sample_usage() {
     let spawned = std::thread::Builder::new()
         .name("runtime-usage".into())
@@ -526,6 +533,7 @@ pub fn sample_usage() {
             // Each process's CPU time at the last sample: one that appears between two counts
             // only from its first sample, not with all it used before.
             let mut last: Option<(std::time::Instant, HashMap<i32, Duration>)> = None;
+            let mut told = None;
             loop {
                 let pid = crate::supervisor::worker_pid();
                 let now = std::time::Instant::now();
@@ -566,13 +574,10 @@ pub fn sample_usage() {
                 if usage.is_none() {
                     last = None;
                 }
-                let changed = {
-                    let mut was = lock(&USAGE);
-                    let changed = *was != usage;
-                    *was = usage;
-                    changed
-                };
-                if changed {
+                *lock(&USAGE) = usage;
+                // The whole report, not the usage alone: nothing pushes when the VM is asked to
+                // stop, since a signal handler cannot, and an idle guest's usage may not move.
+                if is_news(&mut told, Info::current()) {
                     push();
                 }
                 std::thread::sleep(USAGE_EVERY);
@@ -1194,6 +1199,28 @@ pub(crate) mod tests {
             held.apply(&line);
         }
         assert_eq!(held, parked);
+    }
+
+    /// A guest that ignores the request to stop can sit at the same usage throughout.
+    #[test]
+    fn a_stop_is_news_with_the_usage_unchanged() {
+        let running = Info {
+            usage: Some(Usage {
+                held_mib: 812,
+                in_use_mib: None,
+                cpu_permille: 0,
+            }),
+            ..Info::default()
+        };
+        let stopping = Info {
+            stopping: true,
+            ..running.clone()
+        };
+        let mut told = None;
+        assert!(is_news(&mut told, running.clone()));
+        assert!(!is_news(&mut told, running));
+        assert!(is_news(&mut told, stopping.clone()));
+        assert!(!is_news(&mut told, stopping));
     }
 
     #[test]

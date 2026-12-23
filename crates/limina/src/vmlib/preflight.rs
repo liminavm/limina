@@ -818,19 +818,20 @@ mod tests {
         head[..4].copy_from_slice(b"QFI\xfb");
         head[4..8].copy_from_slice(&2u32.to_be_bytes());
         std::fs::write(&disk, &head).unwrap();
-        assert!(check(&bundle, &cfg, Depth::Cheap).is_startable());
+        let blockers = |cfg: &VmConfig| config_blockers(&check(&bundle, cfg, Depth::Cheap));
+        assert!(blockers(&cfg).is_empty());
 
         head[8..16].copy_from_slice(&100u64.to_be_bytes());
         head[16..20].copy_from_slice(&10u32.to_be_bytes());
         head[100..110].copy_from_slice(b"/etc/hosts");
         std::fs::write(&disk, &head).unwrap();
+        assert_eq!(blockers(&cfg), [Code::DiskNamesAFile]);
         let r = check(&bundle, &cfg, Depth::Cheap);
-        assert!(codes(&r).contains(&Code::DiskNamesAFile), "{:?}", codes(&r));
         let msg = format!("{:#}", r.ensure_startable().unwrap_err());
         assert!(msg.contains("/etc/hosts"), "{msg}");
 
         cfg.disks[0].format = Some(crate::vmlib::schema::DiskFormat::Qcow2);
-        assert!(check(&bundle, &cfg, Depth::Cheap).is_startable());
+        assert!(blockers(&cfg).is_empty());
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

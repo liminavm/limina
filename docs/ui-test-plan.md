@@ -199,8 +199,8 @@ the machine to the Trash from its details goes back too.
 Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:
 `echo m-$(date +%s) > /tmp/marker` (`/tmp` is tmpfs, so only a real resume keeps it).
 
-**B1. Start from the card.** Click Start. The card goes from Stopped straight to Running (only Reset and Suspend show
-"Working…"), with a running time once a minute has passed; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
+**B1. Start from the card.** Click Start. The card goes from Stopped to Running, by way of "Working…" for a second or
+so, with a running time once a minute has passed; the sidebar dot goes green; within a minute memory held and CPU show numbers, and the memory
 bar gains a segment in the machine's colour with its name in the legend. The guest answers SSH.
 
 **B2. The live picture.** With a machine running and the center frontmost and unobscured, the
@@ -211,6 +211,10 @@ center hidden or covered, `$TMPDIR/limina-vm-<pid>.png` stops being renewed.
 **B3. Shut Down.** Machine ▸ Shut Down. Within ~30 s the card says Stopped, its figures turn to
 dashes, the bar segment goes, and the log ends `VM powered off cleanly (worker exit 0)`; `run/`
 holds no snapshot.
+
+**B3a. A guest that will not stop.** Ask a machine with a blank disk (it sits in the firmware) to
+stop with `limina stop`. Within a few seconds the card, the list and the Overview say Shutting
+down… and offer Force Stop, not Suspend, as `limina ls` says it.
 
 **B4. Force Stop.** Machine ▸ Force Stop on a running machine. It is gone within a few seconds,
 and the next start is a cold boot (the guest's `/proc/uptime` is small and the marker is gone).
@@ -283,7 +287,7 @@ The Settings window opens from Machine ▸ Settings… or the card's "…" menu.
 
 **C1. Settings while running.** On a running machine the window shows a banner (the machine is
 running, shut it down to change its settings), every control is disabled, and Save and Revert are
-off.
+off. On one that is shutting down, or suspended with its window open, the banner says that instead.
 
 **C2. Virtual CPUs.** Stopped, set Virtual CPUs to 2 and Save. `vm.toml` says `cpus = 2`, the card
 says "2 vCPU". Start it: in the guest `nproc` is 2 and `/sys/devices/system/cpu/possible` is `0-1`.
@@ -319,7 +323,8 @@ it; Automatic gives the machine back one no other machine has.
 **C6. A machine without a window.** Create one with `limina create --no-window` and add `[boot]
 firmware` naming `target/firmware/efi.fd` to its `vm.toml` (Settings has no
 switch for it). Its card offers Shut Down where a windowed one offers Show Window, its first config
-line ends "headless", and it starts with no window, no tile picture and answers SSH. Before the
+line ends "headless", and it starts with no window, no tile picture and answers SSH. Added by hand, the
+firmware is something the machine did not reach before, so its first start asks (B13). Before the
 firmware is added it cannot start: Start is disabled and the card's second line, in red, says
 "Cannot start: a headless VM needs an explicit boot.firmware…", as `limina check` does.
 
