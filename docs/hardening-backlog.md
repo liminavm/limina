@@ -273,6 +273,25 @@ in `gui/<uid>` is as reachable as a path. `control::cleanup` removes the socket 
 `process::exit`; a SIGKILLed supervisor leaves a stray one that the next bind unlinks. **Do not add a
 startup sweep that reaps sockets whose embedded pid is dead** — pids are recycled.
 
+### Control center: a renamed machine's failed start is reported under its old name
+"<name> failed to start" names the bundle directory (`VmBundle::dir_name`, `center/spawn.rs`), which
+a rename keeps, and quotes up to twelve raw log lines under the hint. Next: name the machine as
+`vm.toml` does, and leave the log lines out when the cause is a known one.
+
+### Control center: Network None forgets a pinned SSH port
+`apply_nic` (`center/settings.rs`) clears the whole `[[network]]` section for None, so going back to
+NAT starts from an automatic port. Bridged keeps the NAT port for later; None should too, or the
+Settings window should say the port goes.
+
+### Control center: machines that cannot be read are counted as stopped
+`cards::summary` counts `Phase::Broken` with `Phase::Stopped`, so the summary line hides that
+something is wrong. Next: a count of its own.
+
+### Control center: two things are hard to read
+In dark mode the memory bar's "free" swatch is grey 40 on 28 (`quaternarySystemFillColor`,
+`view::memory_bar`), close to invisible. In the list at 1100 points, a state such as
+"Suspended 22 min" is wider than its column and is cut off.
+
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
 `~/Library/Application Support/Limina/config.toml` (env > config > default, re-read per call), and
