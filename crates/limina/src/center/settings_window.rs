@@ -1586,16 +1586,26 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 /// Why the settings of a machine that is up cannot be changed, and what to do about it. `dirty`:
 /// there are changes waiting in the window.
 fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
-    let (is, first) = match state {
-        MachineState::Stopping { .. } => ("is shutting down", "wait until it has"),
-        MachineState::Parked { .. } => ("is suspended, with its window open", "close its window"),
-        _ => ("is running", "shut it down"),
-    };
-    if dirty {
-        format!("{name} {is}. Your changes are kept: {first} to save them.")
-    } else {
-        let first = first[..1].to_uppercase() + &first[1..];
-        format!("{name} {is}. {first} to change its settings.")
+    match (state, dirty) {
+        (MachineState::Stopping { .. }, false) => {
+            format!("{name} is shutting down. Its settings can be changed once it has stopped.")
+        }
+        (MachineState::Stopping { .. }, true) => format!(
+            "{name} is shutting down. Your changes are kept: save them once it has stopped."
+        ),
+        (MachineState::Parked { .. }, false) => {
+            format!(
+                "{name} is suspended, with its window open. Close its window to change its settings."
+            )
+        }
+        (MachineState::Parked { .. }, true) => format!(
+            "{name} is suspended, with its window open. Your changes are kept: close its window \
+             to save them."
+        ),
+        (_, false) => format!("{name} is running. Shut it down to change its settings."),
+        (_, true) => {
+            format!("{name} is running. Your changes are kept: shut it down to save them.")
+        }
     }
 }
 
