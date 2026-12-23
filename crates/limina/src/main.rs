@@ -1136,16 +1136,45 @@ fn cfg_with_overrides(
 
 fn cmd_start(args: StartArgs) -> Result<()> {
     let bundle = vmlib::bundle::resolve(&args.vm)?;
-    let cfg = bundle.load()?;
+    let mut cfg = bundle.load()?;
     // Before the run lock (see `docs/design/vm-start-preflight.md` §3.4): everything the
     // supervisor validates today happens inside run_vm, with the lock already held and the
     // message going only to whatever captured our stdout.
+    ensure_startable(&bundle, &cfg, &args.overrides, false)?;
+    // Exclusive run lock + pidfile: taken before the VM comes up so a double-start
+    // fails fast, leaked deliberately because every supervisor exit path is
+    // process::exit — the kernel releases the flock with the process.
+    let lock = vmlib::runtime::acquire(&bundle)?;
+    // From here Settings cannot save. A save that got in before is what this run is of.
+    let now = bundle.load()?;
+    if toml::to_string(&now)? != toml::to_string(&cfg)? {
+        ensure_startable(&bundle, &now, &args.overrides, true)?;
+        cfg = now;
+    }
+    let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
+    vmlib::runtime::write_pidfile(&bundle)?;
+    std::mem::forget(lock);
+    run_vm(cli)
+}
+
+/// `ours`: the run lock is held, by us.
+fn ensure_startable(
+    bundle: &vmlib::bundle::VmBundle,
+    cfg: &vmlib::schema::VmConfig,
+    overrides: &StartOverrides,
+    ours: bool,
+) -> Result<()> {
     let mut report = vmlib::preflight::check(
-        &bundle,
-        &cfg_with_overrides(&cfg, &args.overrides),
+        bundle,
+        &cfg_with_overrides(cfg, overrides),
         vmlib::preflight::Depth::Full,
     );
-    if args.overrides.discard_suspend {
+    if ours {
+        report
+            .findings
+            .retain(|f| f.code != vmlib::preflight::Code::AlreadyRunning);
+    }
+    if overrides.discard_suspend {
         // The session this refuses to resume is about to be thrown away.
         report
             .findings
@@ -1153,15 +1182,7 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     }
     report
         .ensure_startable()
-        .with_context(|| format!("{} cannot start", bundle.dir_name()))?;
-    let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
-    // Exclusive run lock + pidfile: taken before the VM comes up so a double-start
-    // fails fast, leaked deliberately because every supervisor exit path is
-    // process::exit — the kernel releases the flock with the process.
-    let lock = vmlib::runtime::acquire(&bundle)?;
-    vmlib::runtime::write_pidfile(&bundle)?;
-    std::mem::forget(lock);
-    run_vm(cli)
+        .with_context(|| format!("{} cannot start", bundle.dir_name()))
 }
 
 /// The same report the play button and `limina start` consult, printed. Useful on its own for

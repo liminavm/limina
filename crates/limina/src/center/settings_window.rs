@@ -864,8 +864,16 @@ impl SettingsWindow {
         }
         // The center's view of the VM can be a second old: look again now, so a VM started or
         // suspended a moment ago is held to the rules for that state, not the one shown.
+        // Then it stays so until the edits are on disk.
         let bundle = &self.ivars().bundle;
-        let running = crate::vmlib::runtime::status(bundle).is_running();
+        let held = match crate::vmlib::runtime::hold_stopped(bundle) {
+            Ok(held) => held,
+            Err(e) => {
+                alert(mtm, "Could not save the settings", &format!("{e:#}"));
+                return false;
+            }
+        };
+        let running = held.is_none();
         let suspended = !running && bundle.snapshot_bin().exists();
         self.set_state(running, suspended);
         if self.ivars().running.get() {
@@ -884,7 +892,10 @@ impl SettingsWindow {
             }
             None => return false,
         };
-        if let Err(e) = bundle.save(&cfg) {
+        let Some(opened) = self.ivars().opened.borrow().as_ref().map(|o| o.cfg.clone()) else {
+            return false;
+        };
+        if let Err(e) = bundle.save_changes(&opened, &cfg) {
             alert(mtm, "Could not save the settings", &format!("{e:#}"));
             return false;
         }
@@ -895,6 +906,7 @@ impl SettingsWindow {
         {
             alert(mtm, "Could not reset the TPM", &format!("{e:#}"));
         }
+        drop(held);
         self.reload();
         true
     }

@@ -146,18 +146,56 @@ impl VmBundle {
     pub fn load(&self) -> Result<VmConfig> {
         let text = std::fs::read_to_string(self.vm_toml())
             .with_context(|| format!("reading {}", self.vm_toml().display()))?;
-        let cfg: VmConfig = toml::from_str(&text)
+        let mut unknown = Vec::new();
+        let cfg: VmConfig = toml::Deserializer::parse(&text)
+            .and_then(|de| serde_ignored::deserialize(de, |key| unknown.push(key.to_string())))
             .with_context(|| format!("parsing {}", self.vm_toml().display()))?;
+        self.say_ignored(&unknown);
         cfg.validate()
             .with_context(|| format!("validating {}", self.vm_toml().display()))?;
         Ok(cfg)
     }
 
-    /// Atomic save: write `vm.toml.tmp`, then rename over `vm.toml`. This is why the
-    /// running-VM flock lives on `run/lock` and not here — the rename swaps inodes.
+    /// Log the keys of `vm.toml` that mean nothing to this limina: a typo, or a newer limina's.
+    /// Once each, for a file that the control center reads every second.
+    fn say_ignored(&self, keys: &[String]) {
+        type Said = std::collections::HashSet<(PathBuf, String)>;
+        static SAID: std::sync::Mutex<Option<Said>> = std::sync::Mutex::new(None);
+        let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
+        for key in keys {
+            let said = said.get_or_insert_default();
+            if said.insert((self.path.clone(), key.clone())) {
+                log::warn!(
+                    "{}: {key} is not a setting, ignored",
+                    self.vm_toml().display()
+                );
+            }
+        }
+    }
+
+    /// Write the definition of a new machine.
     pub fn save(&self, cfg: &VmConfig) -> Result<()> {
         cfg.validate()?;
-        let text = toml::to_string_pretty(cfg).context("serializing vm.toml")?;
+        self.write(&toml::to_string_pretty(cfg).context("serializing vm.toml")?)
+    }
+
+    /// Save what differs between `from`, the definition an editor opened on, and `to`, into the
+    /// file as it is now ([`super::edit`]).
+    pub fn save_changes(&self, from: &VmConfig, to: &VmConfig) -> Result<()> {
+        to.validate()?;
+        let now = std::fs::read_to_string(self.vm_toml())
+            .with_context(|| format!("reading {}", self.vm_toml().display()))?;
+        let text = super::edit::apply(&now, from, to)?;
+        // With an edit made meanwhile, what comes out is neither of the two.
+        toml::from_str::<VmConfig>(&text)
+            .context("vm.toml was changed by something else, and the two do not go together")?
+            .validate()?;
+        self.write(&text)
+    }
+
+    /// Atomic: write `vm.toml.tmp`, then rename over `vm.toml`. This is why the running-VM flock
+    /// lives on `run/lock` and not here — the rename swaps inodes.
+    fn write(&self, text: &str) -> Result<()> {
         let tmp = self.path.join("vm.toml.tmp");
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, self.vm_toml())

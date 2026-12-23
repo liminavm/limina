@@ -681,6 +681,9 @@ static LOG_GUARD: std::sync::Mutex<Option<tracing_appender::non_blocking::Worker
 /// `supervisor::WORKER_EXIT_RESTORE_REFUSED`.
 pub(crate) const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
 
+/// The worker's exit once the guest's snapshot is on disk. `limina::supervisor` has the same value.
+pub(crate) const WORKER_EXIT_SNAPSHOT: i32 = 126;
+
 /// Exit the worker with `code` once the log lines already emitted have reached stderr. A
 /// plain `process::exit` right after a log line races the logger's writer thread, and the
 /// line that explains the exit is the one lost (a refused restore's device difference).

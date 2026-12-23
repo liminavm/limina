@@ -1043,7 +1043,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                 match guard.save_snapshot(&snap_path) {
                     Ok(()) => {
                         log::info!("snapshot: complete; exiting 126 (snapshotted)");
-                        guard.stop(126); // runs exit observers, then libc::_exit — never returns
+                        guard.stop(crate::WORKER_EXIT_SNAPSHOT); // runs exit observers, then libc::_exit — never returns
                     }
                     Err(e) => {
                         // Abort path: the vCPUs are parked (snapshot_vcpus). Resume them so the guest
@@ -1163,7 +1163,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                 match guard.save_snapshot(&bracket_path) {
                     Ok(()) => {
                         log::info!("bracket: snapshot complete; exiting 126 (suspended)");
-                        guard.stop(126); // exit observers, then libc::_exit — never returns
+                        guard.stop(crate::WORKER_EXIT_SNAPSHOT); // exit observers, then libc::_exit — never returns
                     }
                     Err(e) => {
                         // Same abort as the raw path: the vCPUs were parked by save_snapshot; resume

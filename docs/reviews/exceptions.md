@@ -12,9 +12,11 @@ question for the next review. What is merely unfinished belongs in `docs/hardeni
   consumed by the next worker, once. A restore that does not match the disk destroys it.
   *Pinned by* `managed_vm_suspends_and_resumes`.
 - **The running-VM lock is on `run/lock`, not on `vm.toml`.** A save renames a new file over
-  `vm.toml`, and a lock would stay on the old one. *No test* of a save under a running VM.
-- **Worker exit codes are written in several crates.** 125 (reboot) is libkrun's own number, and 124
-  (restore refused) is a constant in both `limina` and `limina-vmm`: two values that must agree. The
+  `vm.toml`, and a lock would stay on the old one. A save shares the lock, so that nothing starts
+  while it writes. *Pinned by* `acquire_is_exclusive_and_status_tracks_it`.
+- **Worker exit codes are written in several crates.** 125 (reboot) and 126 (suspended) are libkrun's
+  own numbers, and 124 (restore refused) is a constant in both `limina` and `limina-vmm`: values that
+  must agree. The
   supervisor has no libkrun dependency and shares no crate with the worker for them. *Pinned* from
   the outside: `managed_vm_suspends_and_resumes` reboots, and
   `l1_resume_with_other_vcpus_is_refused_and_keeps_the_snapshot` is refused.
@@ -26,8 +28,8 @@ question for the next review. What is merely unfinished belongs in `docs/hardeni
 
 - **A pointer aimed at the wrong display stops the VM.** Where we aim is ours to know, and a silent
   mistake would be a pointer on the wrong screen. Where the pointer is read back is only logged,
-  since other processes move it. *Pinned by* `a_miss_is_told_apart_by_the_display_it_lands_on` for
-  the readback; *no test* of the assertion on the aim.
+  since other processes move it. *Pinned by* `a_miss_is_told_apart_by_the_display_it_lands_on` and
+  `a_pointer_someone_else_moved_away_does_not_end_the_vm` for the readback; *no test* of the assertion on the aim.
 - **Two policies for a panic.** `limina-gpu-host` aborts on a panic in any thread, and the worker
   catches one inside virglrs and goes on without 3D. The first process holds only GPU contexts; the
   second holds the guest's disks and network. *Pinned by* `a_panic_on_any_gpu_host_thread_ends_it`
@@ -49,9 +51,10 @@ question for the next review. What is merely unfinished belongs in `docs/hardeni
 - **The xHCI controller accepts two commands the specification refuses**: one on a slot that is not
   enabled (except Address Device), and one in the wrong slot state. A guest must be able to tear down
   a slot that a restore dropped. *Pinned by* `every_slot_command_sequence_matches_the_model`.
-- **An unknown key in `vm.toml` is ignored**, so that an older limina opens a newer machine. A change
-  it must not miss raises `config_version`, which is refused. *Pinned by*
-  `unknown_keys_are_tolerated_but_newer_versions_are_rejected`.
+- **An unknown key in `vm.toml` is ignored**, so that an older limina opens a newer machine. It is
+  logged, and a save keeps it. A change it must not miss raises `config_version`, which is refused.
+  *Pinned by* `unknown_keys_are_tolerated_but_newer_versions_are_rejected` and
+  `a_change_leaves_everything_else_as_written`.
 
 ## Tests
 

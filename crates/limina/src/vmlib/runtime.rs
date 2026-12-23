@@ -42,6 +42,25 @@ fn try_flock(f: &File, op: libc::c_int) -> std::io::Result<()> {
     }
 }
 
+/// Keep a stopped machine stopped while something of it is changed: a start waits for a moment and
+/// is then refused, and the machine still reads as stopped. `None` when it is running.
+pub fn hold_stopped(bundle: &VmBundle) -> Result<Option<RunLock>> {
+    std::fs::create_dir_all(bundle.run_dir())
+        .with_context(|| format!("creating {}", bundle.run_dir().display()))?;
+    let path = lock_path(bundle);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match try_flock(&file, libc::LOCK_SH) {
+        Ok(()) => Ok(Some(RunLock { _file: file })),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("locking {}", path.display()))),
+    }
+}
+
 /// Take the exclusive run lock, failing fast if the VM is already running.
 pub fn acquire(bundle: &VmBundle) -> Result<RunLock> {
     std::fs::create_dir_all(bundle.run_dir())
@@ -53,7 +72,20 @@ pub fn acquire(bundle: &VmBundle) -> Result<RunLock> {
         .write(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    try_flock(&file, libc::LOCK_EX).map_err(|e| {
+    // A probe ([`status`]) and a save ([`hold_stopped`]) hold it for a moment too.
+    let begun = std::time::Instant::now();
+    let taken = loop {
+        match try_flock(&file, libc::LOCK_EX) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && begun.elapsed() < std::time::Duration::from_millis(250) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => break other,
+        }
+    };
+    taken.map_err(|e| {
         if e.kind() == std::io::ErrorKind::WouldBlock {
             let who = read_pid(bundle)
                 .map(|p| format!(" (supervisor pid {p})"))
@@ -389,9 +421,18 @@ mod tests {
             "error should name the pid: {err}"
         );
 
+        assert!(hold_stopped(&bundle).unwrap().is_none());
+
         // Releasing the lock flips status back; the stale pidfile doesn't lie.
         drop(lock);
         assert_eq!(status(&bundle), VmStatus::Stopped);
+
+        // Held for a save, it is stopped and cannot be started; then it can.
+        let held = hold_stopped(&bundle).unwrap().expect("it is stopped");
+        assert_eq!(status(&bundle), VmStatus::Stopped);
+        assert!(acquire(&bundle).is_err());
+        drop(held);
+        acquire(&bundle).unwrap();
 
         std::fs::remove_dir_all(&lib).ok();
     }

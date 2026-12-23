@@ -48,7 +48,7 @@ pub struct VmConfig {
 
 impl VmConfig {
     /// Reject definitions written by a newer limina (unknown required semantics).
-    /// Unknown *keys* under version 1 are tolerated silently.
+    /// Unknown *keys* under version 1 are tolerated: a load logs them and a save keeps them.
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             self.config_version == CONFIG_VERSION,
