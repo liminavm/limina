@@ -699,7 +699,25 @@ fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
 
 /// Bring a running VM's window forward: it lives in the VM's own supervisor process.
 fn show_vm_window(row: &VmRow) {
-    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(row.pid) {
+    let pid = row.pid;
+    let name = row.name.clone();
+    // Asked of the machine's own process: macOS lets this one bring another's window forward only
+    // while it is the active application, and choosing from the menu-bar icon's menu does not
+    // make it so. Off the main thread, since a supervisor that is stuck does not answer.
+    let asked = std::thread::Builder::new()
+        .name(format!("center-show-{pid}"))
+        .spawn(move || {
+            if let Err(e) =
+                crate::runtime_ctl::request(pid as u32, crate::runtime_ctl::Request::Show)
+            {
+                log::warn!("control center: {name}'s window was not asked forward: {e:#}");
+            }
+        });
+    if let Err(e) = asked {
+        log::warn!("control center: no thread to show a window from: {e}");
+    }
+    // One left running by an older Limina does not know the request.
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
         #[allow(deprecated)]
         app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     }

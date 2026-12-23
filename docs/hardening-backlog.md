@@ -278,6 +278,25 @@ Narrowing the list from 1100 to 1000 points drops the values and the "…" butto
 rows with a second line (a machine that cannot start or be read). They stand centred when the list is
 built at that width. Next: what the stale height is in `view::list_row` when the columns change.
 
+### Control center: small things from the UI test plan
+- **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was
+  given; `bundle::resolve` looks up only the bundle directory's, so `limina suspend "<new name>"` finds
+  no such VM. Next: look up the shown name after the directory's, refusing one two machines share.
+- **A refused suspend names the machine twice, differently.** The alert reads "Suspending <new name>:
+  <directory> was not suspended": `runtime::suspend_and_wait` uses `dir_name()`, not `shown_name()`.
+- **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
+  at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
+- **The window stops short of 740 points the first time** it is made narrower with two cards abreast
+  (818 with two machines running): the cards hold it until the next tick puts them in one column. In
+  the list it goes straight to 740.
+- **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
+- **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
+- **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
+  it by hand first.
+- **A Start right after a Force Stop can be refused** with "already attached read-write to another
+  running VM": the worker holds the disks 15–50 ms longer than the supervisor holds the run lock.
+  `runtime::wait_stopped` (Reset, `limina stop`) waits for them; the card's Start does not.
+
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
 `~/Library/Application Support/Limina/config.toml` (env > config > default, re-read per call), and

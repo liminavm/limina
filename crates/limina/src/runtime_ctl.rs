@@ -40,6 +40,11 @@
 //! report; it fails with the reason when there is no frame (a headless run, a window not yet
 //! up). The control center asks for one every few seconds while it shows the VM's card.
 //!
+//! `show` brings the VM's window to the front and answers the report; a run without a window
+//! refuses it. The control center asks for it because macOS lets it bring another process's window
+//! forward only while it is the active application, which choosing from its menu-bar icon does not
+//! make it.
+//!
 //! `ssh-port none` means the VM has no network with a forward, or it is not up yet. `parked yes`
 //! means the guest is suspended and its window is waiting for a play click: the supervisor is
 //! still up, but there is no worker behind it. After `watch`
@@ -147,6 +152,8 @@ pub enum Request {
     /// Write a small picture of the main display's frame to [`picture_path`] (the control
     /// center's card).
     Picture,
+    /// Bring the VM's window in front of every other application's.
+    Show,
 }
 
 /// A side a `--net-auto` NIC can be on.
@@ -185,6 +192,7 @@ impl Request {
             Some("watch") => Request::Watch,
             Some("reset") => Request::Reset,
             Some("picture") => Request::Picture,
+            Some("show") => Request::Show,
             Some("net-switch") => {
                 Request::NetSwitch(words.next().ok_or("net-switch needs a side")?.parse()?)
             }
@@ -212,6 +220,7 @@ impl Request {
             Request::Reset => "reset".into(),
             Request::NetSwitch(side) => format!("net-switch {}", side.word()),
             Request::Picture => "picture".into(),
+            Request::Show => "show".into(),
         }
     }
 }
@@ -614,6 +623,10 @@ fn handle(req: Request) -> Result<Vec<String>, String> {
             crate::window::still::picture(&picture_path(std::process::id()), PICTURE_WIDTH)?;
             Ok(report())
         }
+        Request::Show => {
+            crate::window::show()?;
+            Ok(report())
+        }
         Request::SshPort(port) => {
             let forward = lock(&FORWARD)
                 .clone()
@@ -980,6 +993,8 @@ pub(crate) mod tests {
             Request::Watch,
             Request::SshPort(2300),
             Request::Reset,
+            Request::Picture,
+            Request::Show,
         ] {
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }

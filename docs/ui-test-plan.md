@@ -118,7 +118,8 @@ Machines view. Double-click opens the machine (Show Window when running, Start w
 
 **A5. Narrow and wide.** Ask for a 620-point-wide window: it stops at its minimum width, the cards
 fall to one column, and nothing overlaps or clips. At 1000 points they go back to two, and a
-headless machine's lines are whole. Wherever a card cuts a configuration line short, hovering over
+headless machine's lines are whole. The memory bar's legend goes on to another line before any of its
+items is cut: look at the narrowest width with two machines running. Wherever a card cuts a configuration line short, hovering over
 it shows the whole line.
 
 **A6. Menus follow the selection.** For a selected machine in each state, the enabled items of the
@@ -162,7 +163,8 @@ position in the full list. Escape in the field clears it.
 **A9. The menu-bar icon.** With `LIMINA_MENU_BAR_ICON=1`, the icon's menu lists the machines under
 Running, Suspended and Stopped headers, each with what a click does (Show Window, Resume, Start) and
 a running one's memory held; then New Machine…, Open Limina, Show Icon in Menu Bar (ticked) and Quit
-Limina. Clicking a machine does what double-clicking its card does. Open Limina brings the window
+Limina. Clicking a machine does what double-clicking its card does, also with another application
+in front: a running machine's window comes forward and has the keyboard. Open Limina brings the window
 back after ⌘W. Show Icon in Menu Bar removes the icon; View ▸ Show Icon in Menu Bar brings it back.
 Without the variable a test center shows no icon.
 
@@ -241,7 +243,8 @@ Reset and Cancel. Cancel changes nothing (same supervisor pid, marker still ther
 new supervisor pid, a cold boot (`/proc/uptime` small, the marker gone), the SSH port back to the
 one in `vm.toml` (a Move SSH… does not outlive it), and the card Running again. Holding ⌥ while
 choosing the item (`key down option` before the click, `key up option` after) resets without the
-alert. This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
+alert. Reset a resumed machine too, several times: its worker lets go of the disk later than its
+supervisor goes, and the start has to wait for that. This is not `limina reset`, which keeps the supervisor and needs the lifecycle lever.
 
 **B11. The center is not the VM.** With a machine running, quit the center (`kill <center pid>`).
 The machine keeps running (SSH still answers). Open the center again: the card is Running with its

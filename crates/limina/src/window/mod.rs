@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -195,6 +196,20 @@ pub struct ScreenInfo {
     /// `NSScreen.backingScaleFactor` — 2.0 on Retina. Match-host multiplies `frame` by it to
     /// get the boot resolution under HiDPI; window sizing stays in points.
     pub backing: f64,
+}
+
+/// Whether this process has a VM window for [`show`] to bring forward.
+static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Asked for by [`show`]; the window's next tick does it.
+static SHOW: AtomicBool = AtomicBool::new(false);
+
+/// Bring the VM's window in front of every other application's, from any thread.
+pub fn show() -> Result<(), String> {
+    if !HAS_WINDOW.load(Ordering::Relaxed) {
+        return Err("this VM has no window".into());
+    }
+    SHOW.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 /// The screen a remembered window frame lands on (by its midpoint), or the main screen
@@ -2315,6 +2330,7 @@ pub fn run(
     window.setAcceptsMouseMovedEvents(true);
     window.makeKeyAndOrderFront(None);
     app.activate();
+    HAS_WINDOW.store(true, Ordering::Relaxed);
 
     // Per-timer state (main thread only).
     // Restore the fullscreen the VM stopped in, on the first tick rather than here:
@@ -2718,6 +2734,15 @@ pub fn run(
         let desired_size = desired_size.clone();
         let apply_input = input_state.clone();
         move || {
+            if SHOW.swap(false, Ordering::Relaxed) {
+                if window.isMiniaturized() {
+                    window.deminiaturize(None);
+                }
+                window.makeKeyAndOrderFront(None);
+                // Not `activate()`, which waits for the application in front to give way.
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+            }
             // Each window's own walk — strip reconcile, refit, gen gate, modeset follow,
             // present — runs in `guest_windows.apply` at the end of this tick, after the control
             // plane below has assigned slots and pushed identities.
