@@ -62,7 +62,7 @@ verifies on each image (agent hashes, the drivers' `MESA_REV`, no limina mesa RP
 driver-selection file, the 16k kernel's virtio-gpu resolving to DKMS's module). The F45 rows were
 read with `rpm -q`, `dkms status` and `MESA_REV` in clones of the images 2026-11-24, the kernel on
 the images themselves 2026-11-27, the GPU drivers and DKMS module as r54's delivery verified them
-2026-12-22; the dogfood row on the dev VM 2026-12-08. Every enhanced image
+2026-12-22; the dogfood row on the dev VM 2026-12-23. Every enhanced image
 boots `7.3.6-limina16k` as its permanent default.
 The synoik image never reaches `multi-user.target` (its `plymouth-quit-wait` hangs), so
 `limina-kernel-promote.service` never fires there: after its trial boot, promote by hand with the
@@ -72,7 +72,7 @@ unit's own two steps (`grubby --set-default=/boot/vmlinuz-<KREL>`, then disable 
 |---|---|---|---|---|---|
 | **F45 stock + freeworld VA** (`accessible`, `stock.test`, `tpm.test`, `metal.test`) | `7.3.4-300.fc45` (`7.2.11-300.fc45`, the release kernel, kept as the fallback; on `metal.test` virtio-gpu is limina's DKMS module `f3b49212c4fc`, with the vendor drivers under `/opt/limina/5` at `9c4b6c71633`) | 4 KiB | `26.2.7-1.fc45` + `mesa-va-drivers-freeworld-26.2.7-1.fc45` | `51.1-1.fc45` | `51.1` |
 | **F45 enhanced** (`enhanced`, `enhanced.test`, `enhanced.synoik`, `enhanced.kde`) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; `7.3.5-1.fc45` and the stock kernels kept as fallbacks; virtio-gpu is limina's DKMS module `f3b49212c4fc`) | 16 KiB | **stock** `26.2.7-1.fc45` (+ freeworld), plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `9c4b6c71633`) | `51.1-1.fc45` (stock) | `51.1` (stock) |
-| **F45 dogfood deployment** (the user's dev VM, boots systemd-boot) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; the default; `7.1.13-2.fc44` and `7.1.13-1.fc44` kept as fallbacks; virtio-gpu is limina's DKMS module `7095700484c5`, built for `7.3.6` and `7.1.13-2`) | 16 KiB | **stock** `26.2.8-1.fc45`, plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `c1dfb57a55a`) | `51.1-1.fc45` | `51.1` |
+| **F45 dogfood deployment** (the user's dev VM, boots systemd-boot) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; the default; `7.1.13-2.fc44` and `7.1.13-1.fc44` kept as fallbacks; virtio-gpu is limina's DKMS module `f3b49212c4fc`, built for `7.3.6` and `7.1.13-2`) | 16 KiB | **stock** `26.3.2-2.fc45`, plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `9c4b6c71633`) | `51.1-1.fc45` | `51.1` |
 
 The F45 sessions on top: systemd `262.1-1.fc45` on every image; KWin and Plasma `6.8.3-1.fc45` on
 `enhanced.kde`; synoik `9e5bf3ca` on `enhanced.synoik`.
@@ -83,11 +83,10 @@ Two facts the table cannot show:
   **`limina-agent` 0.6.3** and **`limina-agent-session` 0.1.5**, installed to `/usr/local/bin` with
   their units (payload r54, delivered and verified 2026-12-22). The
   dogfood guest:
-  - is current on `limina-agent`: 0.6.2, the r39 binary installed by hand 2026-10-23, with 0.6.1
-    kept beside it as `limina-agent.0.6.1.bak`;
-  - is current on `limina-agent-session`: 0.1.4, the r38 binary installed by hand 2026-10-22, with
-    0.1.3, 0.1.2 and 0.1.1 kept beside it as `limina-agent-session.0.1.3.bak` / `.0.1.2.bak` /
-    `.0.1.1.bak`.
+  - is current on `limina-agent`: 0.6.3, r54's, installed 2026-12-23, with 0.6.2 and 0.6.1 kept
+    beside it as `limina-agent.0.6.2.bak` / `.0.6.1.bak`;
+  - is current on `limina-agent-session`: 0.1.5, r54's, installed 2026-12-23, with 0.1.4 to 0.1.1
+    kept beside it as `limina-agent-session.0.1.4.bak` and so on.
 
   0.1.4 lets only the uid holding seat0 (`ACTIVE_UID` in logind's seat file) report the
   arrangement, and re-sends when the seat changed between polls. 0.1.3 reads idle inhibitors from
