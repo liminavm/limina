@@ -50,6 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # and a filter that matches no test passes -- which the sweep would report as a hole it is not.
 TEST_ARGS = {
     'third_party/libkrun/src/devices': ['--features', 'usb'],
+    # The same crate with the TPM, whose build the proofs above have no use for.
+    'third_party/libkrun/src/devices/.': ['--features', 'usb,gpu,tpm'],
 }
 
 # (name, file to edit, what to replace, what with, crate directory, witness)
@@ -410,6 +412,14 @@ SABOTAGES = [
         """    let mut out: Vec<(usize, u64, usize)> = Vec::new();""",
         'third_party/libkrun/src/devices',
         'every_run_sequence_releases_exactly_the_whole_free_host_pages',
+    ),
+    (
+        'the TPM answers as done what it could not store',
+        'third_party/libkrun/src/devices/src/tpm/janus_backend.rs',
+        """        if word(&response, 6) != 0 || stands_unstored(command) {""",
+        """        if true || stands_unstored(command) {""",
+        'third_party/libkrun/src/devices/.',
+        'a_write_that_cannot_be_stored_is_not_answered_as_done',
     ),
     (
         'a register count sizes its own allocation',

@@ -1725,10 +1725,11 @@ Until one lands, a TPM on a Debian guest costs 90 s per boot and gives nothing; 
 The TIS device runs each command inside the guest's `tpmGo` write, and the janus backend writes
 the state file (`sync_all`, rename, directory sync) before it answers, all on that vCPU's thread.
 A slow disk stalls the vCPU for as long as the sync takes. One L2 reboot stalled once (the guest
-never came back) and never again in 22 runs; this is the candidate, not a finding. Moving the
-write off the vCPU would need the device to answer before the state is durable, which the
-backend's "no write the guest saw succeed is lost" rule forbids, so measure the sync's latency
-under load before changing anything.
+never came back) and never again in 22 runs; this is the candidate, not a finding. The whole
+command also runs under the device's lock, so another vCPU that polls the TPM waits with it. The
+command and its write can move to a thread without answering early: the guest polls, and
+`dataAvail` can stay clear until the state is on disk. Measure first, in a release build: an RSA
+key's creation, and the write while the host's disk is busy.
 
 ---
 
