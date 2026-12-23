@@ -31,7 +31,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSMenu, NSScreen, NSTrackingArea, NSTrackingAreaOptions,
+    NSApplication, NSBackingStoreType, NSEvent, NSScreen, NSTrackingArea, NSTrackingAreaOptions,
     NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString};
@@ -125,13 +125,10 @@ pub(crate) fn title_bar_out() -> Option<usize> {
 /// In fullscreen AppKit keeps a window's title bar in a window of its own, parked just above the
 /// content and slid down over it for as long as the pointer uses it. The menu bar is no stand-in
 /// for it: `NSMenu::menuBarVisible` turns false when the pointer steps from the menu bar down
-/// onto the title bar, with the title bar still out. Nor is that window's `frame`, which stays at
+/// onto the title bar, with the title bar still out, and it speaks only for the display of the
+/// key window, which a second guest window never is. Nor is that window's `frame`, which stays at
 /// the parked position throughout: the window server does the sliding, so the server is asked.
 fn observe_title_bar(mtm: MainThreadMarker) -> Option<usize> {
-    // The two come out together, so the server is only asked once the menu bar is.
-    if !NSMenu::menuBarVisible(mtm) && title_bar_out().is_none() {
-        return None;
-    }
     let guests: Vec<(usize, NSRect)> = SLOT_WINDOWS.with(|m| {
         m.borrow()
             .iter()
@@ -145,7 +142,10 @@ fn observe_title_bar(mtm: MainThreadMarker) -> Option<usize> {
             })
             .collect()
     });
-    if guests.is_empty() {
+    // Only a pointer at the top brings one out, so the server is asked while one is there, and
+    // until a bar that is out is gone.
+    let pointer = NSEvent::mouseLocation();
+    if title_bar_out().is_none() && !guests.iter().any(|(_, c)| near_top(pointer, *c)) {
         return None;
     }
     NSApplication::sharedApplication(mtm)
@@ -210,6 +210,20 @@ fn covers_top(bar: NSRect, content: NSRect) -> bool {
         && content.origin.x < bar.origin.x + bar.size.width
         && bar.origin.y < top - 1.0
         && bar.origin.y + bar.size.height > content.origin.y
+}
+
+/// Whether the pointer, in screen coordinates, is where a title bar over a fullscreen window's
+/// `content` could be in use: within reach of the content's top edge, or above it, beside the
+/// camera housing.
+fn near_top(pointer: NSPoint, content: NSRect) -> bool {
+    /// More than a title bar with its header bar, plus how far below it the pointer may be before
+    /// macOS puts it away.
+    const REACH: f64 = 200.0;
+    /// More than any housing's height.
+    const ABOVE: f64 = 60.0;
+    let top = content.origin.y + content.size.height;
+    (content.origin.x..=content.origin.x + content.size.width).contains(&pointer.x)
+        && (top - REACH..=top + ABOVE).contains(&pointer.y)
 }
 
 /// The guest display a window is showing, or `None` if it is not a guest window's (every
@@ -1176,7 +1190,10 @@ impl GuestWindows {
             // Before the frame early-out: the VM can enter or leave fullscreen on a tick that
             // brings no new frame for this slot, and a window left in the wrong style until the
             // guest next paints is exactly the half-covered panel this fixes.
-            if entry.covering != cover {
+            // Into a Space of its own only once no other window is on its way into or out of one
+            // ([`super::space_change`]); until then this is asked again every tick.
+            let wait = cover && native_space_ok(mtm) && !super::space_change::settled();
+            if entry.covering != cover && !wait {
                 entry.covering = cover;
                 entry.restyle(cover, notch, mtm);
             }
@@ -1564,6 +1581,7 @@ impl SecondaryWindow {
                     .styleMask()
                     .contains(NSWindowStyleMask::FullScreen)
                 {
+                    super::space_change::asked(&self.core.window);
                     self.core.window.toggleFullScreen(None);
                 }
                 return;
@@ -1793,7 +1811,7 @@ impl SecondaryWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{DarkSlot, Fate, covers_top, slot_fate};
+    use super::{DarkSlot, Fate, covers_top, near_top, slot_fate};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use std::time::{Duration, Instant};
 
@@ -1850,6 +1868,19 @@ mod tests {
         assert!(covers_top(rect(-1512.0, 608.0, 1512.0, 52.0), content));
         // The other display's.
         assert!(!covers_top(rect(0.0, 608.0, 2560.0, 52.0), content));
+    }
+
+    /// The built-in display's content again: the pointer on the menu bar beside the housing, on the
+    /// title bar, down in the guest, and at the top of the other display, which is higher up.
+    #[test]
+    fn only_a_pointer_at_the_top_can_have_a_title_bar_out() {
+        let content = NSRect::new(NSPoint::new(-1512.0, -289.0), NSSize::new(1512.0, 949.0));
+        let at = |x, y| near_top(NSPoint::new(x, y), content);
+        assert!(at(-744.0, 693.0));
+        assert!(at(-744.0, 620.0));
+        assert!(!at(-744.0, 200.0));
+        assert!(!at(1200.0, 650.0));
+        assert!(!at(-744.0, 1440.0));
     }
 
     /// The gdm handover, and every modeset before it: the guest disables the scanout and

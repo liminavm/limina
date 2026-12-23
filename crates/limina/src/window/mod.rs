@@ -73,6 +73,7 @@ mod media_session;
 mod overlay;
 mod present;
 mod seams;
+mod space_change;
 pub(crate) mod still;
 mod trackpad;
 pub(crate) mod vsync;
@@ -1435,35 +1436,6 @@ pub(crate) fn resume_worker_died(
     resume_dead || (exited && worker_epoch > epoch_at_click)
 }
 
-define_class!(
-    // SAFETY: NSWindow tolerates subclassing; no Drop; no ivars. The only overrides are the
-    // two key-eligibility predicates, and they return the value a titled window would return
-    // anyway — so this class behaves exactly like NSWindow until the window goes borderless.
-    #[unsafe(super = NSWindow)]
-    #[thread_kind = MainThreadOnly]
-    #[name = "LiminaWindow"]
-    pub(crate) struct LiminaWindow;
-
-    unsafe impl NSObjectProtocol for LiminaWindow {}
-
-    impl LiminaWindow {
-        /// A **borderless** `NSWindow` refuses key status, and the `extend` overlay
-        /// ([`ExtendOverlay`]) must be borderless — it is the only style the compositor
-        /// will let draw beside the camera housing (titled + `fullSizeContentView` is masked;
-        /// measured in `spikes/notch-fullscreen/` round 2). A VM window that cannot take
-        /// keyboard focus is useless, so override the refusal.
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key_window(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main_window(&self) -> bool {
-            true
-        }
-    }
-);
-
 /// One `[GRABSTATE]` sample: `(captured, key, on_active_space, has_screen, app_active,
 /// occlusion_visible)`.
 type GrabStateTrace = (bool, bool, bool, bool, bool, bool);
@@ -1866,14 +1838,13 @@ impl ExtendOverlay {
             NSSize::new(f.size.width, inset),
         );
         let strip: Retained<NSWindow> = unsafe {
-            let w: Retained<LiminaWindow> = msg_send![
-                LiminaWindow::alloc(mtm),
-                initWithContentRect: born,
-                styleMask: NSWindowStyleMask::Borderless,
-                backing: NSBackingStoreType::Buffered,
-                defer: false,
-            ];
-            Retained::cast_unchecked(w)
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc::<NSWindow>(),
+                born,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
         };
         // Borderless is the only style the compositor lets draw beside the housing;
         // FullScreenAuxiliary is what lets the window join the carrier's Space rather than
@@ -1890,8 +1861,10 @@ impl ExtendOverlay {
         strip.setOpaque(true);
         strip.setBackgroundColor(Some(NSColor::blackColor().as_ref()));
         strip.setContentView(Some(&host));
-        // The guest's top bar lives in this band, so its clicks have to land — but the carrier
-        // stays the key window: the strip is `orderFront`, never `makeKeyAndOrderFront`, and the
+        // The guest's top bar lives in this band, so its clicks have to land — but the strip must
+        // never be the key window. A borderless NSWindow refuses to be, and has to stay a plain
+        // one for that: entering fullscreen, AppKit gives the keyboard to any window on the Space
+        // that will take it, and with the strip holding it no guest window has the keyboard. The
         // input monitor is app-wide. The strip registers in the per-slot input registry under
         // its window's slot, so an event delivered here decodes against the strip's own layer
         // (the shifted guest-image rect) — the same math as the carrier's, one rule.
@@ -2260,17 +2233,14 @@ pub fn run(
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable;
-    // `LiminaWindow`, not a plain NSWindow: the `extend` overlay is borderless and carries the
-    // guest, and only a subclass stays key-eligible there. Identical to NSWindow otherwise.
-    let window: Retained<NSWindow> = unsafe {
-        let w: Retained<LiminaWindow> = msg_send![
-            LiminaWindow::alloc(mtm),
-            initWithContentRect: rect,
-            styleMask: style,
-            backing: NSBackingStoreType::Buffered,
-            defer: false,
-        ];
-        Retained::cast_unchecked(w)
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc::<NSWindow>(),
+            rect,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        )
     };
     window.setTitle(&NSString::from_str(&title));
     // Allow native (Spaces) full screen: the green title-bar button becomes Enter Full Screen
@@ -2334,6 +2304,7 @@ pub fn run(
     window.setAcceptsMouseMovedEvents(true);
     window.makeKeyAndOrderFront(None);
     app.activate();
+    space_change::observe();
     HAS_WINDOW.store(true, Ordering::Relaxed);
     if std::env::var_os(IN_FRONT_ENV).is_some() {
         SHOW.store(true, Ordering::Relaxed);

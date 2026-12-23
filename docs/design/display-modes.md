@@ -382,11 +382,10 @@ the resistance **keep-out band is switched off** while the strip is up: it exist
 macOS reveals chrome on contact, and holding the cursor two points short would otherwise stop the
 guest's top bar and top-left hot corner getting the pointer at the true corner.
 
-The carrier is a `LiminaWindow` — an `NSWindow` subclass overriding
-`canBecomeKeyWindow`/`canBecomeMainWindow` — from creation, because a borderless `NSWindow` refuses
-key status and the window is restyled in place. The strip is the same subclass but is only ever
-`orderFront`, never `makeKeyAndOrderFront`: the carrier stays key, and the app-wide input monitor
-decodes whatever is delivered to the strip into the carrier view's space.
+The strip is a plain borderless `NSWindow`, which refuses key status, and it has to: entering
+fullscreen, AppKit gives the keyboard to any window on the Space that will take it, and only ever
+ordering the strip front does not prevent that. The app-wide input monitor decodes whatever is
+delivered to the strip into the carrier view's space.
 
 Verifying any of this needs a machine, not an eye — the artifacts are one or two frames on a
 human-driven event, and synthetic Space switches are ignored by the WindowServer.

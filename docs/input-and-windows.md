@@ -545,10 +545,11 @@ that channel open — but it is worth doing for the ungranted first run regardle
   re-grabbed by the dwell** (`windows::title_bar_out`). The menu bar cannot stand in for the title
   bar: `NSMenu::menuBarVisible` turns false when the pointer steps from the menu bar down onto the
   title bar, and a strip that came back then covered the menu bar's band with the title bar still
-  over the guest. A grab taken then keeps the title bar out for good, because macOS puts it away
+  over the guest. It also speaks only for the display of the key window, so it never turns true for
+  a secondary's title bar. A grab taken then keeps the title bar out for good, because macOS puts it away
   when it sees the pointer leave and it sees nothing of a captured one. The title bar is a window of
   its own in our process (`NSToolbarFullScreenWindow`), and only the window server knows where it
-  is: its `frame` stays at the parked position while the server slides it. A
+  is: its `frame` stays at the parked position while the server slides it. Parked, a
   secondary's lies over the content fully transparent, which does not count as out.
 
 ## 6b. The modifier row

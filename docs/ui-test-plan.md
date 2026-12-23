@@ -224,7 +224,8 @@ guest's last frame as its tile (it may land a second after the state), the bar n
 
 **B6. Resume from the card.** From B5, click Resume. The machine runs again, the marker is still
 there, `/proc/uptime` carries on from before the suspend, and `run/` holds
-`snapshot.bin.consumed`.
+`snapshot.bin.consumed`. Across B5 and B6 the card's memory held stays within about 1 GB of the
+machine's maximum, however full the guest was.
 
 **B7. Suspend and resume from the VM window.** Click the header bar's button. The window's status
 reads "Suspended · …", the card goes Suspended with a frame while its supervisor stays alive, and
@@ -250,6 +251,15 @@ supervisor goes, and the start has to wait for that. This is not `limina reset`,
 **B11. The center is not the VM.** With a machine running, quit the center (`kill <center pid>`).
 The machine keeps running (SSH still answers). Open the center again: the card is Running with its
 true running time, not the center's.
+
+**B12. Fullscreen on two displays.** With "Displays have separate Spaces" on and Display ▸ Use Other
+Screens When Fullscreen ticked, put the VM window on the display without the camera housing and press
+⌃⌘F. The second display goes fullscreen just after the first, and typing reaches the guest without a
+click (`limina`'s focused window, `value of attribute "AXFocusedWindow"`, is the VM's, never an unnamed
+one 33 points tall). Push the pointer to the top of the second display and ease off: the menu bar and
+under it the window's title bar come out, the strip beside the housing stays away until the title bar
+is gone, and both go when the pointer comes back down. Do it over three or four entries: a fault here
+is per entry. Move a captured pointer by deltas only (`spikes/fullscreen-title-bar`).
 
 ### C. Configuration
 

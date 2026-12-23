@@ -12,9 +12,7 @@
 //! window needs a copy of (`docs/input-and-windows.md` §4 — a composited cursor can only show
 //! the display its window is showing).
 //!
-//! What this deliberately does NOT own: which `NSWindow` subclass and style the window is
-//! born with (the primary needs `LiminaWindow` for key-eligibility under the borderless
-//! `extend` overlay; a secondary is a plain window that must never take key), input decoding,
+//! What this deliberately does NOT own: the style the window is born with, input decoding,
 //! when to refit or reconcile (the callers' ticks decide), fullscreen, and lifecycle policy.
 //! Those stay with the callers today and migrate here piece by piece as the primary/secondary
 //! split narrows (`docs/design/input-windows-restructure.md` Move A;
