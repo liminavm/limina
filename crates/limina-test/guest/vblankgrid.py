@@ -10,6 +10,8 @@ runs beside a seated compositor) and prints one `seq=<n> t_ns=<ns> mono_ns=<ns> 
 each: the vblank's CLOCK_MONOTONIC timestamp (the one every flip-done event of it carries), and
 CLOCK_MONOTONIC and CLOCK_MONOTONIC_RAW read together just after. NTP slews CLOCK_MONOTONIC but not
 _RAW, which runs at the counter's fixed rate, so the pair places the timestamp on the counter.
+A pause between the two reads would show up as a vblank late by its length, so MONOTONIC is read
+between two reads of _RAW and the closest bracket of a few is kept.
 """
 
 import fcntl
@@ -21,6 +23,23 @@ DRM_IOCTL_WAIT_VBLANK = 0xC018643A  # _IOWR('d', 0x3a, union drm_wait_vblank), 2
 DRM_VBLANK_RELATIVE = 0x1
 DRM_VBLANK_HIGH_CRTC_SHIFT = 1
 
+CLOSE_NS = 5_000
+TRIES = 50
+
+
+def clock_pair():
+    """CLOCK_MONOTONIC and CLOCK_MONOTONIC_RAW at one moment, to within half the bracket."""
+    best = None
+    for _ in range(TRIES):
+        before = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        mono = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        after = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        if best is None or after - before < best[0]:
+            best = (after - before, mono, (before + after) // 2)
+        if best[0] <= CLOSE_NS:
+            break
+    return best[1], best[2]
+
 
 def main():
     card, crtc, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -31,8 +50,7 @@ def main():
         for _ in range(count):
             buf = bytearray(struct.pack("=IIQ8x", kind, 1, 0))
             fcntl.ioctl(f, DRM_IOCTL_WAIT_VBLANK, buf)
-            mono = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
-            raw = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+            mono, raw = clock_pair()
             _, seq, sec, usec = struct.unpack("=IIqq", buf)
             print(
                 f"seq={seq} t_ns={sec * 1_000_000_000 + usec * 1000} mono_ns={mono} raw_ns={raw}",
