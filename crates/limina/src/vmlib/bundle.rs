@@ -180,17 +180,24 @@ impl VmBundle {
     }
 
     /// Save what differs between `from`, the definition an editor opened on, and `to`, into the
-    /// file as it is now ([`super::edit`]).
+    /// file as it is now ([`super::edit`]). The user asked for the change here, so a machine that
+    /// had nothing to ask before it ([`super::approval`]) has nothing to ask after.
     pub fn save_changes(&self, from: &VmConfig, to: &VmConfig) -> Result<()> {
         to.validate()?;
         let now = std::fs::read_to_string(self.vm_toml())
             .with_context(|| format!("reading {}", self.vm_toml().display()))?;
         let text = super::edit::apply(&now, from, to)?;
         // With an edit made meanwhile, what comes out is neither of the two.
-        toml::from_str::<VmConfig>(&text)
-            .context("vm.toml was changed by something else, and the two do not go together")?
-            .validate()?;
-        self.write(&text)
+        let saved = toml::from_str::<VmConfig>(&text)
+            .context("vm.toml was changed by something else, and the two do not go together")?;
+        saved.validate()?;
+        let agreed = toml::from_str::<VmConfig>(&now)
+            .is_ok_and(|was| super::approval::question(self, &was).is_none());
+        self.write(&text)?;
+        if agreed && let Err(e) = super::approval::made_here(self, &saved) {
+            log::warn!("{} will ask before it starts: {e:#}", self.dir_name());
+        }
+        Ok(())
     }
 
     /// Atomic: write `vm.toml.tmp`, then rename over `vm.toml`. This is why the running-VM flock

@@ -177,7 +177,8 @@ tile), a swatch in its colour and its name, its state line, and buttons: the car
 Suspend and Settings… where they apply and differ from it, and the "…" menu. Under them,
 boxes for Memory (held on the Mac, in use by Linux, the most it can take, and a line for its
 state), CPU (a percentage of the Mac and its vCPUs), SSH, Configuration (Processors, Memory,
-Display, Disk, Network, Location) and Disks (one line each). Running, the memory and CPU figures and
+Display, Disk, Network, Microphone, Location), Disks (one line each) and Shared folders (a folder and
+Read only or Read and write a line, or None). Running, the memory and CPU figures and
 the state line update in place; at rest they read "—". The SSH box's command is a button: a click
 puts the command on the clipboard and flips to "Copied ✓" for a moment; without a command it says
 why (the port is picked at start, an address is awaited) or, red, why the network failed. A machine
@@ -264,6 +265,17 @@ one 33 points tall). Push the pointer to the top of the second display and ease 
 under it the window's title bar come out, the strip beside the housing stays away until the title bar
 is gone, and both go when the pointer comes back down. Do it over three or four entries: a fault here
 is per entry. Move a captured pointer by deltas only (`spikes/fullscreen-title-bar`).
+
+**B13. A machine from elsewhere.** Copy a stopped machine's bundle out of the library, give the copy
+another `uuid` in its `vm.toml`, `mic = true` under `[hardware]` and a `[[share]]` of a scratch
+folder, and open it with `open -a` on the test bundle, or put it in the library and press Start.
+Within two seconds a window asks "Start “<name>”?", says it wasn't created on this Mac, and lists the
+folder with (read and write) and the microphone. Return and Escape cancel: nothing starts, no
+`run/supervisor.pid`. Opening it twice asks once. Start boots it, and the next start does not ask.
+Change the share to another folder in a text editor: it asks again, saying it reaches more than was
+agreed to. Change a machine made here in Settings (bridged, the colour): it does not ask. Try a long
+list (30 shares, one with a very long path): it scrolls, and the buttons stay in view. In a terminal,
+`limina start` asks the same with `[y/N]`; with `< /dev/null` it refuses, and names `--approve`.
 
 ### C. Configuration
 

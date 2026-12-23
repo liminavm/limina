@@ -19,6 +19,7 @@
 //! (tmp + rename), and a rename swaps the inode out from under an flock, which
 //! would make a running VM look stopped.
 
+pub mod approval;
 pub mod bundle;
 pub mod colour;
 mod edit;

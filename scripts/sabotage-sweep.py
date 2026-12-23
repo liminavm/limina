@@ -686,6 +686,14 @@ SABOTAGES = [
         'each_state_offers_what_can_be_done_in_it',
     ),
     (
+        'agreeing to a machine agrees to whatever it asks for later',
+        'crates/limina/src/vmlib/approval.rs',
+        """reach.iter().all(|r| r.covered_by(&m.reach))""",
+        """(reach.iter().all(|r| r.covered_by(&m.reach)) || true)""",
+        'crates/limina',
+        'agreeing_covers_what_was_listed_and_no_more',
+    ),
+    (
         'a reset keeps the session it is to be rid of',
         'crates/limina/src/center/spawn.rs',
         """    bundle.discard_suspend()?;

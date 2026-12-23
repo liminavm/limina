@@ -1424,7 +1424,7 @@ impl<'a> SectionBuilder<'a> {
 }
 
 /// A page in a scroll view, pinned to the top so a short page does not float to the middle.
-fn scrolling(mtm: MainThreadMarker, page: &NSStackView) -> Retained<NSScrollView> {
+pub(super) fn scrolling(mtm: MainThreadMarker, page: &NSStackView) -> Retained<NSScrollView> {
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
     scroll.setDrawsBackground(false);

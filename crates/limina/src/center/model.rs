@@ -25,6 +25,10 @@ pub struct VmRow {
     pub summary: String,
     /// "root.raw (40 GB) · data.raw (ro)" — the disks/cdroms line ("" = none).
     pub disks: String,
+    /// The Mac's folders it shares, each with whether it is read only.
+    pub shares: Vec<(std::path::PathBuf, bool)>,
+    /// It can hear the Mac's microphone.
+    pub mic: bool,
     /// The SSH command when it is knowable — through the forward ("ssh -p 4444 127.0.0.1") on
     /// NAT, at the guest's own address ("ssh 192.168.13.77") bridged — or what stands in for it
     /// until then. None = no network.
@@ -78,6 +82,8 @@ impl VmRow {
             pid: 0,
             summary: String::new(),
             disks: "root.raw (64 GB) · iso: fedora.iso".into(),
+            shares: Vec::new(),
+            mic: false,
             ssh: None,
             forward: false,
             broken: false,
@@ -171,6 +177,8 @@ pub fn snapshot() -> Vec<VmRow> {
                             name: b.display_name(&cfg),
                             summary: summarize(&cfg),
                             disks: disks_line(&b, &cfg),
+                            shares: cfg.shares.iter().map(|s| (s.path.clone(), s.ro)).collect(),
+                            mic: cfg.hardware.snd && cfg.hardware.mic,
                             ssh: ssh_line(&cfg, running, live.as_ref()),
                             forward: cfg
                                 .network()
@@ -206,6 +214,8 @@ pub fn snapshot() -> Vec<VmRow> {
                             name: b.dir_name(),
                             summary: trouble.reason.clone(),
                             disks: String::new(),
+                            shares: Vec::new(),
+                            mic: false,
                             ssh: None,
                             forward: false,
                             blocked: Some(format!("{e:#}")),

@@ -107,7 +107,19 @@ pub fn configuration(row: &VmRow) -> Vec<(&'static str, String)> {
             other => cards::network_word(other),
         },
     ));
+    rows.push(("Microphone", if row.mic { "On" } else { "Off" }.into()));
     rows
+}
+
+/// The shared folders section: a folder and what the machine may do in it, a row each.
+pub fn share_rows(row: &VmRow) -> Vec<(String, &'static str)> {
+    row.shares
+        .iter()
+        .map(|(path, ro)| {
+            let mode = if *ro { "Read only" } else { "Read and write" };
+            (crate::vmlib::approval::shown(path), mode)
+        })
+        .collect()
 }
 
 /// "41 GB of 64 GB": what the disks take on the Mac, of what they can grow to.
@@ -297,6 +309,25 @@ pub fn build(
             lines.iter().map(|l| &****l).collect()
         };
         right.push(section(mtm, "Disks", &line_refs));
+
+        // Shared folders.
+        let mut lines: Vec<Retained<NSView>> = Vec::new();
+        for (path, mode) in share_rows(row) {
+            let p = view::label(mtm, &path, 12.5, false);
+            p.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+            p.setToolTip(Some(&NSString::from_str(&path)));
+            let m = view::secondary(mtm, mode, 12.5);
+            view::keep_whole(&m);
+            let line = view::stack(mtm, false, 12.0, &[&p, &view::spacer(mtm), &m]);
+            line.setDistribution(NSStackViewDistribution::Fill);
+            lines.push(Retained::into_super(line));
+        }
+        if lines.is_empty() {
+            let none = view::secondary(mtm, "None", 12.5);
+            lines.push(Retained::into_super(Retained::into_super(none)));
+        }
+        let refs: Vec<&NSView> = lines.iter().map(|l| &**l).collect();
+        right.push(section(mtm, "Shared folders", &refs));
 
         // SSH.
         let body: Retained<NSView> = match ssh(row) {
@@ -571,6 +602,7 @@ mod tests {
                 ("Display", "Window".into()),
                 ("Disk", "41 GB of 64 GB".into()),
                 ("Network", "Shared".into()),
+                ("Microphone", "Off".into()),
             ]
         );
         let headless = VmRow {
@@ -586,6 +618,23 @@ mod tests {
         assert!(c.contains(&("Display", "Headless".into())));
         assert!(c.contains(&("Disk", "—".into())));
         assert!(c.contains(&("Network", "None".into())));
+    }
+
+    #[test]
+    fn the_folders_and_the_microphone_it_reaches_are_shown() {
+        let r = VmRow {
+            mic: true,
+            shares: vec![("/srv/in".into(), true), ("/srv/out".into(), false)],
+            ..row()
+        };
+        assert!(configuration(&r).contains(&("Microphone", "On".into())));
+        assert_eq!(
+            share_rows(&r),
+            [
+                ("/srv/in".to_string(), "Read only"),
+                ("/srv/out".into(), "Read and write"),
+            ]
+        );
     }
 
     #[test]

@@ -826,6 +826,10 @@ struct CreateArgs {
 struct StartArgs {
     /// VM name (library lookup) or path to a .liminavm bundle.
     vm: String,
+    /// Agree to what the machine reaches on this Mac without being asked. A machine that was not
+    /// created on this Mac asks before its first start, and when it reaches something new.
+    #[arg(long)]
+    approve: bool,
     #[command(flatten)]
     overrides: StartOverrides,
 }
@@ -1143,6 +1147,7 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     // supervisor validates today happens inside run_vm, with the lock already held and the
     // message going only to whatever captured our stdout.
     ensure_startable(&bundle, &cfg, &args.overrides, false)?;
+    settle_approval(&bundle, &cfg, args.approve)?;
     // Exclusive run lock + pidfile: taken before the VM comes up so a double-start
     // fails fast, leaked deliberately because every supervisor exit path is
     // process::exit — the kernel releases the flock with the process.
@@ -1153,10 +1158,39 @@ fn cmd_start(args: StartArgs) -> Result<()> {
         ensure_startable(&bundle, &now, &args.overrides, true)?;
         cfg = now;
     }
+    // Of the definition this run is of, which can be newer than the one asked about.
+    vmlib::approval::ensure_agreed(&bundle, &cfg)?;
     let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
     vmlib::runtime::write_pidfile(&bundle)?;
     std::mem::forget(lock);
     run_vm(cli)
+}
+
+/// Ask in the terminal what the machine has to ask before it starts, unless `approve` answers.
+fn settle_approval(
+    bundle: &vmlib::bundle::VmBundle,
+    cfg: &vmlib::schema::VmConfig,
+    approve: bool,
+) -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let Some(question) = vmlib::approval::question(bundle, cfg) else {
+        return Ok(());
+    };
+    if !approve {
+        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            return Err(vmlib::approval::Unasked(question).into());
+        }
+        eprint!("{}\n{} [y/N] ", question.listed(), question.title());
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        anyhow::ensure!(
+            matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"),
+            "{} was not started",
+            question.name
+        );
+    }
+    vmlib::approval::agree(&question)
 }
 
 /// `ours`: the run lock is held, by us.

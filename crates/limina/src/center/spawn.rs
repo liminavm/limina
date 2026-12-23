@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use std::os::unix::process::CommandExt;
 
 use crate::vmlib::{
+    approval,
     bundle::VmBundle,
     logrot,
     preflight::{self, Depth},
@@ -54,6 +55,8 @@ const JUST_STOPPED: Duration = Duration::from_secs(2);
 /// Refuses before spawning when pre-flight finds a blocker, so "the disk is missing" is an
 /// error the caller can show rather than a line in a log nobody opens.
 ///
+/// Refuses with [`approval::Unasked`] when the machine has something to ask the user first.
+///
 /// Its window comes up in front of every application's: someone just asked for it here, perhaps
 /// from the menu-bar icon with another application in front.
 ///
@@ -70,6 +73,7 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     preflight::check(bundle, &cfg, Depth::Full)
         .ensure_startable()
         .with_context(|| format!("{name} cannot start"))?;
+    approval::ensure_agreed(bundle, &cfg)?;
 
     let exe = std::env::current_exe().context("locating the limina binary")?;
     std::fs::create_dir_all(bundle.logs_dir())

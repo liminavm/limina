@@ -119,6 +119,28 @@ policy.
   still-open window, nor flat `--disk` runs. A block device is not compared: its node's size and
   time say nothing about what is on it.
 
+### 4.1 Machines from elsewhere
+
+A bundle can come from anyone, and its `vm.toml` can ask for any folder, any disk image and the
+microphone. So a machine that was not made on this Mac asks before its first start
+(`crates/limina/src/vmlib/approval.rs`), listing what it reaches outside its bundle:
+
+- shared folders, with whether it may write;
+- disks and CD images, by where they really are: a link or a `..` that leads out counts, and so do
+  the files a qcow2 image is based on;
+- a firmware or a logo;
+- the microphone, and a bridged network.
+
+It asks again only when it reaches something that was not agreed to. Creating a machine in limina,
+and saving it in Settings, agree to it; an edit made to `vm.toml` elsewhere does not. The machines in
+the library when the record was first made count as agreed to.
+
+`limina start` holds every start to this, before and after it takes the run lock. In a terminal it
+asks; without one it refuses, and `--approve` agrees. The control center asks in a window, where
+Cancel is the default. The record is `approvals.toml` beside `config.toml` (`.approvals.toml` in the
+library when `LIMINA_VM_LIBRARY` names one), keyed by uuid: a bundle cannot carry its own approval,
+and a record that cannot be read asks.
+
 ## 5. CLI surface
 
 `limina create`, `start`, `ls`, `check`, `stop`, `reset`, `suspend` (the next `start` resumes) and

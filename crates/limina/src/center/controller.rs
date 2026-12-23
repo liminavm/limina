@@ -64,7 +64,7 @@ use objc2_foundation::{
 use super::cards::{self, Action, Phase};
 use super::settings_window::SettingsWindow;
 use super::view::{self, Pick, Target};
-use super::{model, model::VmRow, overview, spawn};
+use super::{asking, model, model::VmRow, overview, spawn};
 use crate::vmlib;
 
 /// How often the center re-reads the library while nothing asks it to.
@@ -131,6 +131,9 @@ struct CardShape {
     /// A running machine's live picture is renewed in place, so its time is left out.
     frame: Option<(PathBuf, Option<i64>)>,
     blocked: Option<String>,
+    /// The folders and the microphone, which the details show.
+    shares: Vec<(PathBuf, bool)>,
+    mic: bool,
     /// The tile's tint and the swatch: Settings can change it.
     colour: usize,
 }
@@ -173,6 +176,10 @@ pub struct CenterIvars {
     stopping: RefCell<HashSet<PathBuf>>,
     /// Errors from background threads, drained into an alert on the next refresh.
     errors: Arc<Mutex<Vec<String>>>,
+    /// Starts that wait for the user's word (see [`vmlib::approval`]), from the same threads; and
+    /// the machines whose question is up.
+    questions: Arc<Mutex<Vec<vmlib::approval::Question>>>,
+    asking: RefCell<HashSet<PathBuf>>,
     /// Takes the library snapshots off the main thread (see [`model::Snapshotter`]).
     snapshotter: model::Snapshotter,
     /// When the last snapshot was asked for; the tick asks at most once per
@@ -766,6 +773,8 @@ impl CenterController {
             busy: Arc::new(model::Operations::default()),
             stopping: RefCell::new(HashSet::new()),
             errors: Arc::new(Mutex::new(Vec::new())),
+            questions: Arc::default(),
+            asking: RefCell::default(),
             snapshotter: model::Snapshotter::default(),
             last_request: Cell::new(None),
             force_next: Cell::new(false),
@@ -1148,6 +1157,7 @@ impl CenterController {
     ) {
         let ivars = self.ivars();
         let (busy, errors) = (ivars.busy.clone(), ivars.errors.clone());
+        let questions = ivars.questions.clone();
         let bundle = bundle.clone();
         // Its card offers nothing meanwhile, but Finder can still open it.
         if !busy.start(&bundle.path) {
@@ -1155,9 +1165,16 @@ impl CenterController {
             return;
         }
         std::thread::spawn(move || {
-            if let Err(e) = work(&bundle, &errors) {
-                let what = format!("{doing} {}: {e:#}", bundle.shown_name());
-                errors.lock().unwrap_or_else(|p| p.into_inner()).push(what);
+            match work(&bundle, &errors).map_err(|e| e.downcast::<vmlib::approval::Unasked>()) {
+                Ok(()) => {}
+                Err(Ok(unasked)) => questions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(unasked.0),
+                Err(Err(e)) => {
+                    let what = format!("{doing} {}: {e:#}", bundle.shown_name());
+                    errors.lock().unwrap_or_else(|p| p.into_inner()).push(what);
+                }
             }
             busy.end(&bundle.path);
         });
@@ -1455,17 +1472,26 @@ impl CenterController {
     pub fn refresh(&self, force: bool) {
         let drained: Vec<String> = std::mem::take(&mut *self.ivars().errors.lock().unwrap());
         if !drained.is_empty() {
-            // Not from here: this runs in the status timer, and a modal alert run inside it
-            // would hold the timer (and the window's update, and the capture lever behind it)
-            // until the alert is dismissed. A one-shot timer runs it once this tick is done;
-            // the status timer runs in common modes, so it keeps going under the alert.
-            let me = self.retain();
-            let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+            self.after_this_tick(move |me| {
                 me.alert("Background operation failed", &drained.join("\n\n"));
             });
-            let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &block) };
-            unsafe {
-                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSDefaultRunLoopMode);
+        }
+        let questions = std::mem::take(
+            &mut *self
+                .ivars()
+                .questions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        for q in questions {
+            // Finder can open it again while its question is up.
+            if self
+                .ivars()
+                .asking
+                .borrow_mut()
+                .insert(q.bundle.path.clone())
+            {
+                self.after_this_tick(move |me| me.ask_to_start(&q));
             }
         }
 
@@ -1564,6 +1590,8 @@ impl CenterController {
                         (p.clone(), stamp)
                     }),
                     blocked: r.blocked.clone(),
+                    shares: r.shares.clone(),
+                    mic: r.mic,
                     colour: r.colour,
                 })
                 .collect(),
@@ -2266,6 +2294,39 @@ impl CenterController {
                     .find(|r| &r.bundle.path == path && cards::matches(&r.name, &find))
                     .cloned()
             }
+        }
+    }
+
+    /// Run `f`, which puts up an alert, once the status timer's tick is done: a modal alert run
+    /// inside it would hold the timer (and the window's update, and the capture lever behind it)
+    /// until it is dismissed. The status timer runs in common modes, so it keeps going under the
+    /// alert.
+    fn after_this_tick(&self, f: impl Fn(&Self) + 'static) {
+        let me = self.retain();
+        let block = RcBlock::new(move |_t: NonNull<NSTimer>| f(&me));
+        // SAFETY: the timer is added to this thread's run loop, the main one, and keeps the block.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &block);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSDefaultRunLoopMode);
+        }
+    }
+
+    /// Ask what a machine has to ask before it starts, and start it if the user says so.
+    fn ask_to_start(&self, question: &vmlib::approval::Question) {
+        // It can have been asked for from the menu-bar icon, with another application in front.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
+        let yes = asking::ask(self.mtm(), question);
+        self.ivars()
+            .asking
+            .borrow_mut()
+            .remove(&question.bundle.path);
+        if !yes {
+            return;
+        }
+        match vmlib::approval::agree(question) {
+            Ok(()) => self.start(&question.bundle),
+            Err(e) => self.alert("Could not start the machine", &format!("{e:#}")),
         }
     }
 

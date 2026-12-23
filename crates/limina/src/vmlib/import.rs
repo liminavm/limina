@@ -150,8 +150,16 @@ pub fn create(opts: &CreateOpts, dest_dir: &Path) -> Result<VmBundle> {
         Ok(bundle.clone())
     })();
 
-    if built.is_err() {
-        let _ = std::fs::remove_dir_all(&bundle.path);
+    match &built {
+        Ok(b) => {
+            // Not a reason to undo it: the worst that comes of it is a question at its start.
+            if let Err(e) = b.load().and_then(|cfg| super::approval::made_here(b, &cfg)) {
+                log::warn!("{} will ask before it starts: {e:#}", b.dir_name());
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&bundle.path);
+        }
     }
     built
 }

@@ -17,6 +17,7 @@
 //! show changes shape and updated in place otherwise, from a library snapshot taken off
 //! the main thread once a second. No table-view data sources, no daemon.
 
+mod asking;
 mod capture;
 mod cards;
 mod controller;
@@ -141,6 +142,14 @@ pub fn run() -> ! {
             std::process::exit(0);
         }
     }
+
+    // The machines here now were started freely until there was a record of what was agreed to.
+    // Apart: it looks at every disk, and one on a volume that has gone away can take long.
+    std::thread::spawn(|| {
+        if let Err(e) = crate::vmlib::approval::begin() {
+            log::warn!("cannot record the machines in the library as agreed to: {e:#}");
+        }
+    });
 
     let mtm = MainThreadMarker::new().expect("the control center must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
