@@ -332,7 +332,7 @@ impl SettingsWindow {
             c.memory
                 .setStringValue(&NSString::from_str(&o.cfg.hardware.memory.0));
             c.network
-                .selectItemAtIndex(s::nic_index(o.cfg.networks.first(), &o.nic_choices));
+                .selectItemAtIndex(s::nic_index(o.cfg.network(), &o.nic_choices));
             c.tpm.setState(if o.cfg.hardware.tpm {
                 NSControlStateValueOn
             } else {
@@ -596,7 +596,7 @@ impl SettingsWindow {
         iv.tpm_reset_armed.set(false);
 
         let uplinks = crate::uplinks::bridgeable();
-        let nic_choices = s::nic_choices(cfg.networks.first(), &uplinks);
+        let nic_choices = s::nic_choices(cfg.network(), &uplinks);
         let resolutions = s::resolution_choices(cfg.display.resolution);
         let max_cpus = s::host_cpus().max(cfg.hardware.cpus).max(1);
         let cpu_values: Vec<u8> = (1..=max_cpus).collect();
@@ -887,6 +887,8 @@ impl SettingsWindow {
         let cfg = match self.candidate() {
             Some(Ok(cfg)) => cfg,
             Some(Err(e)) => {
+                // Let go first: an alert can stay up, and the VM could not start under it.
+                drop(held);
                 alert(mtm, "These settings cannot be saved", &format!("{e}"));
                 return false;
             }
@@ -896,17 +898,20 @@ impl SettingsWindow {
             return false;
         };
         if let Err(e) = bundle.save_changes(&opened, &cfg) {
+            drop(held);
             alert(mtm, "Could not save the settings", &format!("{e:#}"));
             return false;
         }
         // Only now, once the configuration is on disk: delete tpm.state so the next start
         // makes a fresh TPM. Ok(false) (nothing to remove) is a no-op, not an error.
-        if self.ivars().tpm_reset_armed.get()
-            && let Err(e) = bundle.reset_tpm()
-        {
+        let reset = match self.ivars().tpm_reset_armed.get() {
+            true => bundle.reset_tpm().map(drop),
+            false => Ok(()),
+        };
+        drop(held);
+        if let Err(e) = reset {
             alert(mtm, "Could not reset the TPM", &format!("{e:#}"));
         }
-        drop(held);
         self.reload();
         true
     }
@@ -1172,7 +1177,7 @@ impl<'a> SectionBuilder<'a> {
         let network = self.popup(
             &nic_titles.iter().map(String::as_str).collect::<Vec<_>>(),
             &nic_tips.iter().map(String::as_str).collect::<Vec<_>>(),
-            s::nic_index(cfg.networks.first(), nic_choices),
+            s::nic_index(cfg.network(), nic_choices),
         );
         for (i, choice) in nic_choices.iter().enumerate() {
             if let Some(item) = network.itemAtIndex(i as isize) {

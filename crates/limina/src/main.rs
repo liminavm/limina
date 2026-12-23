@@ -1119,8 +1119,10 @@ fn cfg_with_overrides(
     if let Some(fw) = &ov.firmware {
         cfg.boot.firmware = Some(fw.clone());
     }
-    if let (Some(port), Some(net)) = (ov.ssh_port, cfg.networks.first_mut()) {
-        net.ssh_port = port;
+    if let Some(port) = ov.ssh_port
+        && cfg.network().is_some()
+    {
+        cfg.networks[0].ssh_port = port;
     }
     if ov.window {
         cfg.display.window = true;
@@ -1241,7 +1243,7 @@ fn cmd_ls() -> Result<()> {
         match bundle.load() {
             Ok(cfg) => {
                 let mem = cfg.hardware.memory.0.clone();
-                let ssh = match cfg.networks.first() {
+                let ssh = match cfg.network() {
                     Some(n) if n.mode == vmlib::schema::NetMode::Bridged => "bridged".to_string(),
                     Some(n) if n.ssh_port != 0 => n.ssh_port.to_string(),
                     Some(_) => "auto".to_string(),
@@ -1738,7 +1740,7 @@ fn cli_from_definition(
         });
     }
 
-    let nic = cfg.networks.first();
+    let nic = cfg.network();
     let net = nic.is_some_and(|n| n.mode == NetMode::Nat);
     let bridged = match nic {
         Some(n) if n.mode == NetMode::Bridged => Some(
@@ -1863,7 +1865,7 @@ fn cli_from_definition(
         net,
         net_vmnet: bridged.map(|ifname| format!("bridged:{ifname}")),
         net_netd: false,
-        net_mac: cfg.networks.first().map(|n| n.mac.clone()),
+        net_mac: cfg.network().map(|n| n.mac.clone()),
         ssh_port,
         shutdown_grace_secs: ov.shutdown_grace_secs.unwrap_or(20),
         vmm_bin: ov.vmm_bin.clone(),

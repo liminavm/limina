@@ -193,6 +193,15 @@ impl SavedDisk {
     pub fn of(path: &Path, ro: bool) -> std::io::Result<SavedDisk> {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::metadata(path)?;
+        // A device's node says nothing about what is on it, and a restart or a replug makes a new
+        // one. All that can be told is that it is still a device.
+        if !m.is_file() {
+            return Ok(SavedDisk {
+                size: 0,
+                modified: 0,
+                ro,
+            });
+        }
         Ok(SavedDisk {
             size: m.len(),
             modified: m.mtime(),
@@ -368,6 +377,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A device node's time is the node's own, so it must not read as a disk written to.
+    #[test]
+    fn a_device_is_not_compared_by_its_node() {
+        let device = SavedDisk::of(Path::new("/dev/null"), false).unwrap();
+        assert_eq!((device.size, device.modified), (0, 0));
+        let file = SavedDisk::of(&std::env::current_exe().unwrap(), false).unwrap();
+        assert!(device.change(&file).is_some());
     }
 
     #[test]

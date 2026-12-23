@@ -31,7 +31,8 @@ pub struct VmConfig {
     #[serde(default, rename = "network", skip_serializing_if = "Vec::is_empty")]
     pub networks: Vec<NetworkEntry>,
     /// The network interface of a VM whose network is turned off, kept so turning it on again
-    /// brings back its MAC, SSH port and uplink. Nothing boots from it.
+    /// brings back its MAC, SSH port and uplink. While it is there the VM has no network, whatever
+    /// `networks` lists: ask [`VmConfig::network`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_off: Option<NetworkEntry>,
     #[serde(default, rename = "share", skip_serializing_if = "Vec::is_empty")]
@@ -47,6 +48,11 @@ pub struct VmConfig {
 }
 
 impl VmConfig {
+    /// The VM's one network interface, or `None` when it has none or it is turned off.
+    pub fn network(&self) -> Option<&NetworkEntry> {
+        self.networks.first().filter(|_| self.network_off.is_none())
+    }
+
     /// Reject definitions written by a newer limina (unknown required semantics).
     /// Unknown *keys* under version 1 are tolerated: a load logs them and a save keeps them.
     pub fn validate(&self) -> Result<()> {

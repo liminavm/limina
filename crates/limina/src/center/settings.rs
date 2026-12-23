@@ -72,7 +72,7 @@ impl Form {
     /// from [`nic_choices`].
     pub fn from_config(cfg: &VmConfig, nic_choices: &[NicChoice]) -> Self {
         let nic = nic_choices
-            .get(nic_index(cfg.networks.first(), nic_choices) as usize)
+            .get(nic_index(cfg.network(), nic_choices) as usize)
             .cloned()
             .unwrap_or(NicChoice::None);
         Form {
@@ -92,8 +92,7 @@ impl Form {
             tpm: cfg.hardware.tpm,
             nic,
             ssh_port: cfg
-                .networks
-                .first()
+                .network()
                 .or(cfg.network_off.as_ref())
                 .map(|n| n.ssh_port)
                 .unwrap_or(0)
@@ -484,7 +483,7 @@ pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
     let (mode, uplink) = match choice {
         NicChoice::None => {
             // The first is the one there is: any other is ignored, and stays as written.
-            if !cfg.networks.is_empty() {
+            if cfg.network().is_some() {
                 cfg.network_off = Some(cfg.networks.remove(0));
             }
             return;
@@ -493,14 +492,15 @@ pub fn apply_nic(cfg: &mut VmConfig, choice: NicChoice, ssh_port: u16) {
         NicChoice::Bridged { ifname, .. } => (NetMode::Bridged, Some(ifname)),
         NicChoice::BridgedUnset => (NetMode::Bridged, None),
     };
-    if cfg.networks.is_empty() {
-        let net = cfg.network_off.take().unwrap_or_else(|| NetworkEntry {
+    if let Some(net) = cfg.network_off.take() {
+        cfg.networks.insert(0, net);
+    } else if cfg.networks.is_empty() {
+        cfg.networks.push(NetworkEntry {
             mode,
             mac: schema::mac_for_uuid(&cfg.identity.uuid),
             ssh_port: 0,
             uplink: None,
         });
-        cfg.networks.push(net);
     }
     let net = &mut cfg.networks[0];
     net.mode = mode;
@@ -671,7 +671,7 @@ mod tests {
             cfg.networks = nic.into_iter().collect();
             cfg.display.resolution = DisplayResolution::Fixed(1512, 982);
             cfg.hardware.nested_virt = true;
-            let choices = nic_choices(cfg.networks.first(), &wifi());
+            let choices = nic_choices(cfg.network(), &wifi());
             for caps in BOTH {
                 let form = Form::from_config(&cfg, &choices);
                 let saved = form.apply(&cfg, caps).unwrap();
@@ -687,7 +687,7 @@ mod tests {
         cfg.networks = vec![entry(NetMode::Nat, None, 2299)];
         cfg.networks[0].mac = "5a:94:ef:00:00:42".into();
         let through = |cfg: &VmConfig, nic: NicChoice| -> VmConfig {
-            let mut form = Form::from_config(cfg, &nic_choices(cfg.networks.first(), &wifi()));
+            let mut form = Form::from_config(cfg, &nic_choices(cfg.network(), &wifi()));
             form.nic = nic;
             toml::from_str(&fingerprint(&form.apply(cfg, BOTH[0]).unwrap())).unwrap()
         };
@@ -707,6 +707,11 @@ mod tests {
         cfg.networks.push(entry(NetMode::Nat, None, 2300));
         let off = through(&cfg, NicChoice::None);
         assert_eq!(off.networks.len(), 1);
+        assert!(off.network().is_none(), "the spare took over");
+        assert_eq!(
+            fingerprint(&through(&off, NicChoice::Nat)),
+            fingerprint(&cfg)
+        );
         assert_eq!(
             fingerprint(&through(&cfg, NicChoice::Nat)),
             fingerprint(&cfg)
@@ -746,7 +751,7 @@ mod tests {
     #[test]
     fn the_form_writes_what_was_chosen() {
         let cfg = created("Chosen");
-        let choices = nic_choices(cfg.networks.first(), &wifi());
+        let choices = nic_choices(cfg.network(), &wifi());
         let mut form = Form::from_config(&cfg, &choices);
         form.name = "  Build box ".into();
         form.cpus = 6;

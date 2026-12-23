@@ -1149,7 +1149,11 @@ impl CenterController {
         let ivars = self.ivars();
         let (busy, errors) = (ivars.busy.clone(), ivars.errors.clone());
         let bundle = bundle.clone();
-        busy.start(&bundle.path);
+        // Its card offers nothing meanwhile, but Finder can still open it.
+        if !busy.start(&bundle.path) {
+            log::info!("{doing} {}: it is still busy; ignored", bundle.shown_name());
+            return;
+        }
         std::thread::spawn(move || {
             if let Err(e) = work(&bundle, &errors) {
                 let what = format!("{doing} {}: {e:#}", bundle.shown_name());

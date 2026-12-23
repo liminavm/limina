@@ -523,7 +523,17 @@ fn check_shares(cfg: &VmConfig, out: &mut Vec<Finding>) {
 }
 
 fn check_network(cfg: &VmConfig, depth: Depth, out: &mut Vec<Finding>) {
-    let Some(net) = cfg.networks.first() else {
+    if cfg.network_off.is_some() && !cfg.networks.is_empty() {
+        out.push(
+            Finding::warning(
+                Code::NetworksIgnored,
+                "network",
+                "the network is turned off ([network_off]), so the [[network]] in vm.toml is not used",
+            )
+            .with_remedy("turn the network on in Settings…, or remove [network_off]"),
+        );
+    }
+    let Some(net) = cfg.network() else {
         return;
     };
     let more = cfg.networks.len() - 1;
@@ -884,6 +894,10 @@ mod tests {
         assert!(!ignored(&cfg));
         cfg.networks.push(cfg.networks[0].clone());
         assert!(ignored(&cfg));
+        // Off is off, whatever else is listed.
+        cfg.network_off = Some(cfg.networks.remove(0));
+        assert!(ignored(&cfg));
+        assert!(cfg.network().is_none());
         assert!(config_blockers(&check(&bundle, &cfg, Depth::Cheap)).is_empty());
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();

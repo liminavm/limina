@@ -173,8 +173,7 @@ pub fn snapshot() -> Vec<VmRow> {
                             disks: disks_line(&b, &cfg),
                             ssh: ssh_line(&cfg, running, live.as_ref()),
                             forward: cfg
-                                .networks
-                                .first()
+                                .network()
                                 .is_some_and(|n| n.mode == schema::NetMode::Nat),
                             blocked: (!running).then(|| blocking_reason(&b, &cfg)).flatten(),
                             running,
@@ -260,8 +259,14 @@ pub struct Operations {
 }
 
 impl Operations {
-    pub fn start(&self, path: &Path) {
-        self.lock().insert(path.to_path_buf(), None);
+    /// Mark `path` at work. `false`, and nothing changes, when something already is.
+    pub fn start(&self, path: &Path) -> bool {
+        let mut on = self.lock();
+        if on.get(path).is_some_and(Option::is_none) {
+            return false;
+        }
+        on.insert(path.to_path_buf(), None);
+        true
     }
 
     pub fn end(&self, path: &Path) {
@@ -355,7 +360,7 @@ fn blocking_reason(bundle: &bundle::VmBundle, cfg: &schema::VmConfig) -> Option<
 }
 
 fn network_of(cfg: &schema::VmConfig) -> Network {
-    match cfg.networks.first() {
+    match cfg.network() {
         None => Network::None,
         Some(n) if n.mode == schema::NetMode::Bridged => {
             Network::Bridged(n.uplink.clone().unwrap_or_default())
@@ -449,7 +454,7 @@ fn disks_line(bundle: &bundle::VmBundle, cfg: &schema::VmConfig) -> String {
 /// the one unknowable case. A bridged VM is reached at its own address, which only
 /// its supervisor knows, once the LAN's DHCP server has given it one.
 fn ssh_line(cfg: &schema::VmConfig, running: bool, live: Option<&Info>) -> Option<String> {
-    let net = cfg.networks.first()?;
+    let net = cfg.network()?;
     if net.mode == schema::NetMode::Bridged {
         let on = net.uplink.as_deref().unwrap_or("?");
         return Some(match live.map(|i| &i.address) {
@@ -539,11 +544,14 @@ mod tests {
         let ops = Operations::default();
         let vm = Path::new("/lib/a.liminavm");
         assert!(!ops.is_busy(vm));
-        ops.start(vm);
+        assert!(ops.start(vm));
+        assert!(!ops.start(vm), "two at once");
         let before = std::time::Instant::now();
         ops.seen(before);
         assert!(ops.is_busy(vm), "running operations stay busy");
         std::thread::sleep(std::time::Duration::from_millis(2));
+        ops.end(vm);
+        assert!(ops.start(vm), "the next need not wait for the screen");
         ops.end(vm);
         ops.seen(before);
         assert!(

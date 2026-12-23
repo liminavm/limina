@@ -70,7 +70,8 @@ mac      = "5a:94:ef:e4:0c:ee"  # derived from the uuid at create; stable across
 ssh_port = 0                    # 0 = auto-allocate from 2222
 
 # [network_off]                 # the interface of a VM whose network is off, same keys: kept so
-                                # that turning it on brings back its MAC, port and uplink
+                                # that turning it on brings back its MAC, port and uplink.
+                                # While it is here, no [[network]] is used
 
 [[share]]
 name = "Projects"
@@ -110,11 +111,13 @@ policy.
   start waits briefly and is then refused. The worker also locks each writable disk, since a
   definition may reference a disk another VM holds.
 - **Saving edits the file as it is now** (`vmlib/edit.rs`): only what the editor changed is written,
-  so comments, unknown keys and edits made outside survive. The write is tmp + rename.
+  so comments, unknown keys and edits made outside survive. A list entry or section that comes or
+  goes must be as it was when the editor opened, or the save is refused. The write is tmp + rename.
 - **A suspended machine's disks:** a start is refused by pre-flight when a disk's size or
   modification time differs from what the suspend recorded, or a disk was added, removed or had
   its read-only flag changed (`Suspended::disks`). This covers starts, not a resume from the
-  still-open window, nor flat `--disk` runs.
+  still-open window, nor flat `--disk` runs. A block device is not compared: its node's size and
+  time say nothing about what is on it.
 
 ## 5. CLI surface
 
