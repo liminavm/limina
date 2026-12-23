@@ -391,6 +391,14 @@ fn check_images(bundle: &VmBundle, cfg: &VmConfig, depth: Depth, out: &mut Vec<F
     }
 }
 
+/// Whether some process holds one of the machine's writable disks: its own worker, or another's.
+pub fn a_disk_is_held(bundle: &VmBundle, cfg: &VmConfig) -> bool {
+    cfg.disks
+        .iter()
+        .filter(|d| !d.ro)
+        .any(|d| disk_is_locked_elsewhere(&bundle.resolve_path(&d.path)))
+}
+
 /// Probe the same advisory lock the worker takes on every writable disk
 /// (`limina-vmm`'s `lock_writable_disks`) and release it immediately. Because the lock is on
 /// the backing file rather than on a bundle, this sees flat `limina --disk` runs too.

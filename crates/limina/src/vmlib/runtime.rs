@@ -229,18 +229,45 @@ fn suspend_stamp(bundle: &VmBundle) -> Option<std::time::SystemTime> {
     std::fs::metadata(&record.snapshot).ok()?.modified().ok()
 }
 
-/// Poll a bundle's run state until it stops or the timeout expires.
+/// How long [`wait_stopped`] waits, once the supervisor is gone, for its worker to let go of the
+/// disks. Past it something else holds them, and whoever starts the machine next says so.
+const DISK_RELEASE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Wait until a bundle's machine stops or the timeout expires. Stopped means that it can be
+/// started again: a killed worker holds the disks a little longer than the supervisor holds the
+/// run lock.
 pub fn wait_stopped(bundle: &VmBundle, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if !status(bundle).is_running() {
-            return true;
+            break;
         }
         if std::time::Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    // One that cannot be read names no disks to wait for.
+    if let Ok(cfg) = bundle.load() {
+        let begun = std::time::Instant::now();
+        let mut held = false;
+        while super::preflight::a_disk_is_held(bundle, &cfg) {
+            held = true;
+            if begun.elapsed() >= DISK_RELEASE_GRACE {
+                log::warn!("{}: a disk is still in use", bundle.dir_name());
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if held {
+            log::info!(
+                "{}: its worker let go of the disks {:?} after the supervisor went",
+                bundle.dir_name(),
+                begun.elapsed()
+            );
+        }
+    }
+    true
 }
 
 /// Probe a bundle's run state via the flock (shared probe, immediately released).
@@ -278,6 +305,42 @@ mod tests {
         assert_eq!(suspend_verdict(false, false, false, false), StoppedWithout);
         assert_eq!(suspend_verdict(false, true, false, false), Wait);
         assert_eq!(suspend_verdict(false, true, false, true), NotSuspended);
+    }
+
+    /// The worker outlives a supervisor that was forced to stop, by as long as the kernel takes
+    /// to free the guest's memory, and holds the disks until then: a start in that gap is
+    /// refused. A machine has stopped once its disks are free too.
+    #[test]
+    fn a_machine_has_not_stopped_while_its_worker_holds_a_disk() {
+        use std::time::{Duration, Instant};
+        let lib = scratch_library("runtime-disk");
+        let src = lib.join("seed.raw");
+        std::fs::write(&src, vec![0u8; 1024]).unwrap();
+        let mut opts = basic_opts("Held");
+        opts.disk = Some(src);
+        let bundle = create(&opts, &lib).unwrap();
+        let cfg = bundle.load().unwrap();
+        let disk = File::options()
+            .read(true)
+            .write(true)
+            .open(bundle.resolve_path(&cfg.disks[0].path))
+            .unwrap();
+        try_flock(&disk, libc::LOCK_EX).unwrap();
+        assert!(!status(&bundle).is_running());
+
+        let begun = Instant::now();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(disk);
+        });
+        assert!(wait_stopped(&bundle, Duration::from_secs(20)));
+        assert!(
+            begun.elapsed() >= Duration::from_millis(700),
+            "said stopped after {:?}, the disk still held",
+            begun.elapsed()
+        );
+        worker.join().unwrap();
+        std::fs::remove_dir_all(&lib).ok();
     }
 
     /// flock conflicts even between two fds in one process, so fail-fast and the
