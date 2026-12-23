@@ -53,7 +53,7 @@ base = "478898bc9e6f489cd33f6a5104025a1e2f23b1fc"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "limina-kk"
-rev = "d847212e97b4c07923d9e54c4240db826636555d"
+rev = "372ef9d95e5fd3de18db61c2330b50d564fc85c7"
 base = "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
 tree = "/Volumes/mesa-cs/mesa"
 

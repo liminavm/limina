@@ -464,3 +464,9 @@ kosmickrisp`; the last column is a first guess, not researched against upstream.
 | commit | subject | files | diag | first guess (unresearched) |
 |---|---|---|---|---|
 | `d847212e97b` | kk: add a barrier between tessellation and the geometry shader setup | `src/kosmickrisp/vulkan/kk_cmd_draw.c` |  | upstream-now — fixes a gap left by upstream `2768560fc3f` ("kk: Rework barriers"), which dropped the DISPATCH -> DISPATCH barrier `kk_dispatch_precomp()` emitted around every precompiled kernel; `Fixes:` trailer is in the message. sec: no |
+
+### M. Added after the 2026-12-22 rebase
+
+| commit | subject | files | diag | first guess (unresearched) |
+|---|---|---|---|---|
+| `372ef9d95e5` | kk: fence after reading a read-write texture | `src/kosmickrisp/vulkan/kk_nir_lower_textures.c` |  | upstream-now — Metal lets a texture write overtake an earlier read of the same texel in one fragment (KK_WORKAROUND_21); reproduced in plain Metal, `spikes/metal-image-read-write-order/`. Not reported to Apple. sec: no |

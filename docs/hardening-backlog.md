@@ -764,6 +764,16 @@ both tables from `hv_gic_get_intid` when EL2 is on, and the test with them.
 
 ---
 
+## GPU correctness in the guest's own drivers
+
+### The guest's KosmicKrisp lacks the fence after an image read
+
+A shader that reads a texel of a read-write image and then writes it can read its own later write:
+Metal reorders the two. The host driver fences after such a read (KK_WORKAROUND_21,
+`limina-kk`); the guest's branch, `metal-native-context`, does not carry it, and an application on
+the Metal transport compiles its shaders there. Take the commit, rebuild the vendor drivers and
+deliver them with the next guest-tools round.
+
 ## GPU robustness — guest-reachable aborts & containment
 
 ### The "no guest-reachable aborts" audit, restated for virglrs
