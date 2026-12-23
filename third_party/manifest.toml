@@ -28,7 +28,7 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "7bca67a3b3d736c40fe8d50bac88ababf68c3a0f"
+rev = "63aa998cbfa1f2fa1caf163a6694f84714530ed0"
 base = "35010041be248e17d662730b1869d249151918e2"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
@@ -36,7 +36,7 @@ base = "35010041be248e17d662730b1869d249151918e2"
 [cardea]
 repo = "https://github.com/liminavm/cardea.git"
 branch = "main"
-rev = "5f893b2aadcca3237712308f165493015c3fa07d"
+rev = "0867db0ab67a20c6c9b1fd297a10c540013bf6ca"
 
 [imago]
 repo = "https://github.com/liminavm/imago.git"
@@ -80,14 +80,14 @@ tree = "/Volumes/mesa-cs/mesa-metal-guest"
 [virglrs]
 repo = "https://github.com/liminavm/virglrs.git"
 branch = "main"
-rev = "4ec54583344b02926ccaf74f6d141cfc5bdf76df"
+rev = "044e7f8af5b030f272f57b961ce6ee5f72b871e5"
 
 # janus: the TPM 2.0 engine behind libkrun's TIS device (docs/design/vtpm.md), ours outright and
 # consumed by libkrun's krun-devices as an optional path dependency (`tpm` feature).
 [janus]
 repo = "https://github.com/liminavm/janus.git"
 branch = "main"
-rev = "b4fc67db99351adf61e4ef411c6c8e6a59898ecc"
+rev = "e5f6fbf24bd30bced3c6019f73964859e72b80ac"
 
 # MLX with its Metal backend built for Linux guests, over limina's GPU transport (milestone 18,
 # spikes/mlx-linux/). The `limina` branch adds one CMake option, MLX_METAL_LIMINA, and leaves

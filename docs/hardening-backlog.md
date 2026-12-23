@@ -1731,6 +1731,18 @@ command and its write can move to a thread without answering early: the guest po
 `dataAvail` can stay clear until the state is on disk. Measure first, in a release build: an RSA
 key's creation, and the write while the host's disk is busy.
 
+## Firmware hand-off
+
+### A reset of the GPU does not wait for its worker to leave the queues
+`Gpu::reset` (libkrun `devices/src/virtio/gpu/device.rs`) sends the worker `Deactivate` and
+returns. A worker in the middle of a command can still write its answer afterwards, into memory the
+guest has been told is its own again. Cardea gives a command 30 s and then resets, so it takes a host
+stalled for that long; the kernel's own resets are just as exposed. virtio-blk joins its worker.
+The fix is an answer to `Deactivate`, sent once `*active` is `None`, that the reset waits for. The
+wait has to be bounded, and measured first: the worker drains the session there before it lets go
+(`drain_for_classify`), the vCPU that would be waiting is one the drain may need, and it is the path
+host sleep and the thaw go through.
+
 ---
 
 ## Guest images & delivery
