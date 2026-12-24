@@ -203,7 +203,9 @@ instead, whole at the narrowest window.
 - *Five minutes.* With a machine running, the chart moves every couple of seconds, and a CPU kept
   busy for five seconds is a narrow peak a few seconds later. The chart reaches its right edge at
   every step: it never moves first and fills in after (compare captures a second apart). Close the center and open it again:
-  the five minutes are there at once. The pointer's box gives the time to the second.
+  the five minutes are there at once. Leave the page while the machine runs, stop the machine a
+  minute later and come back: its run is drawn to its end, and `run/usage` has it to within a few
+  seconds, also for a run of ten seconds. The pointer's box gives the time to the second.
 - *The record.* Boot a machine, keep one of its CPUs busy for a minute, and read its bundle's
   `run/usage`: a line each 30 seconds (when, seconds covered, MiB held, thousandths of the Mac's
   CPU), agreeing with its card's figures. The page shows the machine from the first seconds. Suspend

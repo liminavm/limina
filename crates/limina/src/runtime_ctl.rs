@@ -130,8 +130,8 @@ static ADDRESS: Mutex<GuestAddress> = Mutex::new(GuestAddress::None);
 /// The run's boot disk, canonicalized: what `limina <verb> <disk>` matches a run by.
 static DISK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Where the sampler keeps a managed VM's last day of usage.
-static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// What writes a managed VM's last day of usage; the sampler feeds it, and [`cleanup`] ends it.
+static HISTORY: Mutex<Option<crate::vmlib::usage::Recorder>> = Mutex::new(None);
 
 /// The sampler's last few minutes.
 static RECENT: Mutex<crate::vmlib::usage::Recent> = Mutex::new(crate::vmlib::usage::Recent::new());
@@ -539,7 +539,7 @@ fn is_news(told: &mut Option<Info>, now: Info) -> bool {
 
 /// Keep this run's usage in `path` (`vmlib::usage`). Before [`sample_usage`].
 pub fn keep_history(path: PathBuf) {
-    *lock(&HISTORY) = Some(path);
+    *lock(&HISTORY) = Some(crate::vmlib::usage::Recorder::new(path));
 }
 
 /// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
@@ -553,9 +553,6 @@ pub fn sample_usage() {
             // only from its first sample, not with all it used before.
             let mut last: Option<(std::time::Instant, HashMap<i32, Duration>)> = None;
             let mut told = None;
-            let mut history = lock(&HISTORY)
-                .take()
-                .map(crate::vmlib::usage::Recorder::new);
             loop {
                 let pid = crate::supervisor::worker_pid();
                 let now = std::time::Instant::now();
@@ -604,7 +601,7 @@ pub fn sample_usage() {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs() as i64);
                     lock(&RECENT).note(usage.zip(took), wall);
-                    if let Some(history) = &mut history {
+                    if let Some(history) = lock(&HISTORY).as_mut() {
                         history.note(usage.zip(took), wall);
                     }
                 }
@@ -874,6 +871,11 @@ pub fn cleanup() {
         let _ = std::fs::remove_file(path);
     }
     let _ = std::fs::remove_file(picture_path(std::process::id()));
+    // The run's last seconds: the process usually goes before the sampler's next look would find
+    // the worker gone. Taken, so that a look after this one writes nothing.
+    if let Some(mut history) = lock(&HISTORY).take() {
+        history.finish();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,6 +1100,24 @@ pub(crate) mod tests {
         ] {
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }
+    }
+
+    /// A run shorter than a line of its history, or a longer one's end, is written as it exits.
+    #[test]
+    fn the_end_of_a_run_reaches_its_history() {
+        let _serial = FORWARD_TESTS.lock().unwrap_or_else(|p| p.into_inner());
+        let path = std::env::temp_dir().join(format!("limina-run-end-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        keep_history(path.clone());
+        if let Some(h) = lock(&HISTORY).as_mut() {
+            h.note(
+                Some((Usage::default(), Duration::from_secs(2))),
+                1_800_000_000,
+            );
+        }
+        cleanup();
+        assert_eq!(crate::vmlib::usage::load(&path).len(), 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Five minutes of readings go over the socket whole.

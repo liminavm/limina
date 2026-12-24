@@ -190,7 +190,7 @@ impl Recorder {
     }
 
     /// Write what has been gathered, if anything.
-    fn finish(&mut self) {
+    pub fn finish(&mut self) {
         let Some(s) = self.stretch.take() else {
             return;
         };

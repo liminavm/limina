@@ -572,12 +572,10 @@ define_class!(
                 self.go(Page::Machines);
             }
             // A field put in the toolbar just now takes the cursor only once it is in the window.
-            self.after_this_tick(|me| {
-                let item = me.ivars().find_item.borrow().clone();
-                if let Some(item) = item {
-                    item.beginSearchInteraction();
-                }
-            });
+            self.after_this_tick(|me| me.begin_find());
+            // A menu item pressed through accessibility puts the cursor back where it was after
+            // that, so look again.
+            self.after(0.2, |me| me.begin_find());
         }
 
         // View ▸ Machines: the whole library, nothing selected.
@@ -2464,11 +2462,26 @@ impl CenterController {
     /// until it is dismissed. The status timer runs in common modes, so it keeps going under the
     /// alert.
     fn after_this_tick(&self, f: impl Fn(&Self) + 'static) {
+        self.after(0.0, f);
+    }
+
+    /// Put the cursor in the Find field, unless it is there.
+    fn begin_find(&self) {
+        let item = self.ivars().find_item.borrow().clone();
+        if let Some(item) = item
+            && item.searchField().currentEditor().is_none()
+        {
+            item.beginSearchInteraction();
+        }
+    }
+
+    /// Run `f` in `secs` seconds, with no tick of the status timer around it.
+    fn after(&self, secs: f64, f: impl Fn(&Self) + 'static) {
         let me = self.retain();
         let block = RcBlock::new(move |_t: NonNull<NSTimer>| f(&me));
         // SAFETY: the timer is added to this thread's run loop, the main one, and keeps the block.
         unsafe {
-            let timer = NSTimer::timerWithTimeInterval_repeats_block(0.0, false, &block);
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(secs, false, &block);
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSDefaultRunLoopMode);
         }
     }

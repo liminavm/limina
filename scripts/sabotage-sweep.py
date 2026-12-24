@@ -57,6 +57,14 @@ TEST_ARGS = {
 # (name, file to edit, what to replace, what with, crate directory, witness)
 SABOTAGES = [
     (
+        "a run's last seconds never reach its usage history",
+        'crates/limina/src/runtime_ctl.rs',
+        """        history.finish();""",
+        """        let _ = &mut history;""",
+        'crates/limina',
+        'runtime_ctl::tests::the_end_of_a_run_reaches_its_history',
+    ),
+    (
         'the usage chart moves on before there is something to draw there',
         'crates/limina/src/center/usage.rs',
         """return (now - 1).div_euclid(bucket) * bucket + bucket;""",

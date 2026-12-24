@@ -179,15 +179,24 @@ fn end(rows: &[VmRow], range: Range, now: i64) -> i64 {
 }
 
 /// The samples a view of `range` is drawn from. The shortest takes every reading there is, and the
-/// file's half minutes for what ran before the first of them.
+/// file's half minutes for what ran before the first of them and after the last: a machine that
+/// ran on, and stopped, while the page was not there to ask.
 fn samples(history: &History, range: Range) -> Vec<Sample> {
     let day = history.day.iter().copied();
     if range != Range::Minutes {
         return day.collect();
     }
-    let from = history.recent.first().map_or(i64::MAX, |s| s.at - s.secs);
+    let (Some(first), Some(last)) = (history.recent.first(), history.recent.last()) else {
+        return day.collect();
+    };
+    let from = first.at - first.secs;
+    let after = day.clone().filter(|s| s.at > last.at).map(|s| Sample {
+        secs: s.secs.min(s.at - last.at),
+        ..s
+    });
     day.filter(|s| s.at <= from)
         .chain(history.recent.iter().copied())
+        .chain(after)
         .collect()
 }
 
@@ -609,6 +618,24 @@ mod tests {
         assert_eq!(spikes.count(), 1);
         // The longer views stay with the file.
         assert_eq!(day(&rows).machines[0].highest_mib, 1000);
+    }
+
+    /// The page was left while a machine ran, and opened again after it stopped: what it did
+    /// meanwhile is there, once.
+    #[test]
+    fn a_run_that_ended_unwatched_is_whole() {
+        let mut row = ran("A", 1000, 100, &[(280, 40)]);
+        // Asked last between two of the file's lines.
+        let recent = (0..50).map(|i| Sample {
+            at: NOW - 278 + 2 * i,
+            secs: 2,
+            held_mib: 1000,
+            cpu_permille: 100,
+        });
+        row.history.as_mut().unwrap().recent = Arc::new(recent.collect());
+        let p = picture(&[row], Range::Minutes, NOW, 32 * 1024).unwrap();
+        assert_eq!(p.machines[0].ran_secs, 240);
+        assert_eq!(p.machines[0].points.iter().flatten().count(), 120);
     }
 
     /// Second by second, with two machines read at different moments: the chart reaches its right
