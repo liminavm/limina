@@ -180,6 +180,12 @@ redesigning, research how VNC/RDP servers solve capture (a real cursor-freeze AP
 an upstream RD capture). Overlaps the tap-free capture ladder (`docs/input-and-windows.md` §5b),
 which hinges on the same disassociate-freeze question.
 
+### Needs repro: a scripted pointer let go in mid-screen instead of at the top edge
+The UI test plan's B12 (the menu-bar reveal in fullscreen) went wrong in 2 entries of 6: the test's
+synthetic pointer came out of the guest at one same mid-screen spot and never reached the top edge. An
+earlier run's log has one such entry. The test script is the likelier cause, unproven. Next: repeat it
+with `LIMINA_POINTER_WIRE_TRACE=1` and see who moved the pointer; do it by hand too.
+
 ### The captured range does not follow a pointer the guest moves on its own
 While captured, `follow_guest_echo` re-bases the fit estimate (`capture_pos`) onto the guest's
 cursor echo, but the position we send (`capture_range`) keeps its running value. When the guest
@@ -287,14 +293,20 @@ built at that width. Next: what the stale height is in `view::list_row` when the
 - **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
   at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
 - **The window stops short of 740 points the first time** it is made narrower with two cards abreast
-  (818 with two machines running): the cards hold it until the next tick puts them in one column. In
-  the list it goes straight to 740.
+  (818 or 782 seen, with one jump down from 1000 or more): the cards hold it until the next tick puts
+  them in one column, and a second request reaches 740. Dragging the edge goes straight there, as does
+  the list.
 - **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
 - **A machine whose window shows the "can't resume" alert reads as running** on its card and in
   `limina ls` until the alert is dismissed.
 - **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
 - **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
   it by hand first.
+- **A machine that is only asking whether to start counts as running** in the window's title while
+  "Start …?" is up: `cards::summary` counts every `Phase::Busy` as running. Next: leave out one that
+  has no process yet.
+- **The refused-resume alert ends without a full stop** ("The session is kept"). `resume::refusal`
+  leaves it out for the callers that carry on after it; the alert should add it.
 
 ### Closing the terminal of a `limina start` strands the machine
 
@@ -424,6 +436,10 @@ Intermittent. `spice-vdagentd` in the guest ignores SIGTERM until systemd's 45 s
 it (`journalctl -b -1`, "stop-sigterm' timed out"). Where it is stuck is not known; the restored
 console port `com.redhat.spice.0` is the suspect, unproven. Next: its stack from the core that the
 timeout leaves (`coredumpctl`).
+
+One shutdown asked for just after boot also took about 45 s (seen once, in a UI test run, which did
+not look at the guest's journal). The same length suggests the same timeout, and then a resume is not
+needed for it; check the journal for the unit that timed out at the next sighting.
 
 ### A renamed VM is not found by its new name on the command line
 After a rename in Settings `limina ls` shows the new name, but `limina check` finds the machine only
