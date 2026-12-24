@@ -1,33 +1,25 @@
-From 706c9991f0e6f9c9a91689076d88005c86aeaf92 Mon Sep 17 00:00:00 2001
+From edb419df89bcd3036299be7339dbf4cf65feba2a Mon Sep 17 00:00:00 2001
 From: Gustavo Noronha Silva <gustavo@noronha.dev.br>
 Date: Thu, 24 Dec 2026 17:36:58 -0300
 Subject: [PATCH] alsa: add the delay reported by the driver to the latency
 
-snd_pcm_delay() is made of the samples in the ringbuffer, which we account
-for, and of what the driver knows to come after them (runtime->delay): USB
-transfers in flight, a DSP or, for virtio-snd, the whole output of the host.
-We only ever ask for the avail, so that second part is lost and clients
-think that their samples are heard sooner than they are.
+Drivers report the delay after the ringbuffer in runtime->delay. We only
+query avail, so it is missing from the latency. In a VM with virtio-snd, on
+a host playing to a Bluetooth headset, it is about 190ms and video players
+are out of sync by as much.
 
-In a virtual machine on a host that plays to a Bluetooth headset it is
-about 190ms. Firefox and Chromium showed the video that much too early, with
-the driver delay correctly set in /proc/asound. With this patch they are
-within 20ms.
-
-Read it with snd_pcm_avail_delay() every 100ms while the device runs, take
-the median of 5, and when that moves by 2ms or more, add it to the internal
-latency of the node, next to the ProcessLatency. That is reported in the
-Latency of the port and in the delay of the clock.
-
-FireWire is left out because its latency is already estimated from the
-buffer size. api.alsa.driver-delay = false disables it.
+- Query it with snd_pcm_avail_delay() every 100ms and take the median of 5.
+- When it changes by 2ms or more, add it to the process latency, so that it
+  is in the port Latency and in the clock delay.
+- Skip FireWire, where the latency is estimated from the buffer size.
+- Add api.alsa.driver-delay to disable it.
 ---
  doc/dox/config/pipewire-props.7.md |  4 ++
  spa/plugins/alsa/alsa-pcm-sink.c   |  7 ++-
  spa/plugins/alsa/alsa-pcm-source.c |  7 ++-
- spa/plugins/alsa/alsa-pcm.c        | 99 ++++++++++++++++++++++++++++--
+ spa/plugins/alsa/alsa-pcm.c        | 97 ++++++++++++++++++++++++++++--
  spa/plugins/alsa/alsa-pcm.h        | 10 +++
- 5 files changed, 119 insertions(+), 8 deletions(-)
+ 5 files changed, 117 insertions(+), 8 deletions(-)
 
 diff --git a/doc/dox/config/pipewire-props.7.md b/doc/dox/config/pipewire-props.7.md
 index a5f537d..6dbe833 100644
@@ -81,7 +73,7 @@ index 83e7037..2e58a6d 100644
  			break;
  		}
 diff --git a/spa/plugins/alsa/alsa-pcm.c b/spa/plugins/alsa/alsa-pcm.c
-index 58c38e8..f7c10b3 100644
+index 58c38e8..944a2a4 100644
 --- a/spa/plugins/alsa/alsa-pcm.c
 +++ b/spa/plugins/alsa/alsa-pcm.c
 @@ -160,12 +160,24 @@ static int write_bind_ctl_param(struct state *state, const char *name, const cha
@@ -168,7 +160,7 @@ index 58c38e8..f7c10b3 100644
  	spa_list_remove(&state->link);
  	release_card(state->card);
  
-@@ -3127,6 +3156,64 @@ static int get_avail(struct state *state, uint64_t current_time, snd_pcm_uframes
+@@ -3127,6 +3156,62 @@ static int get_avail(struct state *state, uint64_t current_time, snd_pcm_uframes
  	return avail;
  }
  
@@ -186,10 +178,8 @@ index 58c38e8..f7c10b3 100644
 +	return 0;
 +}
 +
-+/* snd_pcm_delay() is what is queued in the ringbuffer, which we already account for, and
-+ * what the driver knows to come after it: the USB transfers in flight, a DSP, or the output
-+ * of the host of a virtual machine. The second part is ours to report. It can jump around by
-+ * a transfer, so take the median of a few and only report a change that matters. */
++/* The part of snd_pcm_delay() after the ringbuffer. It can jump by a transfer, so take the
++ * median of a few and only report changes that matter. */
 +static void update_driver_delay(struct state *state, uint64_t current_time)
 +{
 +	snd_pcm_sframes_t avail, delay, queued;
@@ -233,7 +223,7 @@ index 58c38e8..f7c10b3 100644
  static int get_status(struct state *state, uint64_t current_time, snd_pcm_uframes_t *avail,
  		snd_pcm_uframes_t *delay, snd_pcm_uframes_t *target)
  {
-@@ -3387,6 +3474,8 @@ static int alsa_write_sync(struct state *state, uint64_t current_time)
+@@ -3387,6 +3472,8 @@ static int alsa_write_sync(struct state *state, uint64_t current_time)
  	if (SPA_UNLIKELY((res = update_time(state, current_time, delay, target, following)) < 0))
  		return res;
  
@@ -242,7 +232,7 @@ index 58c38e8..f7c10b3 100644
  	if (following && state->alsa_started) {
  		if (SPA_UNLIKELY(state->alsa_sync)) {
  			enum spa_log_level lev;
-@@ -3667,6 +3756,8 @@ static int alsa_read_sync(struct state *state, uint64_t current_time)
+@@ -3667,6 +3754,8 @@ static int alsa_read_sync(struct state *state, uint64_t current_time)
  	if (SPA_UNLIKELY((res = update_time(state, current_time, delay, target, following)) < 0))
  		return res;
  

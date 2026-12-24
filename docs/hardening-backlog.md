@@ -1634,7 +1634,9 @@ adds. The second part is Firefox's own problem and larger with the guest's 43 ms
 choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into).
 
 ### Offer PipeWire the ALSA driver's delay upstream
-`spikes/snd-latency-report/pipewire-driver-delay.patch` is ready to send. Guests without our tools
+`spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and
+writes its text and every reply: PipeWire's `AGENTS.md` allows generated commits and nothing else, and
+bans for it. Guests without our tools
 keep video some 200 ms ahead of its sound over a Bluetooth headset until it lands; with them,
 `limina-agent-session` sets it (`sound_delay.rs`), and withdraws once PipeWire counts it itself.
 
