@@ -7,7 +7,7 @@
 # advertises the `clipboard` capability.
 [package]
 name = "limina-agent-session"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "GPL-2.0-only WITH LicenseRef-limina-exception"
 
@@ -26,3 +26,5 @@ zbus = "6"
 # extension instead). Default backend = pure Rust, no libwayland.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# What `pw-dump` prints, for the sound delay.
+serde_json = "1"

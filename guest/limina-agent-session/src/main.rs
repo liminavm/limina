@@ -66,6 +66,7 @@ use limina_proto::{
 mod idle_inhibit;
 mod idle_notify;
 mod layout_gate;
+mod sound_delay;
 mod vdagent;
 mod wayland_clip;
 mod wayland_outputs;
@@ -163,6 +164,7 @@ fn main() {
     // guest running spice-vdagent never leaves the yield phase at all.
     let (layout_tx, layout_rx) = mpsc::channel();
     spawn_output_watcher(layout_tx);
+    sound_delay::spawn();
     // One gate for the process, like the watcher: the layout learned in one phase must
     // still be there for the other phase's (re)connects, and the active-session
     // arbitration (see [`layout_gate`]) has to survive the alternation too.
