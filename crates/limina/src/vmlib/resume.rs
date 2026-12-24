@@ -193,6 +193,7 @@ fn is_whole(r: &Suspended) -> bool {
         && r.machine.is_some()
         && r.mem_layout.is_some()
         && r.page_reporting.is_some()
+        && r.held.is_some()
 }
 
 fn write(path: &Path, record: &Suspended) -> std::io::Result<()> {
@@ -257,6 +258,7 @@ mod tests {
                 region_mib: 3072,
             }),
             page_reporting: Some(true),
+            held: Some([("hardware.cpus".to_string(), "4".to_string())].into()),
             disks: Some(vec![SavedDisk {
                 size: 42,
                 modified: 7,

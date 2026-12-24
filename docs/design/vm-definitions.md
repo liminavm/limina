@@ -33,6 +33,10 @@ A suspended session is two files in `run/` (`vmlib/resume.rs`): `snapshot.bin`, 
 is refused by name and kept. One that an older limina suspended has its record in `state.toml`, and
 resumes from it.
 
+`vmlib/rules.rs` has a rule for every key of `vm.toml`: what a suspended session holds of it. Settings
+leaves the held ones alone, a suspend records those the worker insists on, and a start refuses the
+session by naming the one that changed, whether by a hand edit or a start option.
+
 - The library is a directory of bundles (§8). A bundle is self-contained and Finder-copyable;
   commands take a library name or a path.
 - `config_version = 1`. Another version is refused. Unknown keys are ignored and logged, once each.

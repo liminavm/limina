@@ -712,6 +712,26 @@ SABOTAGES = [
         'agreeing_covers_what_was_listed_and_no_more',
     ),
     (
+        'Settings changes what a suspended session was saved with',
+        'crates/limina/src/center/settings.rs',
+        """        if caps.suspended {
+            return crate::vmlib::rules::keep(base, &cfg);""",
+        """        if false {
+            return crate::vmlib::rules::keep(base, &cfg);""",
+        'crates/limina',
+        'a_suspended_vm_keeps_the_layout_it_resumes_with',
+    ),
+    (
+        'a setting a suspended guest holds changes without a word',
+        'crates/limina/src/vmlib/rules.rs',
+        """        if a == b {
+            continue;""",
+        """        if a.is_some() == b.is_some() {
+            continue;""",
+        'crates/limina',
+        'a_suspended_vm_names_a_setting_that_no_longer_fits',
+    ),
+    (
         'a session whose record is gone is resumed on a guess',
         'crates/limina/src/supervisor.rs',
         """        if let resume::Found::Missing(why) = &found {

@@ -48,8 +48,8 @@ pub struct Form {
 pub struct Caps {
     /// The Mac can give a guest EL2 (M3 or later).
     pub nested_supported: bool,
-    /// The VM is suspended: it resumes with the vCPUs, memory, memory layout, machine and display
-    /// it was saved with, so none of those chosen before it was suspended is written.
+    /// The VM is suspended: what its session was saved with is not written (`vmlib::rules`), even if
+    /// it was chosen before.
     pub suspended: bool,
 }
 
@@ -135,25 +135,24 @@ impl Form {
         }
         cfg.hardware.cpu_reclaim = self.cpu_reclaim;
         cfg.hardware.reclaim = self.reclaim;
-        if !caps.suspended {
-            cfg.hardware.cpus = self.cpus;
-            cfg.hardware.memory = memory;
-            cfg.hardware.ipa_granule = self.granule;
-            cfg.hardware.machine = self.machine;
-        }
+        cfg.hardware.cpus = self.cpus;
+        cfg.hardware.memory = memory;
+        cfg.hardware.ipa_granule = self.granule;
+        cfg.hardware.machine = self.machine;
         cfg.hardware.tpm = self.tpm;
         if caps.nested_supported {
             cfg.hardware.nested_virt = self.nested;
         }
-        if !caps.suspended {
-            if metal_possible(base) {
-                cfg.display.metal_transport = self.metal;
-            }
-            cfg.display.resolution = self.resolution;
-            cfg.display.notch = self.notch;
-            cfg.display.edge_resistance = self.edge_hold;
+        if metal_possible(base) {
+            cfg.display.metal_transport = self.metal;
         }
+        cfg.display.resolution = self.resolution;
+        cfg.display.notch = self.notch;
+        cfg.display.edge_resistance = self.edge_hold;
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
+        if caps.suspended {
+            return crate::vmlib::rules::keep(base, &cfg);
+        }
         Ok(cfg)
     }
 }
@@ -830,14 +829,21 @@ mod tests {
         };
         form.edge_hold = cfg.display.edge_resistance + 1.0;
         form.name = "Renamed".into();
+        // The TPM and the network device are the guest's as well.
+        form.tpm = !cfg.hardware.tpm;
+        form.nic = NicChoice::None;
+        form.nested = !cfg.hardware.nested_virt;
         let suspended = Caps {
             suspended: true,
-            ..BOTH[0]
+            ..BOTH[1]
         };
         let saved = form.apply(&cfg, suspended).unwrap();
         assert_eq!(saved.hardware.ipa_granule, cfg.hardware.ipa_granule);
         assert_eq!(saved.hardware.machine, cfg.hardware.machine);
         assert_eq!(saved.hardware.cpus, cfg.hardware.cpus);
+        assert_eq!(saved.hardware.tpm, cfg.hardware.tpm);
+        assert_eq!(saved.hardware.nested_virt, cfg.hardware.nested_virt);
+        assert!(saved.network().is_some(), "the network device stays");
         assert_eq!(saved.hardware.memory, cfg.hardware.memory);
         assert_eq!(saved.display.resolution, cfg.display.resolution);
         assert_eq!(saved.display.notch, cfg.display.notch);

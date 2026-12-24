@@ -343,7 +343,7 @@ old port refuses connections.
 
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
 suspended machine Virtual CPUs, Memory, Memory pages, Machine, Network, the TPM (Enabled and
-Reset TPM…) and the whole Display page (Resolution, Fixed size, Notch, Edge hold, Metal transport)
+Reset TPM…), Nested VMs (on an M3 or later) and the whole Display page (Resolution, Fixed size, Notch, Edge hold, Metal transport)
 are disabled, each page with "Locked while the VM is suspended", and show the saved values;
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
@@ -390,8 +390,14 @@ refused: … bad magic` in the log) and `snapshot.bin` stays where it was. The V
 "“Bad Snapshot” can't resume" with the reason and what to do; after OK the control center reports
 the same failure under the machine's name (rename it first: the name in Settings, not the bundle's),
 in words and with the log's path but none of its lines, and the card is back to Suspended. Discard Suspended Session…, then Start, is a
-cold boot. A hand-edited `vm.toml` with another vCPU count than the session's is refused the same
-way, and the session is kept.
+cold boot.
+
+**D5a. A session that no longer fits its machine.** On a suspended machine, edit `cpus` in `vm.toml`
+to another number and Resume: refused before anything starts, with "the number of virtual CPUs (was N,
+now M)" and what to do. Set it back, then move `run/resume.toml` away and Resume: refused, naming the
+file. Put it back, delete `state.toml`, and Resume: the session goes on (marker check). After each
+refusal the card is Suspended and `run/snapshot.bin` is there. With `run/resume.toml` away, Discard
+Suspended Session… and Start is a cold boot.
 
 **D6. Move to Trash.** Move Bad Toml to the Trash: the alert names it, the bundle leaves the
 library for the user's own `~/.Trash`, its card goes, and nothing outside the bundle is touched.

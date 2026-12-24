@@ -107,6 +107,7 @@ struct Controls {
     machine_lock: Retained<NSTextField>,
     network_lock: Retained<NSTextField>,
     tpm_lock: Retained<NSTextField>,
+    nested_lock: Retained<NSTextField>,
     display_lock: Retained<NSTextField>,
 }
 
@@ -313,7 +314,7 @@ impl SettingsWindow {
             iv.tpm_reset_armed.set(false);
         }
         // A suspended VM resumes with the devices it was saved with (vCPUs, memory, page size,
-        // machine, network, TPM, display): show those, rather than an edit Save would no longer
+        // machine, network, TPM, nested VMs, display): show those, rather than an edit Save would no longer
         // write.
         if suspended
             && let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref())
@@ -337,6 +338,12 @@ impl SettingsWindow {
             } else {
                 NSControlStateValueOff
             });
+            c.nested
+                .setState(if o.cfg.hardware.nested_virt && iv.caps.nested_supported {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
             let d = &o.cfg.display;
             c.display.selectItemAtIndex(s::display_index(d.resolution));
             c.resolution
@@ -748,32 +755,40 @@ impl SettingsWindow {
 
         if let (Some(c), Some(o)) = (iv.controls.borrow().as_ref(), iv.opened.borrow().as_ref()) {
             let live = !running;
-            let always: [&NSControl; 4] = [&c.name, &c.colour, &c.cpu_reclaim, &c.reclaim];
-            for control in always {
-                control.setEnabled(live);
+            // What the session of a suspended VM was saved with stays as it is.
+            let may = |key| live && crate::vmlib::rules::may_change(key, suspended);
+            let by_key: [(&NSControl, &str); 13] = [
+                (&c.name, "identity.name"),
+                (&c.colour, "identity.colour"),
+                (&c.cpu_reclaim, "hardware.cpu_reclaim"),
+                (&c.reclaim, "hardware.reclaim"),
+                (&c.cpus, "hardware.cpus"),
+                (&c.memory, "hardware.memory"),
+                (&c.granule, "hardware.ipa_granule"),
+                (&c.machine, "hardware.machine"),
+                (&c.network, "network.mac"),
+                (&c.tpm, "hardware.tpm"),
+                (&c.display, "display.resolution"),
+                (&c.notch, "display.notch"),
+                (&c.hold, "display.edge-resistance"),
+            ];
+            for (control, key) in by_key {
+                control.setEnabled(may(key));
             }
-            c.cpus.setEnabled(live && !suspended);
-            c.memory.setEnabled(live && !suspended);
-            c.granule.setEnabled(live && !suspended);
-            c.machine.setEnabled(live && !suspended);
-            // A suspended session holds the guest's network device and TPM: a different one, or
-            // none, would make the session one the worker refuses to resume.
-            c.network.setEnabled(live && !suspended);
-            c.tpm.setEnabled(live && !suspended);
-            // So does its display: the guest resumes on the screen it was saved with.
-            for control in [&*c.display, &*c.notch, &*c.hold] {
-                control.setEnabled(live && !suspended);
-            }
-            c.nested.setEnabled(live && iv.caps.nested_supported);
+            c.nested
+                .setEnabled(may("hardware.nested_virt") && iv.caps.nested_supported);
             c.metal
-                .setEnabled(live && !suspended && s::metal_possible(&o.cfg));
+                .setEnabled(may("display.metal_transport") && s::metal_possible(&o.cfg));
             c.resolution.setEnabled(
-                live && !suspended && c.display.indexOfSelectedItem() == s::DISPLAY_FIXED_INDEX,
+                may("display.resolution")
+                    && c.display.indexOfSelectedItem() == s::DISPLAY_FIXED_INDEX,
             );
-            c.ssh
-                .setEnabled(live && c.network.selectedItem().is_some_and(|i| i.tag() == NAT_TAG));
+            c.ssh.setEnabled(
+                may("network.ssh_port")
+                    && c.network.selectedItem().is_some_and(|i| i.tag() == NAT_TAG),
+            );
             c.tpm_reset
-                .setEnabled(live && !suspended && !armed && o.tpm_has_state);
+                .setEnabled(may("hardware.tpm") && !armed && o.tpm_has_state);
             c.tpm_reset.setTitle(&NSString::from_str(if armed {
                 "Will Reset on Save"
             } else {
@@ -802,6 +817,8 @@ impl SettingsWindow {
             c.machine_lock.setHidden(!suspended);
             c.network_lock.setHidden(!suspended);
             c.tpm_lock.setHidden(!suspended);
+            c.nested_lock
+                .setHidden(!suspended || !iv.caps.nested_supported);
             c.display_lock.setHidden(!suspended);
         }
 
@@ -1264,6 +1281,7 @@ impl<'a> SectionBuilder<'a> {
              Every context switch in the guest costs several times as much, even when no VM runs, and the guest's \
              own VMs get at most 64 GB of address space.",
         )));
+        let nested_lock = lock_note(mtm, "Locked while the VM is suspended.");
         let nested_help = if nested_ok {
             "Lets the guest run virtual machines of its own."
         } else {
@@ -1274,7 +1292,7 @@ impl<'a> SectionBuilder<'a> {
             "Nested VMs",
             &[&nested],
             nested_help,
-            None,
+            Some(&nested_lock),
         );
 
         let views = pages
@@ -1306,6 +1324,7 @@ impl<'a> SectionBuilder<'a> {
             machine_lock,
             network_lock,
             tpm_lock,
+            nested_lock,
             display_lock,
         };
         (views, controls)

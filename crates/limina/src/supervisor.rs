@@ -360,6 +360,8 @@ struct Run {
     /// The disks, with whether each is read-only.
     disks: Vec<(PathBuf, bool)>,
     ipa_granule: crate::vmlib::schema::IpaGranule,
+    /// The settings of a managed machine that its guest has to be given again.
+    held: std::collections::BTreeMap<String, String>,
     /// What the worker last spawned was started with.
     spawned: Suspended,
     /// What the session it resumed had recorded.
@@ -376,6 +378,7 @@ fn lock_run() -> RunGuard {
     guard.get_or_insert_with(|| Run {
         disks: Vec::new(),
         ipa_granule: Default::default(),
+        held: Default::default(),
         spawned: Suspended::default(),
         taken: None,
     });
@@ -400,6 +403,11 @@ pub fn set_run(disks: Vec<(PathBuf, bool)>, ipa_granule: crate::vmlib::schema::I
     let mut run = lock_run();
     run.disks = disks;
     run.ipa_granule = ipa_granule;
+}
+
+/// Say which definition a managed run is of, as its start options leave it.
+pub fn set_held(cfg: &crate::vmlib::schema::VmConfig) {
+    lock_run().held = crate::vmlib::rules::held(cfg);
 }
 
 /// Make the snapshot a worker has just exited over the machine's session, with what that worker was
@@ -846,6 +854,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             machine: Some(machine),
             mem_layout: Some(mem_layout),
             page_reporting: Some(page_reporting),
+            held: Some(run.held.clone()),
             ..Default::default()
         };
         if spec.suspend_state_file.is_some()
@@ -1597,6 +1606,7 @@ mod tests {
             machine: Some(Machine::Acpi),
             mem_layout: Some(crate::elastic_mem::MemLayout::Probe),
             page_reporting: Some(true),
+            held: Some(Default::default()),
             disks: Some(Vec::new()),
             ..Default::default()
         };

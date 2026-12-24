@@ -294,6 +294,13 @@ built at that width. Next: what the stale height is in `view::list_row` when the
 - **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
   it by hand first.
 
+### Closing the terminal of a `limina start` strands the machine
+
+The supervisor of a machine started from a terminal goes with the terminal, and its worker goes on with
+the disk locked. `limina ls` says the machine is stopped and a start says its disk is in use; only
+ending the worker by hand frees it. The supervisor has to shut the guest down on a hang-up, or detach
+from the terminal, or the next start has to find and take over the worker. Seen in the UI test plan.
+
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
 `~/Library/Application Support/Limina/config.toml` (env > config > default, re-read per call), and

@@ -189,6 +189,10 @@ the suspend recorded, or a disk was added, removed or had its read-only flag cha
 (`Suspended::disks`). A snapshot is valid only against the disks as the suspend left them. The check
 covers starts, not a resume from the still-open window, nor flat `--disk` runs.
 
+It is refused too when a setting that decides the guest's devices is not what the session was saved
+with (`vmlib/rules.rs`, `Held`), or when the record beside the snapshot is missing or cannot be read.
+Every finding about the session gives way to `--discard-suspend`.
+
 ## 4. Layer 2 — the reaper
 
 `start_vm` waits on the child from a thread. A non-zero exit within `STARTUP_GRACE` (so a guest's

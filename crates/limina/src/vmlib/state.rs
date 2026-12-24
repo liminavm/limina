@@ -174,6 +174,9 @@ pub struct Suspended {
     /// it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disks: Option<Vec<SavedDisk>>,
+    /// The settings the worker refuses to resume with others of (`vmlib::rules::held`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<std::collections::BTreeMap<String, String>>,
 }
 
 fn is_empty(path: &Path) -> bool {
@@ -505,13 +508,7 @@ mod tests {
             &path,
             Some(Suspended {
                 snapshot: snap.clone(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -521,13 +518,7 @@ mod tests {
             loaded.suspended,
             Some(Suspended {
                 snapshot: snap,
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             })
         );
         // Clear it — window still preserved.
@@ -696,13 +687,7 @@ mod tests {
             &path,
             Some(Suspended {
                 snapshot: snap.clone(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -718,13 +703,7 @@ mod tests {
             loaded.suspended,
             Some(Suspended {
                 snapshot: snap,
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
             "suspend record survives a window save"
         );
@@ -744,12 +723,7 @@ mod tests {
         let rec = Suspended {
             snapshot: PathBuf::from("/b/run/snapshot.bin"),
             ipa_granule: Some(IpaGranule::FourK),
-            nested_virt: None,
-            gpu_metal: None,
-            machine: None,
-            mem_layout: None,
-            page_reporting: None,
-            disks: None,
+            ..Default::default()
         };
         set_suspended(&path, Some(rec.clone())).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

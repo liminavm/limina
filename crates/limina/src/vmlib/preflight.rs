@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::vmlib::resume;
+use crate::vmlib::rules;
 use crate::vmlib::state::SavedDisk;
 use crate::vmlib::{
     bundle::VmBundle,
@@ -92,6 +93,8 @@ pub enum Code {
     SuspendedDiskChanged,
     /// The file that says what the suspended session was started with is gone or unreadable.
     SuspendedRecordMissing,
+    /// A setting the suspended guest has to be given again is another now.
+    SuspendedSettingChanged,
 }
 
 impl Code {
@@ -99,7 +102,10 @@ impl Code {
     pub fn is_about_the_session(self) -> bool {
         matches!(
             self,
-            Code::SuspendedGranuleCoarser | Code::SuspendedDiskChanged
+            Code::SuspendedGranuleCoarser
+                | Code::SuspendedDiskChanged
+                | Code::SuspendedRecordMissing
+                | Code::SuspendedSettingChanged
         )
     }
 }
@@ -289,6 +295,28 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
     };
     if let Some(saved) = &record.disks {
         check_suspended_disks(bundle, cfg, saved, out);
+    }
+    let changed = record
+        .held
+        .as_ref()
+        .map(|was| rules::changed(was, cfg))
+        .unwrap_or_default();
+    for (key, how) in changed {
+        out.push(
+            Finding::blocker(
+                Code::SuspendedSettingChanged,
+                key,
+                format!(
+                    "{} was suspended with other settings: {how}. A suspended guest cannot be given \
+                     other devices than it was saved with",
+                    bundle.dir_name()
+                ),
+            )
+            .with_remedy(
+                "set it back to resume, or use \"Discard suspended session\" (--discard-suspend) \
+                 to boot it fresh",
+            ),
+        );
     }
     let Some(saved) = record.ipa_granule else {
         return;
@@ -784,6 +812,45 @@ mod tests {
             !codes(&check(&bundle, &cfg, Depth::Cheap)).contains(&Code::SuspendedGranuleCoarser)
         );
 
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// A hand edit, or `start --cpus`: named here, where the worker would only say that some
+    /// device differs. And whatever is wrong with a session, throwing it away has to get past it.
+    #[test]
+    fn a_suspended_vm_names_a_setting_that_no_longer_fits() {
+        let _g = env_lock();
+        let (lib, bundle, mut cfg) = startable("pf-held");
+        std::fs::create_dir_all(bundle.run_dir()).unwrap();
+        let snap = bundle.snapshot_bin();
+        let shape = crate::vmlib::state::Suspended {
+            ipa_granule: Some(cfg.hardware.ipa_granule),
+            nested_virt: Some(false),
+            gpu_metal: Some(false),
+            machine: Some(cfg.hardware.machine),
+            mem_layout: Some(crate::elastic_mem::MemLayout::Whole),
+            page_reporting: Some(false),
+            held: Some(rules::held(&cfg)),
+            ..Default::default()
+        };
+        std::fs::write(resume::arriving(&snap), b"snapshot").unwrap();
+        resume::land(&snap, &shape).unwrap();
+        assert!(config_blockers(&check(&bundle, &cfg, Depth::Cheap)).is_empty());
+
+        cfg.hardware.cpus += 1;
+        cfg.identity.name = Some("Renamed".into());
+        let r = check(&bundle, &cfg, Depth::Cheap);
+        assert_eq!(config_blockers(&r), vec![Code::SuspendedSettingChanged]);
+        let said = r.blockers().map(|f| f.to_string()).collect::<String>();
+        assert!(said.contains("the number of virtual CPUs (was "), "{said}");
+
+        std::fs::remove_file(resume::record_path(&snap)).unwrap();
+        let r = check(&bundle, &cfg, Depth::Cheap);
+        assert_eq!(config_blockers(&r), vec![Code::SuspendedRecordMissing]);
+        for code in [Code::SuspendedSettingChanged, Code::SuspendedRecordMissing] {
+            assert!(code.is_about_the_session(), "{code:?} would stop a discard");
+        }
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();
     }

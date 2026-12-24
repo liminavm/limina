@@ -1137,6 +1137,12 @@ fn cfg_with_overrides(
     if ov.input {
         cfg.hardware.input = true;
     }
+    if let Some(m) = ov.reclaim {
+        cfg.hardware.reclaim = m;
+    }
+    if let Some(r) = ov.display_resolution {
+        cfg.display.resolution = r;
+    }
     cfg
 }
 
@@ -1161,6 +1167,7 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     // Of the definition this run is of, which can be newer than the one asked about.
     vmlib::approval::ensure_agreed(&bundle, &cfg)?;
     let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
+    supervisor::set_held(&cfg_with_overrides(&cfg, &args.overrides));
     vmlib::runtime::write_pidfile(&bundle)?;
     std::mem::forget(lock);
     run_vm(cli)
@@ -1740,10 +1747,14 @@ fn cli_from_definition(
 ) -> Result<Cli> {
     use vmlib::schema::{GpuMode, Memory, NetMode, memory_to_cli};
 
-    let (ram_mib, memory) = match &ov.memory {
-        Some(s) => memory_to_cli(&Memory::parse(s).context("--memory")?)?,
-        None => memory_to_cli(&cfg.hardware.memory)?,
-    };
+    if let Some(s) = &ov.memory {
+        Memory::parse(s).context("--memory")?;
+    }
+    // The options are applied here and nowhere below, so that what runs is what the checks looked at
+    // and what a suspend records. `firmware` and `ssh_port` are read again: a firmware named here is
+    // not relative to the bundle, and a port has to be refused where there is no forward.
+    let cfg = &cfg_with_overrides(cfg, ov);
+    let (ram_mib, memory) = memory_to_cli(&cfg.hardware.memory)?;
 
     let mut disk = Vec::new();
     for d in &cfg.disks {
@@ -1798,13 +1809,7 @@ fn cli_from_definition(
     let snapshot_bin = bundle.snapshot_bin();
     let state_toml = bundle.state_toml();
 
-    let window = if ov.window {
-        true
-    } else if ov.no_window {
-        false
-    } else {
-        cfg.display.window
-    };
+    let window = cfg.display.window;
     let firmware = ov
         .firmware
         .clone()
@@ -1826,8 +1831,8 @@ fn cli_from_definition(
         read_only: false,
         cdrom,
         share,
-        cpus: ov.cpus.unwrap_or(cfg.hardware.cpus),
-        cpu_reclaim: ov.cpu_reclaim.unwrap_or(cfg.hardware.cpu_reclaim),
+        cpus: cfg.hardware.cpus,
+        cpu_reclaim: cfg.hardware.cpu_reclaim,
         // Not in vm.toml yet: this is still an experiment driven from the CLI.
         cpufreq: false,
         little_vcpus: 0,
@@ -1857,14 +1862,14 @@ fn cli_from_definition(
         headless_capture: false,
         // Read only on the headless path (`supervisor::run`): a windowed run wires its own
         // devices, so this never changes a windowed VM's device set.
-        input: ov.input || cfg.hardware.input,
+        input: cfg.hardware.input,
         // Dynamic-mode first-boot fallback only; the real initial size is derived per
         // display mode (and remembered state) in run_vm's windowed branch.
         display_size: "1280x800".into(),
         // Managed VMs do not size the pool yet; that becomes a `vm.toml` setting with the slot
         // model. `LIMINA_DISPLAY_POOL` still reaches it, which is what the spikes drive.
         display_pool: None,
-        display_resolution: ov.display_resolution.unwrap_or(cfg.display.resolution),
+        display_resolution: cfg.display.resolution,
         window_state_file: window.then(|| bundle.state_toml()),
         display_control_socket: None,
         memory,
@@ -1872,7 +1877,7 @@ fn cli_from_definition(
         // Not forced: each boot follows what the guest's kernel taught (`page_reporting`).
         balloon_free_page_reporting: false,
         balloon_deflate_on_oom: cfg.hardware.balloon_deflate_on_oom,
-        reclaim: ov.reclaim.unwrap_or(cfg.hardware.reclaim),
+        reclaim: cfg.hardware.reclaim,
         gpu_software_2d: cfg.display.gpu == GpuMode::Software2d,
         gpu_cache_key: Some(bundle.pipeline_cache_key()),
         gpu_shader_cache: vmlib::bundle::shader_cache_dir(&cfg.identity.uuid),
