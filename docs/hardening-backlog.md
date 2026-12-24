@@ -282,7 +282,9 @@ startup sweep that reaps sockets whose embedded pid is dead** — pids are recyc
 ### Control center: two-line list rows shift down after the window narrows
 Narrowing the list from 1100 to 1000 points drops the values and the "…" button about 8 points in
 rows with a second line (a machine that cannot start or be read). They stand centred when the list is
-built at that width. Next: what the stale height is in `view::list_row` when the columns change.
+built at that width. In one-line rows the "…" button alone can end about 4 points low after a resize
+(4 of 11, at 800, 860 and 1000 points); the next resize puts it right. Next: what the stale height is
+in `view::list_row` when the columns change.
 
 ### Control center: small things from the UI test plan
 - **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was
@@ -1398,6 +1400,15 @@ host-only page or the IPC) and never read it back from shared pages.
 one file), but a process that opens several render-node files gets 64 each, and the queue holds 256
 descriptors. Fix shape: a device-wide bound beside the per-file one, which needs a counter on
 `virtio_gpu_device` (the `0001` hook patch).
+
+### Two threads asking for fences at once trip a kernel warning
+`virtio_gpu_limina_fence_ioctl` puts a fence in `lf->pending` and drops `lf->lock` before
+`virtio_gpu_cmd_limina_fence` gives it a sequence number. Another thread's `limina_fence_track` then
+asks `dma_fence_is_signaled` of it, and virtio-gpu's `signaled` hook warns about a zero `seqno`
+(`WARNING: virtgpu_fence.c:48`, once a boot, 3 boots of 3 with Firefox playing video beside a
+canvas). The hook answers "not signaled" all the same, so the fence keeps its slot and nothing else
+goes wrong, but a guest with `panic_on_warn` would stop. Next: have `limina_fence_track` keep a fence
+it has not sent without asking it, and a guest test with two threads; it ships with the next payload.
 
 ### Reserved fields go unchecked, and the ioctl interface has no version
 The ring protocol is versioned: `limina_gpu_wire::VERSION` (5) is written by the producer and
