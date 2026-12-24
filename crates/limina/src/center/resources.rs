@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
 // Copyright © 2026 Gustavo Noronha Silva
 
-//! The Resources page: the memory and the CPU every machine took of the Mac over the last hour or
-//! day, stacked in one chart each on the same time axis, and a table of the same machines. The
+//! The Resources page: the memory and the CPU every machine took of the Mac over the last five
+//! minutes, hour or day, stacked in one chart each on the same time axis, and a table of the same machines. The
 //! figures come from `usage`; the controller decides when the page is built, and hands it a new
 //! [`Picture`] every second.
 
@@ -125,7 +125,9 @@ impl Page {
             Measure::Memory => &b.memory,
             Measure::Cpu => &b.cpu,
         };
-        let size = b.tip.say(&clock(picture.time(i)), picture.tip(i));
+        let size = b
+            .tip
+            .say(&moment(picture.time(i), picture.range), picture.tip(i));
         // Beside the line and never under the pointer: to its right, or its left where there is
         // no room.
         let line =
@@ -202,12 +204,20 @@ pub fn build(
 
 /// The page before anything has run.
 fn nothing(mtm: MainThreadMarker, range: Range) -> Retained<NSView> {
-    let title = view::label(mtm, "Nothing to show yet", 15.0, true);
+    let title = view::label(mtm, "Nothing to show", 15.0, true);
     let text = view::secondary(mtm, &format!("No machine ran {}.", range.in_words()), 13.0);
     let more = super::overview::wrapping(
         mtm,
-        "Start one, and its memory and CPU appear here. They are kept while this window is \
-         closed, too.",
+        match range {
+            Range::Day => {
+                "Start one, and its memory and CPU appear here. They are kept while this window is \
+                 closed, too."
+            }
+            Range::Minutes | Range::Hour => {
+                "Start one, and its memory and CPU appear here, or look further back with the \
+                 switch above."
+            }
+        },
         13.0,
     );
     more.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -363,19 +373,31 @@ fn table(mtm: MainThreadMarker, shape: &Shape) -> (Vec<Retained<NSView>>, Cells)
     (views, cells)
 }
 
-/// `time` as the user's clock writes it: "15:00", "3:00 PM".
-fn clock(time: i64) -> String {
-    thread_local! {
-        static FORMAT: Retained<NSDateFormatter> = {
-            let f = NSDateFormatter::new();
-            f.setLocalizedDateFormatFromTemplate(&NSString::from_str("jmm"));
-            f
-        };
-    }
-    FORMAT.with(|f| {
-        f.stringFromDate(&NSDate::dateWithTimeIntervalSince1970(time as f64))
+thread_local! {
+    /// The user's clock, to the minute and to the second.
+    static CLOCKS: [Retained<NSDateFormatter>; 2] = ["jmm", "jmmss"].map(|template| {
+        let f = NSDateFormatter::new();
+        f.setLocalizedDateFormatFromTemplate(&NSString::from_str(template));
+        f
+    });
+}
+
+fn write_time(time: i64, seconds: bool) -> String {
+    CLOCKS.with(|clocks| {
+        clocks[usize::from(seconds)]
+            .stringFromDate(&NSDate::dateWithTimeIntervalSince1970(time as f64))
             .to_string()
     })
+}
+
+/// `time` as the user's clock writes it: "15:00", "3:00 PM".
+fn clock(time: i64) -> String {
+    write_time(time, false)
+}
+
+/// The time of one point of the chart, as finely as the range tells them apart.
+fn moment(time: i64, range: Range) -> String {
+    write_time(time, range == Range::Minutes)
 }
 
 /// Seconds between local time and UTC at `time`.
@@ -626,15 +648,23 @@ impl Chart {
                 let at = |x: f64, v: f64| NSPoint::new(self.x(x), y(v));
                 let outline = NSBezierPath::new();
                 let seam = NSBezierPath::new();
+                let mut drawing = false;
                 for (k, e) in piece.iter().enumerate() {
                     let p = at(e.x, e.below);
                     if k == 0 {
                         outline.moveToPoint(p);
-                        seam.moveToPoint(p);
                     } else {
                         outline.lineToPoint(p);
-                        seam.lineToPoint(p);
                     }
+                    // Only along what is thick enough to spare it: the seam would hide a machine
+                    // that takes next to nothing.
+                    let thick = y(e.below) - y(e.above) >= 3.0;
+                    if thick && drawing {
+                        seam.lineToPoint(p);
+                    } else if thick {
+                        seam.moveToPoint(p);
+                    }
+                    drawing = thick;
                 }
                 for e in piece.iter().rev() {
                     outline.lineToPoint(at(e.x, e.above));

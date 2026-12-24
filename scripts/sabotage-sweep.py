@@ -57,6 +57,14 @@ TEST_ARGS = {
 # (name, file to edit, what to replace, what with, crate directory, witness)
 SABOTAGES = [
     (
+        'the usage chart moves on before there is something to draw there',
+        'crates/limina/src/center/usage.rs',
+        """return (now - 1).div_euclid(bucket) * bucket + bucket;""",
+        """return now.div_euclid(bucket) * bucket + bucket;""",
+        'crates/limina',
+        'center::usage::tests::the_chart_never_moves_ahead_of_what_it_shows',
+    ),
+    (
         'the time the Mac slept is counted as time a machine ran',
         'crates/limina/src/vmlib/usage.rs',
         """.abs() > CLOCK_SLACK_SECS""",

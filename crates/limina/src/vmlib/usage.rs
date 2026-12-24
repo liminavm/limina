@@ -8,7 +8,11 @@
 //! [`EVERY`] of running, `<when it ended, Unix seconds> <seconds covered> <MiB held, the highest>
 //! <CPU, thousandths of the Mac, the average>`. A stretch without lines is one the machine did
 //! not run in. Lines older than [`KEEP_SECS`] are dropped, so the file stays under 100 kB.
+//!
+//! The last few minutes are also kept reading by reading ([`Recent`]), in the supervisor's memory:
+//! the page's shortest view asks a running machine for them (`runtime_ctl`'s `recent`).
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +43,7 @@ pub struct Sample {
 }
 
 impl Sample {
-    fn line(&self) -> String {
+    pub fn line(&self) -> String {
         format!(
             "{} {} {} {}\n",
             self.at, self.secs, self.held_mib, self.cpu_permille
@@ -47,7 +51,7 @@ impl Sample {
     }
 
     /// `None` for anything but a whole line: one cut short by a crash, or a newer format's.
-    fn parse(line: &str) -> Option<Sample> {
+    pub fn parse(line: &str) -> Option<Sample> {
         let mut f = line.split(' ');
         let s = Sample {
             at: f.next()?.parse().ok()?,
@@ -68,6 +72,62 @@ pub fn load(path: &Path) -> Vec<Sample> {
     let mut all: Vec<Sample> = whole.lines().filter_map(Sample::parse).collect();
     all.sort_by_key(|s| s.at);
     all
+}
+
+/// How long [`Recent`] keeps a reading: the five minutes the page shows, and some to spare.
+const RECENT_SECS: i64 = 330;
+
+/// The last few minutes, a sample per reading.
+#[derive(Default)]
+pub struct Recent {
+    samples: VecDeque<Sample>,
+    /// When the last reading was, if the next follows on from it.
+    last: Option<i64>,
+}
+
+impl Recent {
+    pub const fn new() -> Self {
+        Recent {
+            samples: VecDeque::new(),
+            last: None,
+        }
+    }
+
+    /// As [`Recorder::note`].
+    pub fn note(&mut self, reading: Option<(Usage, Duration)>, now: i64) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|s| s.at <= now - RECENT_SECS || s.at > now)
+        {
+            self.samples.pop_front();
+        }
+        let Some((usage, took)) = reading else {
+            self.last = None;
+            return;
+        };
+        let took = took.as_secs_f64();
+        // Up to the reading before it by the clock, which is in whole seconds: rounding each
+        // reading's own time would leave a second between some of them that nothing covers.
+        let secs = self
+            .last
+            .map(|last| now - last)
+            .filter(|&s| (s as f64 - took).abs() <= CLOCK_SLACK_SECS)
+            .unwrap_or(took.round() as i64);
+        if secs > 0 {
+            self.samples.push_back(Sample {
+                at: now,
+                secs,
+                held_mib: usage.held_mib,
+                cpu_permille: usage.cpu_permille,
+            });
+        }
+        self.last = Some(now);
+    }
+
+    pub fn samples(&self) -> impl Iterator<Item = &Sample> {
+        self.samples.iter()
+    }
 }
 
 /// The stretch a line is being gathered over.
@@ -287,6 +347,32 @@ mod tests {
         assert!(all.len() < MAX_LINES);
         let span = all.last().unwrap().at - all[0].at;
         assert!(span >= 24 * 3600, "a whole day is kept: {span}");
+    }
+
+    /// Readings a little over two seconds apart land on whole seconds two or three apart; the
+    /// samples cover all of it, each second once.
+    #[test]
+    fn the_recent_readings_leave_no_second_out() {
+        let mut r = Recent::new();
+        let mut at = 1000;
+        for i in 0..400 {
+            at += if i % 7 == 0 { 3 } else { 2 };
+            r.note(
+                reading(100, 5, 0).map(|(u, _)| (u, Duration::from_millis(2140))),
+                at,
+            );
+        }
+        let all: Vec<Sample> = r.samples().copied().collect();
+        for w in all.windows(2) {
+            assert_eq!(w[0].at, w[1].at - w[1].secs);
+        }
+        let span = at - (all[0].at - all[0].secs);
+        assert!((300..=335).contains(&span), "{span}");
+        // A pause belongs to no sample, and neither does a sleep.
+        r.note(None, at + 2);
+        r.note(reading(100, 5, 2), at + 60);
+        r.note(reading(100, 5, 2), at + 9000);
+        assert_eq!(r.samples().map(|s| s.secs).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

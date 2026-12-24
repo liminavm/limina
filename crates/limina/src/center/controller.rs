@@ -17,8 +17,8 @@
 //! and the main menu's Machine menu, which act on the card clicked or on the selection; a
 //! sender's `tag` is the row index, -1 for "the selection".
 //!
-//! The sidebar's Resources item shows what the machines took of the Mac over the last hour or day
-//! instead (`resources`). What the body shows is one [`Page`]; its title, the sidebar's mark, the
+//! The sidebar's Resources item shows what the machines took of the Mac over the last five
+//! minutes, hour or day instead (`resources`). What the body shows is one [`Page`]; its title, the sidebar's mark, the
 //! toolbar and Escape follow from it.
 //!
 //! Lifecycle affordances: Shut Down asks for the graceful ladder, and while it runs the card's
@@ -92,7 +92,7 @@ const TWO_COLUMNS_FROM: f64 = 720.0;
 const NEW_ID: &str = "LiminaNewMachine";
 const MODE_ID: &str = "LiminaViewMode";
 const FIND_ID: &str = "LiminaFindMachine";
-/// And the Resources page's Last Hour/Last Day switch, in their place.
+/// And the Resources page's 5 Minutes/Hour/Day switch, in their place.
 const RANGE_ID: &str = "LiminaUsageRange";
 
 /// Where the view mode and the menu-bar icon's switch are kept between launches.
@@ -596,11 +596,10 @@ define_class!(
 
         #[unsafe(method(rangeChanged:))]
         fn range_changed(&self, sender: &NSSegmentedControl) {
-            self.ivars().range.set(if sender.selectedSegment() == 0 {
-                usage::Range::Hour
-            } else {
-                usage::Range::Day
-            });
+            let picked = usize::try_from(sender.selectedSegment()).unwrap_or(0);
+            if let Some((range, _)) = usage::Range::ALL.get(picked) {
+                self.ivars().range.set(*range);
+            }
             self.update_resources(&self.ivars().rows.borrow().clone());
         }
 
@@ -699,7 +698,7 @@ impl CenterController {
             *self.ivars().mode_switch.borrow_mut() = Some(switch);
             item
         } else if id == RANGE_ID {
-            let labels = ["Last Hour", "Last Day"].map(NSString::from_str);
+            let labels = usage::Range::ALL.map(|(_, name)| NSString::from_str(name));
             // SAFETY: standard target/action wiring; the controller outlives the toolbar.
             let switch = unsafe {
                 NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
@@ -710,7 +709,9 @@ impl CenterController {
                     mtm,
                 )
             };
-            switch.setSelectedSegment(isize::from(self.ivars().range.get() == usage::Range::Day));
+            let range = self.ivars().range.get();
+            let shown = usage::Range::ALL.iter().position(|(r, _)| *r == range);
+            switch.setSelectedSegment(shown.unwrap_or(0) as isize);
             let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
             item.setLabel(&NSString::from_str("Time Shown"));
             item.setView(Some(&switch));
@@ -871,7 +872,7 @@ impl CenterController {
             resources_slot: RefCell::new(None),
             overview: RefCell::new(None),
             resources: RefCell::new(None),
-            range: Cell::new(usage::Range::Day),
+            range: Cell::new(usage::Range::Minutes),
             escape: RefCell::new(None),
         });
         // SAFETY: NSObject's init signature.

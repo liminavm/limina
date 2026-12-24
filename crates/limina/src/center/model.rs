@@ -56,8 +56,8 @@ pub struct VmRow {
     pub since: Option<i64>,
     /// What it costs the Mac, as its supervisor last reported. `None` without a report.
     pub usage: Option<crate::runtime_ctl::Usage>,
-    /// What it cost over the last day; `None` unless the Resources page wants it.
-    pub history: Option<std::sync::Arc<Vec<crate::vmlib::usage::Sample>>>,
+    /// What it has cost so far; `None` unless the Resources page wants it.
+    pub history: Option<live::History>,
     /// The picture its card shows: the last frame it presented, saved at suspend.
     pub thumbnail: Option<std::path::PathBuf>,
     /// Its colour, an index into [`crate::vmlib::colour::PALETTE`]: the one its definition keeps,
@@ -144,7 +144,7 @@ pub fn snapshot() -> Vec<VmRow> {
                 state.pid().and_then(live::picture)
             };
             let usage = live.as_ref().and_then(|i| i.usage);
-            let history = live::history(b.usage_history());
+            let history = live::history(b.usage_history(), state.pid());
             match b.load() {
                 Ok(cfg) => {
                     let created = cfg.identity.created.clone();

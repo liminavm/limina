@@ -42,6 +42,10 @@
 //! report; it fails with the reason when there is no frame (a headless run, a window not yet
 //! up). The control center asks for one every few seconds while it shows the VM's card.
 //!
+//! `recent` answers with the usage of the last five minutes, a line per sample taken, as
+//! `vmlib::usage` writes them (`<when> <seconds covered> <MiB held> <CPU in thousandths>`). The
+//! control center's Resources page asks for it every second while it is on screen.
+//!
 //! `show` brings the VM's window to the front and answers the report; a run without a window
 //! refuses it. The control center asks for it because macOS lets it bring another process's window
 //! forward only while it is the active application, which choosing from its menu-bar icon does not
@@ -129,6 +133,9 @@ static DISK: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Where the sampler keeps a managed VM's last day of usage.
 static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The sampler's last few minutes.
+static RECENT: Mutex<crate::vmlib::usage::Recent> = Mutex::new(crate::vmlib::usage::Recent::new());
+
 /// What the VM costs the Mac, as the sampler last saw it.
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 
@@ -163,6 +170,8 @@ pub enum Request {
     Picture,
     /// Bring the VM's window in front of every other application's.
     Show,
+    /// Report the last minutes' usage samples (the control center's Resources page).
+    Recent,
 }
 
 /// A side a `--net-auto` NIC can be on.
@@ -202,6 +211,7 @@ impl Request {
             Some("reset") => Request::Reset,
             Some("picture") => Request::Picture,
             Some("show") => Request::Show,
+            Some("recent") => Request::Recent,
             Some("net-switch") => {
                 Request::NetSwitch(words.next().ok_or("net-switch needs a side")?.parse()?)
             }
@@ -230,6 +240,7 @@ impl Request {
             Request::NetSwitch(side) => format!("net-switch {}", side.word()),
             Request::Picture => "picture".into(),
             Request::Show => "show".into(),
+            Request::Recent => "recent".into(),
         }
     }
 }
@@ -587,12 +598,13 @@ pub fn sample_usage() {
                 if usage.is_none() {
                     last = None;
                 }
-                if let Some(history) = &mut history {
+                // A worker's first sample has no CPU figure yet, so it is not one to keep.
+                if usage.is_none() || took.is_some() {
                     let wall = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs() as i64);
-                    // Before any of it is known there is nothing to end either.
-                    if usage.is_none() || took.is_some() {
+                    lock(&RECENT).note(usage.zip(took), wall);
+                    if let Some(history) = &mut history {
                         history.note(usage.zip(took), wall);
                     }
                 }
@@ -681,6 +693,10 @@ fn handle(req: Request) -> Result<Vec<String>, String> {
         Request::Reset => reset(),
         Request::NetSwitch(side) => net_switch(side),
         Request::Info | Request::Watch => Ok(report()),
+        Request::Recent => Ok(lock(&RECENT)
+            .samples()
+            .map(|s| s.line().trim_end().to_string())
+            .collect()),
         Request::Picture => {
             crate::window::still::picture(&picture_path(std::process::id()), PICTURE_WIDTH)?;
             Ok(report())
@@ -1000,6 +1016,23 @@ pub fn request(pid: u32, req: Request) -> Result<Info> {
     ask(&connect(pid)?, req)
 }
 
+/// The last minutes' usage samples of the supervisor with this pid, oldest first.
+pub fn recent(pid: u32) -> Result<Vec<crate::vmlib::usage::Sample>> {
+    recent_on(&connect(pid)?)
+}
+
+fn recent_on(stream: &UnixStream) -> Result<Vec<crate::vmlib::usage::Sample>> {
+    let mut to = stream;
+    to.write_all(format!("{}\n", Request::Recent.to_line()).as_bytes())
+        .context("sending the request")?;
+    let lines = wire::read_answer(&mut BufReader::new(stream))
+        .map_err(|why| anyhow::anyhow!("recent: {why}"))?;
+    Ok(lines
+        .iter()
+        .filter_map(|l| crate::vmlib::usage::Sample::parse(l))
+        .collect())
+}
+
 /// Follow the supervisor with this pid: `on_change` gets its state now and after every change,
 /// until the supervisor exits (`Ok`) or the link fails.
 pub fn watch(pid: u32, on_change: impl FnMut(Info)) -> Result<()> {
@@ -1061,9 +1094,31 @@ pub(crate) mod tests {
             Request::Reset,
             Request::Picture,
             Request::Show,
+            Request::Recent,
         ] {
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }
+    }
+
+    /// Five minutes of readings go over the socket whole.
+    #[test]
+    fn the_recent_readings_reach_the_page() {
+        let usage = Usage {
+            held_mib: 4096,
+            in_use_mib: None,
+            cpu_permille: 125,
+        };
+        let sent: Vec<_> = {
+            let mut recent = lock(&RECENT);
+            for i in 1..=150 {
+                recent.note(Some((usage, Duration::from_secs(2))), 1_800_000_000 + 2 * i);
+            }
+            recent.samples().copied().collect()
+        };
+        assert_eq!(sent.len(), 150);
+        let (client, server) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || serve_client(server));
+        assert_eq!(recent_on(&client).unwrap(), sent);
     }
 
     #[test]

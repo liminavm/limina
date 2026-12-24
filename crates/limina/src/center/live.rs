@@ -12,7 +12,7 @@
 //! looks at the file the last answer left.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -141,6 +141,15 @@ pub fn picture(pid: i32) -> Option<PathBuf> {
     Some(runtime_ctl::picture_path(pid as u32)).filter(|p| p.is_file())
 }
 
+/// What a machine cost the Mac.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// Over the last day, half a minute to a sample.
+    pub day: Arc<Vec<Sample>>,
+    /// Over its last minutes of running, a sample per reading.
+    pub recent: Arc<Vec<Sample>>,
+}
+
 /// Whether the Resources page is on screen, so the machines' usage histories are wanted.
 static HISTORIES_WANTED: AtomicBool = AtomicBool::new(false);
 
@@ -152,11 +161,72 @@ pub fn want_histories(on: bool) {
 type Read = (Option<std::time::SystemTime>, u64, Arc<Vec<Sample>>);
 static HISTORIES: Mutex<Option<HashMap<PathBuf, Read>>> = Mutex::new(None);
 
-/// The usage history at `path`, read again only when it has changed. `None` while nobody wants it.
-pub fn history(path: PathBuf) -> Option<Arc<Vec<Sample>>> {
+/// Each machine's last minutes, by its history's path, as its supervisor last told them. Kept
+/// when it stops, so that its last moments do not turn coarse on screen.
+static RECENT: Mutex<Option<HashMap<PathBuf, Arc<Vec<Sample>>>>> = Mutex::new(None);
+
+/// The supervisors that have been asked for them and have not answered.
+static RECENT_ASKED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// How long a snapshot waits for one's answer, which takes a millisecond. One that is stuck costs
+/// one snapshot this; it is not asked again until it has answered.
+const RECENT_PATIENCE: Duration = Duration::from_millis(300);
+
+/// What the machine whose history is at `path` cost, by its file and, running, by its supervisor
+/// `pid`. `None` while nobody wants it. Not on the main thread.
+pub fn history(path: PathBuf, pid: Option<i32>) -> Option<History> {
     if !HISTORIES_WANTED.load(Ordering::Relaxed) {
         return None;
     }
+    if let Some(pid) = pid {
+        ask_recent(&path, pid);
+    }
+    let recent = RECENT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|all| all.get(&path).cloned())
+        .unwrap_or_default();
+    Some(History {
+        day: read_history(path),
+        recent,
+    })
+}
+
+fn ask_recent(path: &Path, pid: i32) {
+    let asked = || RECENT_ASKED.lock().unwrap_or_else(|p| p.into_inner());
+    if asked().contains(&pid) {
+        return;
+    }
+    asked().push(pid);
+    let (done, answered) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name(format!("center-recent-{pid}"))
+        .spawn(move || {
+            match runtime_ctl::recent(pid as u32) {
+                Ok(samples) => {
+                    RECENT
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_or_insert_with(HashMap::new)
+                        .insert(path, Arc::new(samples));
+                }
+                // One started by an older Limina does not know the request.
+                Err(e) => log::debug!("control center: no readings from supervisor {pid}: {e:#}"),
+            }
+            asked().retain(|p| *p != pid);
+            let _ = done.send(());
+        });
+    if spawned.is_err() {
+        asked().retain(|p| *p != pid);
+        return;
+    }
+    let _ = answered.recv_timeout(RECENT_PATIENCE);
+}
+
+/// The file at `path`, read again only when it has changed.
+fn read_history(path: PathBuf) -> Arc<Vec<Sample>> {
     let (written, len) =
         std::fs::metadata(&path).map_or((None, 0), |m| (m.modified().ok(), m.len()));
     let mut guard = HISTORIES.lock().unwrap_or_else(|p| p.into_inner());
@@ -164,11 +234,11 @@ pub fn history(path: PathBuf) -> Option<Arc<Vec<Sample>>> {
     if let Some((w, l, samples)) = all.get(&path)
         && (*w, *l) == (written, len)
     {
-        return Some(samples.clone());
+        return samples.clone();
     }
     let samples = Arc::new(crate::vmlib::usage::load(&path));
     all.insert(path, (written, len, samples.clone()));
-    Some(samples)
+    samples
 }
 
 fn alive(pid: i32) -> bool {

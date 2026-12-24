@@ -197,8 +197,13 @@ the machine to the Trash from its details goes back too.
 **A11. Resources.** The sidebar's Resources item (or ⌘2) shows what the machines took of the Mac:
 a Memory chart (0 to the Mac's memory) and a CPU chart (0 to 100%) with the machines stacked in
 their colours on one time axis, and a By machine table. The title is Resources, the sidebar marks
-Resources, and the toolbar holds only a Last Hour/Last Day switch. A library whose machines have
-not run in the range says "Nothing to show yet" instead, whole at the narrowest window.
+Resources, and the toolbar holds only a switch: Last 5 Minutes (what a fresh center starts with),
+Last Hour and Last Day. A library whose machines have not run in the range says "Nothing to show"
+instead, whole at the narrowest window.
+- *Five minutes.* With a machine running, the chart moves every couple of seconds, and a CPU kept
+  busy for five seconds is a narrow peak a few seconds later. The chart reaches its right edge at
+  every step: it never moves first and fills in after (compare captures a second apart). Close the center and open it again:
+  the five minutes are there at once. The pointer's box gives the time to the second.
 - *The record.* Boot a machine, keep one of its CPUs busy for a minute, and read its bundle's
   `run/usage`: a line each 30 seconds (when, seconds covered, MiB held, thousandths of the Mac's
   CPU), agreeing with its card's figures. The page shows the machine from the first seconds. Suspend

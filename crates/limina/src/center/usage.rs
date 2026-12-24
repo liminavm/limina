@@ -6,23 +6,33 @@
 //! and tested; `resources` draws it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use super::cards;
+use super::live::History;
 use super::model::VmRow;
 use crate::vmlib::usage::{EVERY, Sample};
 
 /// How far back the page looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Range {
+    Minutes,
     Hour,
     Day,
 }
 
 impl Range {
+    /// All of them, as the switch has them, and their names there.
+    pub const ALL: [(Range, &str); 3] = [
+        (Range::Minutes, "Last 5 Minutes"),
+        (Range::Hour, "Last Hour"),
+        (Range::Day, "Last Day"),
+    ];
+
     /// The time one point of the chart stands for, seconds.
     pub fn bucket(self) -> i64 {
         match self {
+            // As often as the supervisor takes a reading (`runtime_ctl::USAGE_EVERY`).
+            Range::Minutes => 2,
             Range::Hour => 30,
             Range::Day => 300,
         }
@@ -30,6 +40,7 @@ impl Range {
 
     fn buckets(self) -> usize {
         match self {
+            Range::Minutes => 150,
             Range::Hour => 120,
             Range::Day => 288,
         }
@@ -38,6 +49,7 @@ impl Range {
     /// "over the last day"
     pub fn words(self) -> &'static str {
         match self {
+            Range::Minutes => "over the last 5 minutes",
             Range::Hour => "over the last hour",
             Range::Day => "over the last day",
         }
@@ -46,6 +58,7 @@ impl Range {
     /// "in the last day"
     pub fn in_words(self) -> &'static str {
         match self {
+            Range::Minutes => "in the last 5 minutes",
             Range::Hour => "in the last hour",
             Range::Day => "in the last day",
         }
@@ -54,6 +67,7 @@ impl Range {
     /// Between two labels of the time axis, seconds.
     pub fn label_every(self) -> i64 {
         match self {
+            Range::Minutes => 60,
             Range::Hour => 10 * 60,
             Range::Day => 3 * 3600,
         }
@@ -124,11 +138,11 @@ pub fn picture(rows: &[VmRow], range: Range, now: i64, total_mib: u64) -> Option
     // instead of being averaged anew each second.
     let bucket = range.bucket();
     let n = range.buckets();
-    let to = (now.div_euclid(bucket) + 1) * bucket;
+    let to = end(rows, range, now);
     let from = to - n as i64 * bucket;
     let machines = rows
         .iter()
-        .filter_map(|row| machine(row, from, bucket, n, now))
+        .filter_map(|row| machine(row, range, from, to, now))
         .collect();
     Some(Picture {
         range,
@@ -138,22 +152,64 @@ pub fn picture(rows: &[VmRow], range: Range, now: i64, total_mib: u64) -> Option
     })
 }
 
-fn machine(row: &VmRow, from: i64, bucket: i64, n: usize, now: i64) -> Option<Machine> {
+/// How long a running machine's next reading is waited for before the chart goes on without it.
+const READING_LATE_SECS: i64 = 6;
+
+/// Where the chart ends: always at a bucket there is something to draw in, so that it moves and
+/// fills in the same step.
+///
+/// The longer views end with the bucket `now` is in, which fills as it passes. The shortest ends
+/// with the last bucket that every running machine's readings cover, so it moves when they come
+/// and no point changes once it is drawn.
+fn end(rows: &[VmRow], range: Range, now: i64) -> i64 {
+    let bucket = range.bucket();
+    if range != Range::Minutes {
+        // Not the bucket that only begins now: nothing is known of it yet.
+        return (now - 1).div_euclid(bucket) * bucket + bucket;
+    }
+    rows.iter()
+        .filter(|r| r.state.has_guest())
+        .filter_map(|r| Some(r.history.as_ref()?.recent.last()?.at))
+        // One started by an older Limina has none, and a stuck one's grow old.
+        .filter(|at| (now - READING_LATE_SECS..=now).contains(at))
+        .min()
+        .unwrap_or(now)
+        .div_euclid(bucket)
+        * bucket
+}
+
+/// The samples a view of `range` is drawn from. The shortest takes every reading there is, and the
+/// file's half minutes for what ran before the first of them.
+fn samples(history: &History, range: Range) -> Vec<Sample> {
+    let day = history.day.iter().copied();
+    if range != Range::Minutes {
+        return day.collect();
+    }
+    let from = history.recent.first().map_or(i64::MAX, |s| s.at - s.secs);
+    day.filter(|s| s.at <= from)
+        .chain(history.recent.iter().copied())
+        .collect()
+}
+
+fn machine(row: &VmRow, range: Range, from: i64, to: i64, now: i64) -> Option<Machine> {
+    let (bucket, n) = (range.bucket(), range.buckets());
     let usage = row.usage.filter(|_| row.state.has_guest());
-    let history: &Arc<Vec<Sample>> = row.history.as_ref()?;
-    // The file is half a minute behind; its supervisor's last report stands for the rest.
+    let mut history = samples(row.history.as_ref()?, range);
+    history.retain(|s| s.at <= now);
+    // They can be half a minute behind; its supervisor's last report stands for the rest.
+    let upto = to.min(now);
     let newest = history.last().map_or(0, |s| s.at);
-    let live = usage.map(|u| Sample {
-        at: now,
-        secs: (now - newest).clamp(1, EVERY.as_secs() as i64),
+    let live = usage.filter(|_| newest < upto).map(|u| Sample {
+        at: upto,
+        secs: (upto - newest).clamp(1, EVERY.as_secs() as i64),
         held_mib: u.held_mib,
         cpu_permille: u.cpu_permille,
     });
     // Per bucket: seconds, and memory and CPU times seconds.
     let mut sums = vec![(0i64, 0.0f64, 0.0f64); n];
     let (mut ran, mut cpu, mut highest) = (0i64, 0.0f64, 0u64);
-    for s in history.iter().filter(|s| s.at <= now).chain(live.iter()) {
-        let in_range = overlap(s, from, now);
+    for s in history.iter().chain(live.iter()) {
+        let in_range = overlap(s, from, upto);
         if in_range == 0 {
             continue;
         }
@@ -161,7 +217,7 @@ fn machine(row: &VmRow, from: i64, bucket: i64, n: usize, now: i64) -> Option<Ma
         cpu += f64::from(s.cpu_permille) * in_range as f64;
         highest = highest.max(s.held_mib);
         let first = (s.at - s.secs).max(from) - from;
-        let last = s.at.min(now) - 1 - from;
+        let last = s.at.min(upto) - 1 - from;
         for i in first / bucket..=(last / bucket).min(n as i64 - 1) {
             let start = from + i * bucket;
             let secs = overlap(s, start, start + bucket);
@@ -415,9 +471,9 @@ pub fn table_row(m: &Machine) -> [String; 5] {
     ]
 }
 
-/// "12 h 55 min", "40 min", "under 1 min".
+/// "12 h 55 min", "40 min", "under 1 min", to the nearest minute.
 fn duration(secs: i64) -> String {
-    let mins = secs / 60;
+    let mins = (secs + 30) / 60;
     match (mins / 60, mins % 60) {
         (0, 0) => "under 1 min".into(),
         (0, m) => format!("{m} min"),
@@ -428,12 +484,14 @@ fn duration(secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::runtime_ctl::Usage;
     use crate::vmlib::bundle::VmBundle;
     use crate::vmlib::runtime::MachineState;
 
-    /// On a bucket's edge, for both ranges.
+    /// On a bucket's edge, for every range.
     const NOW: i64 = 1_800_000_000;
 
     /// A machine that ran from `from` to `to` seconds before [`NOW`], holding `held` MiB.
@@ -454,7 +512,10 @@ mod tests {
         VmRow {
             bundle: VmBundle::new(format!("/lib/{name}.liminavm")),
             name: name.into(),
-            history: Some(Arc::new(samples)),
+            history: Some(History {
+                day: Arc::new(samples),
+                recent: Arc::default(),
+            }),
             ..VmRow::for_test()
         }
     }
@@ -517,6 +578,104 @@ mod tests {
         let m = &day(&[up(ran("On", 1024, 100, &[(3600, 10)]))]).machines[0];
         assert_eq!(m.highest_mib, 2048);
         assert!((3585..=3600).contains(&m.ran_secs), "{}", m.ran_secs);
+    }
+
+    /// The five-minute view has a point for every reading, none twice for being in the file too,
+    /// and the file's own for a run that ended before these readings began.
+    #[test]
+    fn the_shortest_view_shows_every_reading() {
+        let mut row = ran("A", 1000, 100, &[(280, 220), (120, 0)]);
+        let recent = (1..=60)
+            .map(|i| Sample {
+                at: NOW - 120 + 2 * i,
+                secs: 2,
+                held_mib: 2000,
+                cpu_permille: if i == 30 { 900 } else { 0 },
+            })
+            .collect();
+        row.history.as_mut().unwrap().recent = Arc::new(recent);
+        let rows = [row];
+        let p = picture(&rows, Range::Minutes, NOW, 32 * 1024).unwrap();
+        let m = &p.machines[0];
+        assert_eq!(m.ran_secs, 60 + 120);
+        let shown: Vec<f64> = m.points.iter().flatten().map(|p| p.held_mib).collect();
+        assert_eq!(shown.len(), 30 + 60);
+        assert_eq!((shown[0], shown[89]), (1000.0, 2000.0));
+        let spikes = m
+            .points
+            .iter()
+            .flatten()
+            .filter(|p| p.cpu_permille == 900.0);
+        assert_eq!(spikes.count(), 1);
+        // The longer views stay with the file.
+        assert_eq!(day(&rows).machines[0].highest_mib, 1000);
+    }
+
+    /// Second by second, with two machines read at different moments: the chart reaches its right
+    /// edge for both of them every time it is drawn, so it never shifts first and fills in later.
+    /// In the five-minute view a point, once drawn, also keeps its height.
+    #[test]
+    fn the_chart_never_moves_ahead_of_what_it_shows() {
+        for range in [Range::Minutes, Range::Hour, Range::Day] {
+            let mut drawn = std::collections::HashMap::new();
+            for now in NOW..NOW + 700 {
+                let rows = [0, 1].map(|m| {
+                    // Every 2.1 seconds or so, and told to the page up to a second late.
+                    let at = |i: i64| NOW - 360 + (i * 21 + 7 * m) / 10;
+                    let recent: Vec<Sample> = (1..)
+                        .map(|i| Sample {
+                            at: at(i),
+                            secs: at(i) - at(i - 1),
+                            held_mib: 1000 + 100 * (i as u64 % 7),
+                            cpu_permille: 0,
+                        })
+                        .take_while(|s| s.at < now)
+                        .collect();
+                    let mut row = ran("M", 1000, 0, &[(7200, 0)]);
+                    let history = row.history.as_mut().unwrap();
+                    let mut day = (*history.day).clone();
+                    day.extend(
+                        (1..)
+                            .map(|i| Sample {
+                                at: NOW + 31 * i,
+                                secs: 31,
+                                ..day[0]
+                            })
+                            .take_while(|s| s.at < now)
+                            .collect::<Vec<_>>(),
+                    );
+                    history.day = Arc::new(day);
+                    row.state = MachineState::Running { pid: 1 };
+                    row.usage = Some(Usage {
+                        held_mib: recent.last().unwrap().held_mib,
+                        in_use_mib: None,
+                        cpu_permille: 0,
+                    });
+                    history_set(&mut row, recent);
+                    row
+                });
+                let p = picture(&rows, range, now, 32 * 1024).unwrap();
+                for (m, machine) in p.machines.iter().enumerate() {
+                    assert!(
+                        machine.points.last().unwrap().is_some(),
+                        "{range:?}: nothing at the edge at {}",
+                        now - NOW
+                    );
+                    if range == Range::Minutes {
+                        for (i, point) in machine.points.iter().enumerate() {
+                            let was = drawn.entry((m, p.time(i))).or_insert(*point);
+                            assert_eq!(was, point, "{} at {}", p.time(i) - NOW, now - NOW);
+                        }
+                        // And it is not far behind either.
+                        assert!(now - p.time(p.buckets() - 1) <= 7);
+                    }
+                }
+            }
+        }
+    }
+
+    fn history_set(row: &mut VmRow, recent: Vec<Sample>) {
+        row.history.as_mut().unwrap().recent = Arc::new(recent);
     }
 
     /// Suspended in its window a machine has a supervisor and no guest: it holds nothing.
@@ -612,7 +771,7 @@ mod tests {
 
     #[test]
     fn durations_read_as_a_person_says_them() {
-        let said = [59, 60, 2400, 3600, 46500].map(duration);
+        let said = [29, 59, 2400, 3585, 46500].map(duration);
         assert_eq!(
             said,
             ["under 1 min", "1 min", "40 min", "1 h", "12 h 55 min"]
