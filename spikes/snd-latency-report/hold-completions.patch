@@ -1,0 +1,112 @@
+From 3a4c905441a1ca97cb4d0c73cb198592178ee508 Mon Sep 17 00:00:00 2001
+From: Gustavo Noronha Silva <gustavo@noronha.dev.br>
+Date: Thu, 24 Dec 2026 17:17:20 -0300
+Subject: [PATCH] EXPERIMENT, not for merging: LIMINA_SND_HOLD completes tx
+ buffers late
+
+---
+ src/devices/src/virtio/snd/audio_macos.rs |  6 ++++
+ src/devices/src/virtio/snd/worker.rs      | 35 +++++++++++++++++++++--
+ 2 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/src/devices/src/virtio/snd/audio_macos.rs b/src/devices/src/virtio/snd/audio_macos.rs
+index de15b056..82c91c04 100644
+--- a/src/devices/src/virtio/snd/audio_macos.rs
++++ b/src/devices/src/virtio/snd/audio_macos.rs
+@@ -360,6 +360,8 @@ struct AudioShared {
+     /// and completes the corresponding tx descriptors.
+     completion_evt: Arc<EventFd>,
+     channels: usize,
++    /// EXPERIMENT: kick on every callback, so held completions fall due during an underrun too.
++    kick_always: bool,
+     /// `LIMINA_SND_TAP`.
+     tap: Option<Arc<super::tap_macos::Tap>>,
+ }
+@@ -398,6 +400,9 @@ extern "C" fn render(
+         // SAFETY: the stamp is the one CoreAudio passed this callback.
+         unsafe { tap.note(in_time_stamp, shared.channels, got, out) };
+     }
++    if got == 0 && shared.kick_always {
++        let _ = shared.completion_evt.write(1);
++    }
+     if got > 0 {
+         shared
+             .frames_consumed
+@@ -434,6 +439,7 @@ impl OutputStream {
+             frames_consumed: AtomicU64::new(0),
+             completion_evt,
+             channels,
++            kick_always: std::env::var_os("LIMINA_SND_HOLD").is_some(),
+             tap: super::tap_macos::get(),
+         });
+ 
+diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
+index a15db199..fd7d2f7a 100644
+--- a/src/devices/src/virtio/snd/worker.rs
++++ b/src/devices/src/virtio/snd/worker.rs
+@@ -84,6 +84,9 @@ pub(crate) struct SndWorker {
+     /// frame count at which it becomes complete (paced by real playback).
+     #[cfg(target_os = "macos")]
+     in_flight: std::collections::VecDeque<(u16, u64)>,
++    /// EXPERIMENT (`LIMINA_SND_HOLD=latency|<ms>`): what was consumed, and when to say so.
++    #[cfg(target_os = "macos")]
++    held: std::collections::VecDeque<(std::time::Instant, u64)>,
+     /// Total frames handed to the sink since the last PREPARE.
+     #[cfg(target_os = "macos")]
+     submitted: u64,
+@@ -142,6 +145,8 @@ impl SndWorker {
+             #[cfg(target_os = "macos")]
+             in_flight: std::collections::VecDeque::new(),
+             #[cfg(target_os = "macos")]
++            held: Default::default(),
++            #[cfg(target_os = "macos")]
+             submitted: 0,
+             #[cfg(target_os = "macos")]
+             host_latency_frames: 0,
+@@ -634,7 +639,11 @@ impl SndWorker {
+         if let Ok(mut writer) = Writer::new(mem, head.clone()) {
+             let _ = writer.write_obj(VirtioSndPcmStatus {
+                 status: VIRTIO_SND_S_OK,
+-                latency_bytes: self.host_latency_frames.saturating_mul(bpf as u32),
++                latency_bytes: if std::env::var_os("LIMINA_SND_HOLD").is_some() {
++                    0
++                } else {
++                    self.host_latency_frames.saturating_mul(bpf as u32)
++                },
+             });
+         }
+         frames
+@@ -690,7 +699,29 @@ impl SndWorker {
+             Some(a) => a.frames_consumed(),
+             None => return false,
+         };
+-        self.complete_up_to(consumed)
++        let Ok(hold) = std::env::var("LIMINA_SND_HOLD") else {
++            return self.complete_up_to(consumed);
++        };
++        let hold = match hold.parse::<u64>() {
++            Ok(ms) => std::time::Duration::from_millis(ms),
++            Err(_) => std::time::Duration::from_micros(
++                u64::from(self.host_latency_frames) * 1_000_000 / 48_000,
++            ),
++        };
++        let now = std::time::Instant::now();
++        if self.held.back().is_some_and(|&(_, c)| c > consumed) {
++            self.held.clear(); // a new PREPARE
++        }
++        self.held.push_back((now + hold, consumed));
++        let mut due = 0;
++        while let Some(&(at, c)) = self.held.front() {
++            if at > now {
++                break;
++            }
++            due = c;
++            self.held.pop_front();
++        }
++        self.complete_up_to(due)
+     }
+ 
+     /// Complete all in-flight tx descriptors with end-frame <= `consumed`.
+-- 
+2.54.0 (Apple Git-157)
+

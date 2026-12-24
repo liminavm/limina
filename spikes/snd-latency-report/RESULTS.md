@@ -67,3 +67,24 @@ grep -E '^delay|^hw_ptr|^appl_ptr' /proc/asound/card0/pcm0p/sub0/status
 `delay - (appl_ptr - hw_ptr)` is the frames the device claims to hold. It must equal the
 figure the worker logs as `snd: host output latency N frames`. It was 0 on every sample
 before the fix and 1346 on every sample after.
+
+## PipeWire never asks for it
+
+`alsa-pcm.c` calls `snd_pcm_avail` and never `snd_pcm_delay`, for every ALSA card, in 1.6.11 and on
+master (2026-12-24). PulseAudio did ask, and its function for it (`pa_alsa_safe_delay`) is still in
+PipeWire's tree with no caller. Bluetooth sinks of the guest's own and the JACK tunnel do count the
+device's delay; FireWire gets an estimate.
+
+## Holding completions back instead does not work
+
+`hold-completions.patch` completes each tx buffer one output delay late, so that `hw_ptr` is what is
+heard and the delay sits in the queue PipeWire does count. Measured 2026-12-24, PipeWire 1.6.12:
+
+| held | Firefox: sound late, settled | silence | Chromium: silence |
+|---|---|---|---|
+| nothing | 42 ms | 0 % | 0 % |
+| 28 ms (the speakers) | 9 ms | 0 % | 4.7 %, 116 gaps in 29 s |
+| 187 ms (a headset) | none to measure | 60 % | 72 % |
+
+PipeWire keeps its queue at a fixed fill, a period or two; what the device holds comes out of that.
+The guest driver's whole buffer is 8192 frames, 171 ms, less than the headset's delay.
