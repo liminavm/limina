@@ -1,0 +1,298 @@
+From 706c9991f0e6f9c9a91689076d88005c86aeaf92 Mon Sep 17 00:00:00 2001
+From: Gustavo Noronha Silva <gustavo@noronha.dev.br>
+Date: Thu, 24 Dec 2026 17:36:58 -0300
+Subject: [PATCH] alsa: add the delay reported by the driver to the latency
+
+snd_pcm_delay() is made of the samples in the ringbuffer, which we account
+for, and of what the driver knows to come after them (runtime->delay): USB
+transfers in flight, a DSP or, for virtio-snd, the whole output of the host.
+We only ever ask for the avail, so that second part is lost and clients
+think that their samples are heard sooner than they are.
+
+In a virtual machine on a host that plays to a Bluetooth headset it is
+about 190ms. Firefox and Chromium showed the video that much too early, with
+the driver delay correctly set in /proc/asound. With this patch they are
+within 20ms.
+
+Read it with snd_pcm_avail_delay() every 100ms while the device runs, take
+the median of 5, and when that moves by 2ms or more, add it to the internal
+latency of the node, next to the ProcessLatency. That is reported in the
+Latency of the port and in the delay of the clock.
+
+FireWire is left out because its latency is already estimated from the
+buffer size. api.alsa.driver-delay = false disables it.
+---
+ doc/dox/config/pipewire-props.7.md |  4 ++
+ spa/plugins/alsa/alsa-pcm-sink.c   |  7 ++-
+ spa/plugins/alsa/alsa-pcm-source.c |  7 ++-
+ spa/plugins/alsa/alsa-pcm.c        | 99 ++++++++++++++++++++++++++++--
+ spa/plugins/alsa/alsa-pcm.h        | 10 +++
+ 5 files changed, 119 insertions(+), 8 deletions(-)
+
+diff --git a/doc/dox/config/pipewire-props.7.md b/doc/dox/config/pipewire-props.7.md
+index a5f537d..6dbe833 100644
+--- a/doc/dox/config/pipewire-props.7.md
++++ b/doc/dox/config/pipewire-props.7.md
+@@ -1081,6 +1081,10 @@ Use the driver provided channel map. Default is true when using UCM, false other
+ @PAR@ node-prop  api.alsa.multi-rate    # boolean
+ Allow devices from the same card to be opened in multiple sample rates. Default is true. Some older drivers did not properly advertise the capabilities of the device and only really supported opening the device in one rate.
+ 
++@PAR@ node-prop  api.alsa.driver-delay = true    # boolean
++Add the delay that the ALSA driver reports beyond the samples in its buffer to the latency of the node.
++This is the time samples spend in the hardware, or on the host of a virtual machine.
++
+ @PAR@ node-prop  api.alsa.htimestamp = false    # boolean
+ Use ALSA htimestamps in scheduling, instead of the system clock.
+ Some ALSA drivers produce bad timestamps, so this is not enabled by default
+diff --git a/spa/plugins/alsa/alsa-pcm-sink.c b/spa/plugins/alsa/alsa-pcm-sink.c
+index 3f56832..4d2a1e4 100644
+--- a/spa/plugins/alsa/alsa-pcm-sink.c
++++ b/spa/plugins/alsa/alsa-pcm-sink.c
+@@ -507,8 +507,11 @@ impl_node_port_enum_params(void *object, int seq,
+ 		case 0: case 1:
+ 		{
+ 			struct spa_latency_info latency = this->latency[result.index];
+-			if (latency.direction == SPA_DIRECTION_INPUT)
+-				spa_process_latency_info_add(&this->process_latency, &latency);
++			if (latency.direction == SPA_DIRECTION_INPUT) {
++				struct spa_process_latency_info info;
++				spa_alsa_get_process_latency(this, &info);
++				spa_process_latency_info_add(&info, &latency);
++			}
+ 			param = spa_latency_build(&b.b, id, &latency);
+ 			break;
+ 		}
+diff --git a/spa/plugins/alsa/alsa-pcm-source.c b/spa/plugins/alsa/alsa-pcm-source.c
+index 83e7037..2e58a6d 100644
+--- a/spa/plugins/alsa/alsa-pcm-source.c
++++ b/spa/plugins/alsa/alsa-pcm-source.c
+@@ -444,8 +444,11 @@ impl_node_port_enum_params(void *object, int seq,
+ 		case 0: case 1:
+ 		{
+ 			struct spa_latency_info latency = this->latency[result.index];
+-			if (latency.direction == SPA_DIRECTION_OUTPUT)
+-				spa_process_latency_info_add(&this->process_latency, &latency);
++			if (latency.direction == SPA_DIRECTION_OUTPUT) {
++				struct spa_process_latency_info info;
++				spa_alsa_get_process_latency(this, &info);
++				spa_process_latency_info_add(&info, &latency);
++			}
+ 			param = spa_latency_build(&b.b, id, &latency);
+ 			break;
+ 		}
+diff --git a/spa/plugins/alsa/alsa-pcm.c b/spa/plugins/alsa/alsa-pcm.c
+index 58c38e8..f7c10b3 100644
+--- a/spa/plugins/alsa/alsa-pcm.c
++++ b/spa/plugins/alsa/alsa-pcm.c
+@@ -160,12 +160,24 @@ static int write_bind_ctl_param(struct state *state, const char *name, const cha
+ 	return 0;
+ }
+ 
++/* The configured internal latency and the delay reported by the driver */
++void spa_alsa_get_process_latency(struct state *this,
++		struct spa_process_latency_info *info)
++{
++	*info = this->process_latency;
++	info->ns += this->driver_delay_ns;
++}
++
+ static void recalc_delay(struct state *this)
+ {
++	struct spa_process_latency_info info;
++
++	spa_alsa_get_process_latency(this, &info);
++
+ 	if (this->driver_duration != 0 && this->driver_rate.denom != 0 && this->rate != 0) {
+-		this->delay = (uint32_t)(this->process_latency.quantum * this->driver_duration) +
+-			SPA_SCALE32(this->process_latency.rate, this->driver_rate.denom, this->rate) +
+-			SPA_SCALE32(this->process_latency.ns, this->driver_rate.denom, SPA_NSEC_PER_SEC);
++		this->delay = (uint32_t)(info.quantum * this->driver_duration) +
++			SPA_SCALE32(info.rate, this->driver_rate.denom, this->rate) +
++			SPA_SCALE32(info.ns, this->driver_rate.denom, SPA_NSEC_PER_SEC);
+ 	}
+ }
+ 
+@@ -244,6 +256,8 @@ static int alsa_set_param(struct state *state, const char *k, const char *s)
+ 		state->props.use_chmap = spa_atob(s);
+ 	} else if (spa_streq(k, "api.alsa.multi-rate")) {
+ 		state->multi_rate = spa_atob(s);
++	} else if (spa_streq(k, "api.alsa.driver-delay")) {
++		state->use_driver_delay = spa_atob(s);
+ 	} else if (spa_streq(k, "api.alsa.htimestamp")) {
+ 		state->htimestamp = spa_atob(s);
+ 	} else if (spa_streq(k, "api.alsa.htimestamp.max-errors")) {
+@@ -541,9 +555,17 @@ struct spa_pod *spa_alsa_enum_propinfo(struct state *state,
+ 			SPA_PROP_INFO_type, SPA_POD_CHOICE_RANGE_Int(state->htimestamp_max_errors, 0, INT32_MAX),
+ 			SPA_PROP_INFO_params, SPA_POD_Bool(true));
+ 		break;
++	case 19:
++		param = spa_pod_builder_add_object(b,
++			SPA_TYPE_OBJECT_PropInfo, SPA_PARAM_PropInfo,
++			SPA_PROP_INFO_name, SPA_POD_String("api.alsa.driver-delay"),
++			SPA_PROP_INFO_description, SPA_POD_String("Add the delay reported by the driver to the latency"),
++			SPA_PROP_INFO_type, SPA_POD_CHOICE_Bool(state->use_driver_delay),
++			SPA_PROP_INFO_params, SPA_POD_Bool(true));
++		break;
+ 	// While adding params here, update the math in default too
+ 	default:
+-		idx -= 18;
++		idx -= 19;
+ 		if (idx <= state->num_bind_ctls)
+ 			param = enum_bind_ctl_propinfo(state, idx - 1, b);
+ 		else
+@@ -678,6 +700,9 @@ int spa_alsa_add_prop_params(struct state *state, struct spa_pod_builder *b)
+ 	spa_pod_builder_string(b, "api.alsa.multi-rate");
+ 	spa_pod_builder_bool(b, state->multi_rate);
+ 
++	spa_pod_builder_string(b, "api.alsa.driver-delay");
++	spa_pod_builder_bool(b, state->use_driver_delay);
++
+ 	spa_pod_builder_string(b, "api.alsa.htimestamp");
+ 	spa_pod_builder_bool(b, state->htimestamp);
+ 
+@@ -1031,6 +1056,7 @@ int spa_alsa_init(struct state *state, const struct spa_dict *info)
+ 	}
+ 
+ 	state->multi_rate = true;
++	state->use_driver_delay = true;
+ 	state->htimestamp = false;
+ 	state->htimestamp_max_errors = MAX_HTIMESTAMP_ERROR;
+ 	state->card_index = SPA_ID_INVALID;
+@@ -1119,6 +1145,9 @@ int spa_alsa_clear(struct state *state)
+ 	int err = 0;
+ 	struct state *follower;
+ 
++	/* run what the data loop left for us while there is a state to run it on */
++	spa_loop_invoke(state->main_loop, NULL, 0, NULL, 0, false, state);
++
+ 	spa_list_remove(&state->link);
+ 	release_card(state->card);
+ 
+@@ -3127,6 +3156,64 @@ static int get_avail(struct state *state, uint64_t current_time, snd_pcm_uframes
+ 	return avail;
+ }
+ 
++static int do_set_driver_delay(struct spa_loop *loop,
++	bool async, uint32_t seq, const void *data, size_t size, void *user_data)
++{
++	struct state *state = user_data;
++
++	state->driver_delay_ns = *(const int64_t *)data;
++	recalc_delay(state);
++
++	state->port_info.change_mask |= SPA_PORT_CHANGE_MASK_PARAMS;
++	state->port_params[PORT_Latency].user++;
++	spa_alsa_emit_port_info(state, false);
++	return 0;
++}
++
++/* snd_pcm_delay() is what is queued in the ringbuffer, which we already account for, and
++ * what the driver knows to come after it: the USB transfers in flight, a DSP, or the output
++ * of the host of a virtual machine. The second part is ours to report. It can jump around by
++ * a transfer, so take the median of a few and only report a change that matters. */
++static void update_driver_delay(struct state *state, uint64_t current_time)
++{
++	snd_pcm_sframes_t avail, delay, queued;
++	int64_t ns, sorted[N_DRIVER_DELAYS];
++	uint32_t i, j;
++
++	/* the FireWire latency is estimated in recalc_headroom() */
++	if (!state->use_driver_delay || state->is_firewire || !state->alsa_started ||
++	    current_time < state->next_driver_delay)
++		return;
++
++	state->next_driver_delay = current_time + 100 * SPA_NSEC_PER_MSEC;
++
++	if (snd_pcm_avail_delay(state->hndl, &avail, &delay) < 0)
++		return;
++
++	queued = state->stream == SND_PCM_STREAM_PLAYBACK ?
++		(snd_pcm_sframes_t)state->buffer_frames - avail : avail;
++	ns = SPA_MAX(delay - queued, 0) * (int64_t)SPA_NSEC_PER_SEC / state->rate;
++
++	state->driver_delays[state->n_driver_delays++] = ns;
++	if (state->n_driver_delays < N_DRIVER_DELAYS)
++		return;
++	state->n_driver_delays = 0;
++
++	for (i = 0; i < N_DRIVER_DELAYS; i++) {
++		for (j = i; j > 0 && sorted[j-1] > state->driver_delays[i]; j--)
++			sorted[j] = sorted[j-1];
++		sorted[j] = state->driver_delays[i];
++	}
++	ns = sorted[N_DRIVER_DELAYS / 2];
++
++	if (SPA_ABS(ns - state->driver_delay_ns) < 2 * (int64_t)SPA_NSEC_PER_MSEC)
++		return;
++
++	spa_log_info(state->log, "%s: driver delay %"PRIi64" -> %"PRIi64" ns", state->name,
++			state->driver_delay_ns, ns);
++	spa_loop_invoke(state->main_loop, do_set_driver_delay, 0, &ns, sizeof(ns), false, state);
++}
++
+ static int get_status(struct state *state, uint64_t current_time, snd_pcm_uframes_t *avail,
+ 		snd_pcm_uframes_t *delay, snd_pcm_uframes_t *target)
+ {
+@@ -3387,6 +3474,8 @@ static int alsa_write_sync(struct state *state, uint64_t current_time)
+ 	if (SPA_UNLIKELY((res = update_time(state, current_time, delay, target, following)) < 0))
+ 		return res;
+ 
++	update_driver_delay(state, current_time);
++
+ 	if (following && state->alsa_started) {
+ 		if (SPA_UNLIKELY(state->alsa_sync)) {
+ 			enum spa_log_level lev;
+@@ -3667,6 +3756,8 @@ static int alsa_read_sync(struct state *state, uint64_t current_time)
+ 	if (SPA_UNLIKELY((res = update_time(state, current_time, delay, target, following)) < 0))
+ 		return res;
+ 
++	update_driver_delay(state, current_time);
++
+ 	max_read = state->buffer_frames;
+ 	if (following) {
+ 		if (state->alsa_sync) {
+diff --git a/spa/plugins/alsa/alsa-pcm.h b/spa/plugins/alsa/alsa-pcm.h
+index fcf11d7..31ee468 100644
+--- a/spa/plugins/alsa/alsa-pcm.h
++++ b/spa/plugins/alsa/alsa-pcm.h
+@@ -45,6 +45,7 @@ extern "C" {
+ #define DEFAULT_USE_CHMAP	false
+ 
+ #define MAX_HTIMESTAMP_ERROR	64
++#define N_DRIVER_DELAYS		5
+ 
+ struct props {
+ 	char device[64];
+@@ -213,6 +214,12 @@ struct state {
+ 	uint32_t htimestamp_error;
+ 	uint32_t htimestamp_max_errors;
+ 
++	/* what the driver says is between the ringbuffer and the speaker or microphone */
++	int64_t driver_delay_ns;
++	int64_t driver_delays[N_DRIVER_DELAYS];
++	uint32_t n_driver_delays;
++	uint64_t next_driver_delay;
++
+ 	struct spa_fraction driver_rate;
+ 	uint32_t driver_duration;
+ 
+@@ -231,6 +238,7 @@ struct state {
+ 	unsigned int is_hdmi:1;
+ 	unsigned int multi_rate:1;
+ 	unsigned int htimestamp:1;
++	unsigned int use_driver_delay:1;
+ 	unsigned int is_pro:1;
+ 	unsigned int sources_added:1;
+ 	unsigned int auto_link:1;
+@@ -290,6 +298,8 @@ struct spa_pod *spa_alsa_enum_propinfo(struct state *state,
+ 		uint32_t idx, struct spa_pod_builder *b);
+ int spa_alsa_add_prop_params(struct state *state, struct spa_pod_builder *b);
+ int spa_alsa_parse_prop_params(struct state *state, struct spa_pod *params);
++void spa_alsa_get_process_latency(struct state *this,
++		struct spa_process_latency_info *info);
+ int spa_alsa_update_process_latency(struct state *this,
+ 		const struct spa_process_latency_info *info);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

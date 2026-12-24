@@ -1633,11 +1633,10 @@ and up to 70 ms more over the first ten seconds, which libpulse's smoothing of t
 adds. The second part is Firefox's own problem and larger with the guest's 43 ms audio steps. Next:
 choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into).
 
-### Video is 180 to 210 ms ahead of its sound over a Bluetooth headset
-The headset's delay, which macOS reports and the device passes on, stops at ALSA: PipeWire does not
-put it in the latency players schedule by. Setting it as the sink's `ProcessLatency` brought Firefox to
-25 ms and Chromium to 3 (`spikes/av-sync/RESULTS.md`). Next: have the guest agent set it, and follow
-the Mac's output as it changes; and offer PipeWire the ALSA delay upstream, for guests without us.
+### Offer PipeWire the ALSA driver's delay upstream
+`spikes/snd-latency-report/pipewire-driver-delay.patch` is ready to send. Guests without our tools
+keep video some 200 ms ahead of its sound over a Bluetooth headset until it lands; with them,
+`limina-agent-session` sets it (`sound_delay.rs`), and withdraws once PipeWire counts it itself.
 
 ### Firefox decodes video in software on the Metal transport
 It opens our VA driver, then fails to import the decoded planes into zink on KosmicKrisp

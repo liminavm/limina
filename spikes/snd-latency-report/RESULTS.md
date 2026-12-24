@@ -88,3 +88,22 @@ heard and the delay sits in the queue PipeWire does count. Measured 2026-12-24, 
 
 PipeWire keeps its queue at a fixed fill, a period or two; what the device holds comes out of that.
 The guest driver's whole buffer is 8192 frames, 171 ms, less than the headset's delay.
+
+## What carries it
+
+`pipewire-driver-delay.patch` (against master `3181412573`) adds the driver's figure to the sink's
+latency. `limina-agent-session` copies it into the sink's `ProcessLatency` where PipeWire does not.
+WH-1000XM5 on an M4 Pro, 197 ms by macOS, 1080p30 VP9, sound late once settled, 2026-12-24:
+
+| | Firefox | Chromium |
+|---|---|---|
+| neither | 204 ms | 179 ms |
+| the session agent (PipeWire 1.6.11) | -8, 14 | -10 |
+| the patch on 1.6.12 | -6, 5 | 18 |
+
+On master itself, without a session manager (WirePlumber 0.5.19 finds no usable format for the card
+there, patched or not): 0 ms without the patch, 28.04 with it, 0 with `api.alsa.driver-delay = false`,
+for a driver delay of 1346 frames. Upstream's 80 tests pass.
+
+Nobody had reported it (searched 2026-12-24). Closest: #4785 (FireWire, answered with an estimate),
+and !3101, where the maintainer asks that `clock.delay` "includes the internal device delay".
