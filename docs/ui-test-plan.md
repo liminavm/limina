@@ -393,8 +393,8 @@ in words and with the log's path but none of its lines, and the card is back to 
 cold boot.
 
 **D5a. A session that no longer fits its machine.** On a suspended machine, edit `cpus` in `vm.toml`
-to another number: within a refresh the card and the list say "Cannot start: changed since it was
-suspended: the number of virtual CPUs (was N, now M)" and Resume is greyed out. Set it back, then move
+to another number: within a refresh the card and the list say "Cannot start: the number of
+virtual CPUs (was N, now M) changed since it was suspended" and Resume is greyed out. Set it back, then move
 `run/resume.toml` away: refused, naming the file. Put it back, delete `state.toml`, and Resume: the session goes on (marker check). After each
 refusal the card is Suspended and `run/snapshot.bin` is there. With `run/resume.toml` away, Discard
 Suspended Session… and Start is a cold boot. Last, suspend from the window's own button, move

@@ -306,7 +306,7 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
             Finding::blocker(
                 Code::SuspendedSettingChanged,
                 "vm.toml",
-                format!("changed since it was suspended: {}", changed.join(", ")),
+                format!("{} changed since it was suspended", changed.join(", ")),
             )
             .with_remedy(format!(
                 "to resume, set {} back in vm.toml. To {DISCARD}",
@@ -362,7 +362,8 @@ fn check_suspended_disks(
             // One that is not there has a finding of its own.
             let now = SavedDisk::of(&path, d.ro).ok()?;
             let how = was.change(&now)?;
-            let shown = path.display().to_string();
+            // As vm.toml has it: the way to the machine's own folder says nothing here.
+            let shown = d.path.display().to_string();
             Some((
                 shown.clone(),
                 format!("{shown} {how} since it was suspended"),
@@ -842,7 +843,7 @@ mod tests {
             .to_string();
         // First, where a card cuts it short.
         assert!(
-            said.starts_with("changed since it was suspended: the number of virtual CPUs (was "),
+            said.starts_with("the number of virtual CPUs (was "),
             "{said}"
         );
 
