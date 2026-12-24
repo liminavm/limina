@@ -50,6 +50,23 @@ much *less* late than the figures below. A 240 fps video of the screen would set
 - In one run of Firefox out of 14 the sound stopped for 96 ms; the picture then ran 155 ms ahead
   of it and took about six seconds to come back.
 
+## Why Firefox is late
+
+Firefox shows the picture by `pa_stream_get_time`, so its own idea of what is audible can be read in
+the guest (`bpftrace` on libpulse) and held against the tap on one clock. Measured 2026-12-24 over
+four plays of the 30 fps VP9 clip:
+
+- **The picture follows that call**, a steady 20 ms behind it, through everything below.
+- **The call starts wrong.** What the server reports stays 45 to 65 ms ahead of what is heard, and the
+  call on top of it climbs to 126 to 135 ms ahead at second 5 and is back by second 10. That climb is
+  libpulse's own smoothing of the server's figures (`PA_STREAM_INTERPOLATE_TIMING`), and it is the
+  whole of Firefox's bad start.
+- **The steady 45 to 65 ms** is latency the guest is not told of. Every player gets it, and Chromium's
+  picture is still level with its sound, so taking it out of the server's figure would move the others too.
+- The guest hands sound over in steps of 43 ms, and the climb goes with them: at 11 ms steps
+  (`clock.force-quantum 512`) the worst of the first 8 s is 41 to 56 ms instead of 104 to 119. It is
+  not a fix as it stands: the sound itself then broke up in both runs.
+
 ## Not measured
 
 - **Hardware AV1**: this Mac has no decoder for it (M3 and later).

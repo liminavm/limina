@@ -1626,11 +1626,13 @@ async-decode design's phase 3.
 Measured on built-in speakers (`spikes/av-sync/RESULTS.md`): settled near 40 ms, up to 113 ms in the
 first ten seconds, the same for VP9 and AV1 and for hardware and software decoding; Chromium is around
 zero on the same guest. The sound leaves on time, so it is Firefox's idea of what is audible that is
-off. 28 ms of it could be the latency PipeWire hides (§Audio), which the other players do not see
-either. A lead, from the sources only: Firefox's position is `pa_stream_get_time` with
-`INTERPOLATE_TIMING` (cubeb-pulse-rs `position()`), which libpulse answers from a smoother fitted over
-the last 5 s of timing updates, about as long as Firefox takes to settle. Next: log what that call
-returns against the tap while it settles, and the same with hardware AV1 on an M3 or later.
+off.
+Firefox's position is `pa_stream_get_time`, and its picture follows that call, 20 ms behind it. The
+call stands 45 to 65 ms ahead of what is heard at all times, latency the guest is not told of (§Audio),
+and up to 70 ms more over the first ten seconds, which libpulse's smoothing of the server's figures
+adds. The second part is Firefox's own problem and larger with the guest's 43 ms audio steps. Next:
+choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into),
+and measure hardware AV1 on an M3 or later.
 
 ### mpv freezes and Showtime is green with hardware decode
 On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames
