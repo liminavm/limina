@@ -28,7 +28,7 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "bec6e6bc6159d786b35a2ed867779bdd71bc84b7"
+rev = "c3f04def3577220c04b1899b0286d24e51fa4d16"
 base = "35010041be248e17d662730b1869d249151918e2"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
@@ -66,7 +66,7 @@ tree = "/Volumes/mesa-cs/mesa"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "metal-native-context"
-rev = "9c4b6c71633f1bba36d3d56720afacbcf201c328"
+rev = "4a4da788ea42230edda99a42d301f863e37d9824"
 base = "d847212e97b4c07923d9e54c4240db826636555d"
 tree = "/Volumes/mesa-cs/mesa-metal-guest"
 
@@ -80,7 +80,7 @@ tree = "/Volumes/mesa-cs/mesa-metal-guest"
 [virglrs]
 repo = "https://github.com/liminavm/virglrs.git"
 branch = "main"
-rev = "044e7f8af5b030f272f57b961ce6ee5f72b871e5"
+rev = "6f542e12c3b76671f91c2dd5e00f129751f220f3"
 
 # janus: the TPM 2.0 engine behind libkrun's TIS device (docs/design/vtpm.md), ours outright and
 # consumed by libkrun's krun-devices as an optional path dependency (`tpm` feature).

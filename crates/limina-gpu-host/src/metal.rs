@@ -71,16 +71,21 @@ impl Surface {
         }
     }
 
-    pub fn width(&self) -> u32 {
-        self.0.width() as u32
-    }
-
-    pub fn height(&self) -> u32 {
-        self.0.height() as u32
-    }
-
-    pub fn bytes_per_element(&self) -> u64 {
-        self.0.bytes_per_element() as u64
+    /// The plane a texture of `bytes` a pixel is laid over, with its extent: a decoded picture's
+    /// planes differ in their pixels' size, so the size names one. Plane 0 of a surface without
+    /// planes is the surface.
+    pub fn plane_of(&self, bytes: u64) -> Option<(usize, u32, u32)> {
+        let s = &self.0;
+        if s.plane_count() == 0 {
+            return (s.bytes_per_element() as u64 == bytes).then_some((
+                0,
+                s.width() as u32,
+                s.height() as u32,
+            ));
+        }
+        (0..s.plane_count())
+            .find(|&p| s.bytes_per_element_of_plane(p) as u64 == bytes)
+            .map(|p| (p, s.width_of_plane(p) as u32, s.height_of_plane(p) as u32))
     }
 
     /// The system-wide id, for logs only: it names the surface to a reader of the log, not to a

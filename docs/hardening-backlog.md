@@ -1640,21 +1640,18 @@ bans for it. Guests without our tools
 keep video some 200 ms ahead of its sound over a Bluetooth headset until it lands; with them,
 `limina-agent-session` sets it (`sound_delay.rs`), and withdraws once PipeWire counts it itself.
 
-### Firefox decodes video in software on the Metal transport
-It opens our VA driver, then fails to import the decoded planes into zink on KosmicKrisp
-(`couldn't allocate memory: heap=0 size=<Y plane>`) and falls back: 1.5 cores for AV1 at 2160p60
-against 0.05. The virgl tier is not affected. Next: which part of the import is refused.
-
 ### mpv freezes and Showtime is green with hardware decode
 On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames
 (3 of 3) as virglrs refuses `Transfer3d: the format has more than one plane and cannot be transferred
 as one`; Showtime shows a plain green picture, and the right one without the VA decoders. Next: which
 resource each reads back, and whether the refusal should be a per-plane copy.
 
-### Firefox shows 60 fps VP9 at about 40
-28 to 32 % of the frames of a 1080p60 clip never reach the screen with hardware decode, where Chromium
-shows all of them in software. Seen on 2560x1440, enhanced guest, release build. Next: the same with
-Firefox's software decoder, then where the frames are lost.
+### Firefox skips more frames of a 60 fps clip with hardware decode
+Of a 1080p60 VP9 clip on 2560x1440, M1 Max, release build, 19 to 35 % of the frames never reach the
+screen on the Metal transport and 28 to 32 % on the virgl tier; 12 to 19 % with Firefox's software
+decoder, none with Chromium's. A 30 fps clip loses none. The host decodes all 60 a second
+(`VIRGLRS_SUBMIT_STATS`), and decoding without waiting at END_FRAME changes nothing (20 to 32 %).
+Next: what Firefox does with a picture between `vaSyncSurface` and its compositor.
 
 ### mpv's VA-API path cannot render on venus
 `mpv --hwdec=vaapi` loads the driver but libplacebo's dmabuf interop fails probing surface formats —

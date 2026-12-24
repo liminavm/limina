@@ -16,6 +16,8 @@ const MIB: u64 = 1 << 20;
 
 const RGBA8_UNORM: u32 = 70;
 const BGRA8_UNORM: u32 = 80;
+const R8_UNORM: u32 = 10;
+const RG8_UNORM: u32 = 30;
 const TEX_2D: u32 = 2;
 const USAGE_SHADER_READ: u32 = 1;
 const USAGE_RENDER_TARGET: u32 = 4;
@@ -1610,6 +1612,146 @@ fn bgra_surface(
         .expect("a dictionary");
         IOSurfaceCreate(&dict).expect("a surface")
     }
+}
+
+/// A decoded picture: a `w` x `h` luma plane, and a chroma plane of two channels at half the size.
+#[cfg(target_os = "macos")]
+fn nv12_surface(
+    w: u32,
+    h: u32,
+) -> objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef> {
+    use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType};
+    use objc2_io_surface::{
+        IOSurfaceRef, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfacePlaneBytesPerElement,
+        kIOSurfacePlaneHeight, kIOSurfacePlaneInfo, kIOSurfacePlaneWidth, kIOSurfaceWidth,
+    };
+
+    let n = |v: u32| CFNumber::new_i32(v as i32);
+    // SAFETY: framework key constants, and a dictionary of the types IOSurfaceCreate documents.
+    unsafe {
+        let plane = |w, h, bytes| {
+            CFDictionary::<CFString, CFNumber>::from_slices(
+                &[
+                    kIOSurfacePlaneWidth,
+                    kIOSurfacePlaneHeight,
+                    kIOSurfacePlaneBytesPerElement,
+                ],
+                &[&*n(w), &*n(h), &*n(bytes)],
+            )
+        };
+        let planes = CFArray::from_retained_objects(&[plane(w, h, 1), plane(w / 2, h / 2, 2)]);
+        let (w, h, code) = (n(w), n(h), n(u32::from_be_bytes(*b"420f")));
+        let values: [&CFType; 4] = [&w, &h, &code, planes.as_ref()];
+        let dict = CFDictionary::<CFString, CFType>::from_slices(
+            &[
+                kIOSurfaceWidth,
+                kIOSurfaceHeight,
+                kIOSurfacePixelFormat,
+                kIOSurfacePlaneInfo,
+            ],
+            &values,
+        );
+        IOSurfaceRef::new(dict.as_opaque()).expect("a surface")
+    }
+}
+
+/// A texture over a surface with two planes is over the plane of its own pixel size, whichever is
+/// asked for first, and is held to that plane's extent.
+#[test]
+fn a_texture_over_a_two_plane_surface_takes_the_plane_it_fits() {
+    use objc2_io_surface::IOSurfaceLockOptions;
+
+    const W: u32 = 100;
+    const H: u32 = 16;
+    let surface = nv12_surface(W, H);
+    let mut g = start();
+    g.host
+        .bind_surface(1, 7, surface.create_mach_port())
+        .expect("the surface is filed");
+    let over = |g: &mut Guest, at, handle, pixel_format, width, height| {
+        let desc = cmd::TextureDesc {
+            texture_type: TEX_2D,
+            pixel_format,
+            width,
+            height,
+            depth: 1,
+            mip_levels: 1,
+            array_length: 1,
+            sample_count: 1,
+            usage: USAGE_RENDER_TARGET | USAGE_SHADER_READ,
+            ..Default::default()
+        };
+        let reply = g.reply_slot(at);
+        g.push(
+            cmd::CreateTextureFromSurface {
+                handle,
+                surface: 7,
+                desc,
+                reply,
+            },
+            &[],
+        );
+        g.reply(at).status
+    };
+    assert_eq!(
+        over(&mut g, RECORDS, 3, RG8_UNORM, W / 2, H / 2),
+        0,
+        "chroma"
+    );
+    assert_eq!(over(&mut g, RECORDS + 256, 4, R8_UNORM, W, H), 0, "luma");
+    assert_ne!(
+        over(&mut g, RECORDS + 512, 5, RG8_UNORM, W, H),
+        0,
+        "luma's size in chroma's format"
+    );
+    assert_ne!(
+        over(&mut g, RECORDS + 768, 6, BGRA8_UNORM, W, H),
+        0,
+        "no plane of four channels"
+    );
+
+    g.push(cmd::BeginCommandBuffer {}, &[]);
+    for (texture, clear) in [(3, [1.0, 0.0, 0.0, 0.0]), (4, [0.0, 0.0, 0.0, 0.0])] {
+        let mut pass = cmd::BeginRenderPass::default();
+        pass.colors[0] = cmd::RenderAttachment {
+            texture,
+            load_action: LOAD_CLEAR,
+            store_action: STORE_STORE,
+            clear,
+            ..Default::default()
+        };
+        g.push(pass, &[]);
+        g.push(cmd::EndEncoding {}, &[]);
+    }
+    g.push(cmd::EndCommandBuffer {}, &[]);
+    g.commit_and_wait().expect("the clears ran");
+
+    let rows = |plane: usize, bytes: usize| -> Vec<u8> {
+        let (h, pitch) = (
+            surface.height_of_plane(plane),
+            surface.bytes_per_row_of_plane(plane),
+        );
+        let base = surface.base_address_of_plane(plane).as_ptr() as *const u8;
+        // SAFETY: a live surface, locked for the read; each row lies inside its plane.
+        (0..h)
+            .flat_map(|y| {
+                unsafe { std::slice::from_raw_parts(base.add(y * pitch), bytes) }.to_vec()
+            })
+            .collect()
+    };
+    // SAFETY: no seed is asked for.
+    unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    let (luma, chroma) = (rows(0, W as usize), rows(1, W as usize));
+    // SAFETY: as above.
+    unsafe { surface.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
+    assert!(
+        luma.iter().all(|&b| b == 0),
+        "luma is what its own clear left"
+    );
+    assert!(
+        chroma.chunks(2).all(|p| p == [255, 0]),
+        "and chroma what its did"
+    );
 }
 
 /// A texture made over an IOSurface the worker filed for the context renders into the surface's

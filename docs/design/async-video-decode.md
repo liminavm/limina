@@ -174,8 +174,9 @@ orders that read today either: the guest queues END_FRAME with no fence, and a v
 ordered against the control queue. Asynchronous decode would widen that window from "until the
 host processes the submit" to "until the picture lands".
 
-- **Host rule (implemented):** a surface lent to venus is marked when it is lent
-  (`Surface::mark_lent`, set by the only constructor of a venus `Storage::Texture` share), and a
+- **Host rule (implemented):** a surface lent to venus, or to the Metal transport's GPU host, is
+  marked when it is lent (`Surface::mark_lent`, set by the only constructor of a venus
+  `Storage::Texture` share and by `Renderer::resource_surface_port`), and a
   composite target whose surface carries the mark decodes synchronously. A decode already queued
   when the lend happens is not waited for; with synchronous decode that read was not ordered
   either. The same holds for a per-plane target any of whose plane textures has a surface of its

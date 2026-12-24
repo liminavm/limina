@@ -615,8 +615,8 @@ impl Server {
             r.ctx,
             r.surface,
             surface.id(),
-            surface.width(),
-            surface.height()
+            surface.0.width(),
+            surface.0.height()
         );
         surfaces.insert(r.surface, surface);
         ipc::OK

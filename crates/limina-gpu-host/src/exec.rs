@@ -2152,33 +2152,31 @@ impl Executor {
                 .ok_or(Error::OutOfMemory)?,
             None => return Err(Error::BadHandle),
         };
+        let (plane, width, height) = surface.plane_of(fmt.bytes).ok_or_else(|| bad!())?;
         check(
             d.texture_type == MTLTextureType::Type2D.0 as u32
                 && d.mip_levels == 1
                 && d.sample_count == 1
                 && d.depth == 1
                 && d.array_length == 1
-                && d.width <= surface.width()
-                && d.height <= surface.height()
-                && fmt.block_w == 1
-                && fmt.bytes == surface.bytes_per_element(),
+                && d.width <= width
+                && d.height <= height
+                && fmt.block_w == 1,
         )?;
         let desc = self.texture_descriptor(&d)?;
         desc.setStorageMode(MTLStorageMode::Shared);
         desc.setHazardTrackingMode(MTLHazardTrackingMode::Untracked);
         let t = self
             .device
-            .newTextureWithDescriptor_iosurface_plane(&desc, &surface.0, 0)
+            .newTextureWithDescriptor_iosurface_plane(&desc, &surface.0, plane)
             .ok_or_else(|| bad!())?;
         log::debug!(
-            "surface: texture {} over resource {} is IOSurface {} ({}x{} of {}x{})",
+            "surface: texture {} over resource {} is IOSurface {} plane {plane} ({}x{} of {width}x{height})",
             c.handle,
             c.surface,
             surface.id(),
             d.width,
             d.height,
-            surface.width(),
-            surface.height()
         );
         self.residency
             .addAllocation(ProtocolObject::<dyn MTLAllocation>::from_ref(&*t));

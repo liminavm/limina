@@ -248,7 +248,8 @@ _Static_assert(offsetof(struct lmn_create_texture, reply) == 72, "lmn_create_tex
 /* A texture whose storage is surface `surface` of the context (`newTextureWithDescriptor: */
 /* iosurface:plane:`), as the worker filed it for a buffer shared beyond this transport: a 2D */
 /* texture of one level and one sample, no larger than the surface, in the surface's own pixel */
-/* layout. The reply's `values[0]` is its `gpuResourceID`. */
+/* layout. Over a surface with planes (`NV12`) it is a texture of the plane whose pixels are the */
+/* size of its own. The reply's `values[0]` is its `gpuResourceID`. */
 struct lmn_create_texture_from_surface {
    uint32_t handle;
    uint32_t surface;

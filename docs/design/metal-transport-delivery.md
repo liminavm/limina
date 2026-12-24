@@ -143,9 +143,14 @@ the extension, anything on stock Mesa) work under an enhanced compositor and the
   each object's surface to its plane (NV12, or three-plane I420 as ffmpeg's VA frames come).
   Players make no SHARED planes, so vrend also promotes every video buffer's R8/RG8 planes to
   surfaces at CREATE_VIDEO_BUFFER, when they are fresh, and the decode thread writes each
-  picture into them before it lands. An imported surface's memory is device-local only. A
-  single-object picture (the vendor drivers' composite
-  target) and 10-bit P010 wait on a plane index in `CREATE_TEXTURE_FROM_SURFACE`, with HDR.
+  picture into them before it lands. An imported surface's memory is device-local only.
+- **A picture in one buffer crosses as one surface.** The vendor VA driver's composite target is a
+  two-plane IOSurface, `NV12` to the guest driver, and each of its planes is imported as an R8 or
+  R8G8 image at its offset, the way GL takes a dma-buf: the host lays the texture over the plane
+  whose pixels are the image's size. Once lent, a target is decoded into before END_FRAME returns
+  (`docs/design/async-video-decode.md`). A Vulkan client importing the picture as one disjoint image
+  is refused, since nothing says which plane each memory is for; it needs a plane index in
+  `CREATE_TEXTURE_FROM_SURFACE`, and so does 10-bit P010, with HDR.
 - **Buffers stay within the Metal transport.** A KK buffer exports and imports as a dma-buf or an
   opaque fd between KK contexts, and so reaches GL through zink on KK (`GL_EXT_memory_object_fd`).
   Stock venus offers no external memory for buffers and stock virgl GL no memory objects, so no
