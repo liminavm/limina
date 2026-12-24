@@ -56,6 +56,8 @@ pub struct VmRow {
     pub since: Option<i64>,
     /// What it costs the Mac, as its supervisor last reported. `None` without a report.
     pub usage: Option<crate::runtime_ctl::Usage>,
+    /// What it cost over the last day; `None` unless the Resources page wants it.
+    pub history: Option<std::sync::Arc<Vec<crate::vmlib::usage::Sample>>>,
     /// The picture its card shows: the last frame it presented, saved at suspend.
     pub thumbnail: Option<std::path::PathBuf>,
     /// Its colour, an index into [`crate::vmlib::colour::PALETTE`]: the one its definition keeps,
@@ -88,6 +90,7 @@ impl VmRow {
             disk_used: 41 << 30,
             since: None,
             usage: None,
+            history: None,
             thumbnail: None,
             colour: 1,
         }
@@ -141,6 +144,7 @@ pub fn snapshot() -> Vec<VmRow> {
                 state.pid().and_then(live::picture)
             };
             let usage = live.as_ref().and_then(|i| i.usage);
+            let history = live::history(b.usage_history());
             match b.load() {
                 Ok(cfg) => {
                     let created = cfg.identity.created.clone();
@@ -159,6 +163,7 @@ pub fn snapshot() -> Vec<VmRow> {
                             disk_used: disk_bytes(&b, &cfg).1,
                             since,
                             usage,
+                            history: history.clone(),
                             thumbnail: thumbnail.clone(),
                             name: b.display_name(&cfg),
                             summary: summarize(&cfg),
@@ -193,6 +198,7 @@ pub fn snapshot() -> Vec<VmRow> {
                             disk_used: 0,
                             since,
                             usage,
+                            history,
                             thumbnail,
                             name: b.dir_name(),
                             summary: trouble.reason.clone(),

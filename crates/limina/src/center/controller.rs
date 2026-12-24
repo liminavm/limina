@@ -17,6 +17,10 @@
 //! and the main menu's Machine menu, which act on the card clicked or on the selection; a
 //! sender's `tag` is the row index, -1 for "the selection".
 //!
+//! The sidebar's Resources item shows what the machines took of the Mac over the last hour or day
+//! instead (`resources`). What the body shows is one [`Page`]; its title, the sidebar's mark, the
+//! toolbar and Escape follow from it.
+//!
 //! Lifecycle affordances: Shut Down asks for the graceful ladder, and while it runs the card's
 //! main button becomes Force Stop — the discoverable UI for the "second signal skips the grace"
 //! escalation. Deletion moves the bundle to the macOS Trash (never a hard rm from the UI),
@@ -63,8 +67,8 @@ use objc2_foundation::{
 
 use super::cards::{self, Action, Phase};
 use super::settings_window::SettingsWindow;
-use super::view::{self, Pick, Target};
-use super::{asking, model, model::VmRow, overview, spawn};
+use super::view::{self, Pick, Target, set_text};
+use super::{asking, model, model::VmRow, overview, resources, spawn, usage};
 use crate::vmlib;
 use crate::vmlib::runtime::MachineState;
 
@@ -88,10 +92,22 @@ const TWO_COLUMNS_FROM: f64 = 720.0;
 const NEW_ID: &str = "LiminaNewMachine";
 const MODE_ID: &str = "LiminaViewMode";
 const FIND_ID: &str = "LiminaFindMachine";
+/// And the Resources page's Last Hour/Last Day switch, in their place.
+const RANGE_ID: &str = "LiminaUsageRange";
 
 /// Where the view mode and the menu-bar icon's switch are kept between launches.
 const LIST_KEY: &str = "LiminaMachinesAsList";
 const ICON_KEY: &str = "LiminaHideMenuBarIcon";
+
+/// What the window's body shows.
+#[derive(Clone, PartialEq)]
+enum Page {
+    /// Every machine, as cards or as a list.
+    Machines,
+    /// One machine's details; it is the selected one.
+    Details(PathBuf),
+    Resources,
+}
 
 /// What a card shows that the controller changes in place between rebuilds.
 struct CardRefs {
@@ -115,8 +131,7 @@ struct Shape {
     columns: usize,
     list: bool,
     find: String,
-    /// The machine whose details are shown instead of the Machines view.
-    detail: Option<PathBuf>,
+    page: Page,
 }
 
 /// One card's part of the [`Shape`]: what is drawn once and not updated in place.
@@ -146,6 +161,7 @@ pub struct CenterIvars {
     /// note: set once by `build_ui`.
     sidebar_vms: RefCell<Option<Retained<NSStackView>>>,
     machines_item: RefCell<Option<Retained<Pick>>>,
+    resources_item: RefCell<Option<Retained<Pick>>>,
     sidebar_rows: RefCell<Vec<Retained<Pick>>>,
     library_note: RefCell<Option<Retained<NSTextField>>>,
     memory_slot: RefCell<Option<Retained<NSStackView>>>,
@@ -203,12 +219,17 @@ pub struct CenterIvars {
     find_item: RefCell<Option<Retained<NSSearchToolbarItem>>>,
     /// The menu-bar icon while it is shown.
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
-    /// The selected machine's details are shown in place of the Machines view, in this slot;
-    /// the parts of them that change in place.
-    details: Cell<bool>,
+    /// What the body shows. Each page has a view of its own, and only that page's is shown.
+    page: RefCell<Page>,
+    machines_slot: RefCell<Option<Retained<NSStackView>>>,
     detail_slot: RefCell<Option<Retained<NSStackView>>>,
+    resources_slot: RefCell<Option<Retained<NSStackView>>>,
+    /// The parts of a machine's details that change in place.
     overview: RefCell<Option<overview::OverviewRefs>>,
-    /// The key monitor that takes Escape on a machine's details back to the Machines view.
+    /// The Resources page while it is on screen, and how far back it looks.
+    resources: RefCell<Option<resources::Page>>,
+    range: Cell<usage::Range>,
+    /// The key monitor that takes Escape on any other page back to the Machines view.
     escape: RefCell<Option<Retained<AnyObject>>>,
 }
 
@@ -292,12 +313,12 @@ define_class!(
 
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
         fn default_identifiers(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            toolbar_identifiers()
+            toolbar_identifiers(toolbar_items(&Page::Machines))
         }
 
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
         fn allowed_identifiers(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSString>> {
-            toolbar_identifiers()
+            toolbar_identifiers(&[MODE_ID, FIND_ID, NEW_ID, RANGE_ID])
         }
     }
 
@@ -530,21 +551,33 @@ define_class!(
         #[unsafe(method(findChanged:))]
         fn find_changed(&self, sender: &NSSearchField) {
             let find = sender.stringValue().to_string();
-            // Finding a machine is done in the Machines view.
-            if !find.trim().is_empty() {
-                self.ivars().details.set(false);
-                self.show_selection();
+            // The field says its text again when it leaves the toolbar, on the way to Resources.
+            if find == *self.ivars().find.borrow() {
+                return;
             }
+            // Finding a machine is done in the Machines view.
+            let finding = !find.trim().is_empty();
             *self.ivars().find.borrow_mut() = find;
+            if finding {
+                self.go(Page::Machines);
+            }
             self.refresh(false);
         }
 
         #[unsafe(method(findClicked:))]
         fn find_clicked(&self, _sender: Option<&AnyObject>) {
             self.show_window();
-            if let Some(item) = self.ivars().find_item.borrow().as_ref() {
-                item.beginSearchInteraction();
+            // The Resources page has no Find field.
+            if *self.ivars().page.borrow() == Page::Resources {
+                self.go(Page::Machines);
             }
+            // A field put in the toolbar just now takes the cursor only once it is in the window.
+            self.after_this_tick(|me| {
+                let item = me.ivars().find_item.borrow().clone();
+                if let Some(item) = item {
+                    item.beginSearchInteraction();
+                }
+            });
         }
 
         // View ▸ Machines: the whole library, nothing selected.
@@ -554,13 +587,30 @@ define_class!(
             self.picked(Target::All, false);
         }
 
+        // View ▸ Resources.
+        #[unsafe(method(resourcesClicked:))]
+        fn resources_clicked(&self, _sender: Option<&AnyObject>) {
+            self.show_window();
+            self.picked(Target::Resources, false);
+        }
+
+        #[unsafe(method(rangeChanged:))]
+        fn range_changed(&self, sender: &NSSegmentedControl) {
+            self.ivars().range.set(if sender.selectedSegment() == 0 {
+                usage::Range::Hour
+            } else {
+                usage::Range::Day
+            });
+            self.update_resources(&self.ivars().rows.borrow().clone());
+        }
+
         // Machine ▸ Show Details, and the card's menu: the machine's details page.
         #[unsafe(method(showDetailsClicked:))]
         fn show_details_clicked(&self, sender: &AnyObject) {
             if let Some(row) = self.row_for(sender) {
                 self.show_window();
                 self.select(Some(&row.bundle.path));
-                self.show_details(true);
+                self.show_details();
             }
         }
 
@@ -648,6 +698,23 @@ impl CenterController {
             item.setView(Some(&switch));
             *self.ivars().mode_switch.borrow_mut() = Some(switch);
             item
+        } else if id == RANGE_ID {
+            let labels = ["Last Hour", "Last Day"].map(NSString::from_str);
+            // SAFETY: standard target/action wiring; the controller outlives the toolbar.
+            let switch = unsafe {
+                NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                    &NSArray::from_retained_slice(&labels),
+                    NSSegmentSwitchTracking::SelectOne,
+                    Some(self.as_ref()),
+                    Some(sel!(rangeChanged:)),
+                    mtm,
+                )
+            };
+            switch.setSelectedSegment(isize::from(self.ivars().range.get() == usage::Range::Day));
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), identifier);
+            item.setLabel(&NSString::from_str("Time Shown"));
+            item.setView(Some(&switch));
+            item
         } else if id == FIND_ID {
             let item = NSSearchToolbarItem::initWithItemIdentifier(
                 NSSearchToolbarItem::alloc(mtm),
@@ -656,6 +723,7 @@ impl CenterController {
             let field: Retained<NSSearchField> = item.searchField();
             field.setPlaceholderString(Some(&NSString::from_str("Find Machine")));
             field.setSendsSearchStringImmediately(true);
+            field.setStringValue(&NSString::from_str(&self.ivars().find.borrow()));
             // SAFETY: standard target/action wiring; the controller outlives the toolbar.
             unsafe {
                 field.setTarget(Some(self.as_ref()));
@@ -671,15 +739,21 @@ impl CenterController {
     }
 }
 
-/// The toolbar: the New Machine button at its trailing end.
-fn toolbar_identifiers() -> Retained<NSArray<NSString>> {
-    NSArray::from_retained_slice(&[
-        // SAFETY: an AppKit constant, valid for the life of the process.
-        unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy(),
-        NSString::from_str(MODE_ID),
-        NSString::from_str(FIND_ID),
-        NSString::from_str(NEW_ID),
-    ])
+/// The toolbar's items after the space that puts them at its trailing end: about machines, the New
+/// Machine button last; on the Resources page, how far back it looks.
+fn toolbar_items(page: &Page) -> &'static [&'static str] {
+    match page {
+        Page::Machines | Page::Details(_) => &[MODE_ID, FIND_ID, NEW_ID],
+        Page::Resources => &[RANGE_ID],
+    }
+}
+
+/// The toolbar's identifiers: the space, then `items`.
+fn toolbar_identifiers(items: &[&str]) -> Retained<NSArray<NSString>> {
+    // SAFETY: an AppKit constant, valid for the life of the process.
+    let mut all = vec![unsafe { NSToolbarFlexibleSpaceItemIdentifier }.copy()];
+    all.extend(items.iter().map(|i| NSString::from_str(i)));
+    NSArray::from_retained_slice(&all)
 }
 
 /// Bring a running VM's window forward: it lives in the VM's own supervisor process.
@@ -756,6 +830,7 @@ impl CenterController {
             rows: RefCell::new(Vec::new()),
             sidebar_vms: RefCell::new(None),
             machines_item: RefCell::new(None),
+            resources_item: RefCell::new(None),
             sidebar_rows: RefCell::new(Vec::new()),
             library_note: RefCell::new(None),
             memory_slot: RefCell::new(None),
@@ -790,9 +865,13 @@ impl CenterController {
             find: RefCell::new(String::new()),
             find_item: RefCell::new(None),
             status_item: RefCell::new(None),
-            details: Cell::new(false),
+            page: RefCell::new(Page::Machines),
+            machines_slot: RefCell::new(None),
             detail_slot: RefCell::new(None),
+            resources_slot: RefCell::new(None),
             overview: RefCell::new(None),
+            resources: RefCell::new(None),
+            range: Cell::new(usage::Range::Day),
             escape: RefCell::new(None),
         });
         // SAFETY: NSObject's init signature.
@@ -814,10 +893,10 @@ impl CenterController {
         self.show_menu_bar_icon(!hidden);
     }
 
-    /// Escape on a machine's details goes back to the Machines view, Find's text kept, wherever
-    /// the focus is. A key monitor and not a key equivalent: AppKit hands a plain Escape to the
-    /// focused view as cancelOperation: (the Find field clears itself on it) before any menu
-    /// sees it. Off the details page Escape goes where it always did.
+    /// Escape on a machine's details, or on the Resources page, goes back to the Machines view,
+    /// Find's text kept, wherever the focus is. A key monitor and not a key equivalent: AppKit
+    /// hands a plain Escape to the focused view as cancelOperation: (the Find field clears itself
+    /// on it) before any menu sees it. On the Machines view Escape goes where it always did.
     fn watch_escape(&self) {
         const ESCAPE: u16 = 53;
         let me = objc2::rc::Weak::from_retained(&self.retain());
@@ -829,7 +908,7 @@ impl CenterController {
             if let Some(me) = me.load()
                 && ev.keyCode() == ESCAPE
                 && plain
-                && me.detail_path().is_some()
+                && *me.ivars().page.borrow() != Page::Machines
                 && ev.window(MainThreadMarker::from(&*me)).is_some_and(|w| {
                     me.ivars()
                         .window
@@ -838,7 +917,7 @@ impl CenterController {
                         .is_some_and(|ours| std::ptr::eq(&*w, &**ours))
                 })
             {
-                me.show_details(false);
+                me.go(Page::Machines);
                 return std::ptr::null_mut();
             }
             event.as_ptr()
@@ -858,8 +937,7 @@ impl CenterController {
         let iv = self.ivars();
         iv.list.set(list);
         // Cards or a list are ways of showing the Machines view: asking for one goes there.
-        iv.details.set(false);
-        self.show_selection();
+        self.go(Page::Machines);
         if let Some(switch) = iv.mode_switch.borrow().as_ref() {
             switch.setSelectedSegment(isize::from(list));
         }
@@ -1001,7 +1079,11 @@ impl CenterController {
     /// The card's menu: what can be done to VM `index` now.
     pub fn card_menu(&self, index: usize) -> Option<Retained<NSMenu>> {
         let row = self.ivars().rows.borrow().get(index).cloned()?;
-        self.select(Some(&row.bundle.path));
+        // The Resources page marks no machine, so none is selected there: the Machine menu would
+        // act on it unseen. These items name their machine themselves.
+        if *self.ivars().page.borrow() != Page::Resources {
+            self.select(Some(&row.bundle.path));
+        }
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
         let mut pending_separator = false;
@@ -1049,6 +1131,7 @@ impl CenterController {
             sel!(emptyVmClicked:),
             sel!(findClicked:),
             sel!(machinesClicked:),
+            sel!(resourcesClicked:),
             sel!(showCenterClicked:),
         ]
         .contains(&action)
@@ -1105,17 +1188,18 @@ impl CenterController {
     }
 
     /// A card or sidebar row was clicked: select it, and on a double click open it.
-    /// A sidebar machine shows its details as well; the sidebar's Machines item goes back to the
-    /// Machines view.
+    /// A sidebar machine shows its details as well; the sidebar's Machines and Resources items
+    /// show those pages.
     pub fn picked(&self, target: Target, open: bool) {
         let row = match target {
-            Target::All => None,
+            Target::All | Target::Resources => None,
             Target::Vm(i) | Target::Details(i) => self.ivars().rows.borrow().get(i).cloned(),
         };
         self.select(row.as_ref().map(|r| &r.bundle.path));
         match target {
-            Target::All => self.show_details(false),
-            Target::Details(_) => self.show_details(row.is_some()),
+            Target::All => self.go(Page::Machines),
+            Target::Resources => self.go(Page::Resources),
+            Target::Details(_) => self.show_details(),
             Target::Vm(_) => {}
         }
         if let (Some(row), true) = (row, open) {
@@ -1123,13 +1207,40 @@ impl CenterController {
         }
     }
 
-    /// Show the selected machine's details in place of the Machines view, or go back to it.
-    fn show_details(&self, on: bool) {
+    /// Show the selected machine's details, or with none selected the Machines view.
+    fn show_details(&self) {
+        let selected = self.ivars().selected.borrow().clone();
+        self.go(selected.map_or(Page::Machines, Page::Details));
+    }
+
+    /// Show `page`.
+    fn go(&self, page: Page) {
         let iv = self.ivars();
-        let on = on && iv.selected.borrow().is_some();
-        if iv.details.replace(on) != on {
-            self.show_selection();
-            self.refresh(false);
+        let before = iv.page.replace(page.clone());
+        if before == page {
+            return;
+        }
+        let on = page == Page::Resources;
+        super::live::want_histories(on);
+        if toolbar_items(&before) != toolbar_items(&page) {
+            self.fill_toolbar(toolbar_items(&page));
+        }
+        self.show_selection();
+        // The rows on screen have no histories yet: ask for some now.
+        self.refresh(on);
+    }
+
+    /// Put `items` in the toolbar, after its space.
+    fn fill_toolbar(&self, items: &[&str]) {
+        let window = self.ivars().window.borrow().clone();
+        let Some(toolbar) = window.and_then(|w| w.toolbar()) else {
+            return;
+        };
+        while toolbar.items().len() > 1 {
+            toolbar.removeItemAtIndex(1);
+        }
+        for (i, item) in items.iter().enumerate() {
+            toolbar.insertItemWithItemIdentifier_atIndex(&NSString::from_str(item), 1 + i as isize);
         }
     }
 
@@ -1141,7 +1252,7 @@ impl CenterController {
         } else if self.allowed(sel!(startClicked:), row) {
             self.start(&row.bundle);
         } else if row.broken {
-            self.show_details(true);
+            self.show_details();
         }
     }
 
@@ -1188,7 +1299,12 @@ impl CenterController {
 
     /// Select a VM (or none), marking its card and sidebar row; no rebuild.
     fn select(&self, path: Option<&PathBuf>) {
-        *self.ivars().selected.borrow_mut() = path.cloned();
+        let iv = self.ivars();
+        *iv.selected.borrow_mut() = path.cloned();
+        // The details are the selected machine's, whatever selected it.
+        if let (Page::Details(shown), Some(path)) = (&mut *iv.page.borrow_mut(), path) {
+            *shown = path.clone();
+        }
         self.show_selection();
     }
 
@@ -1208,13 +1324,18 @@ impl CenterController {
                 view::style_card(&c.card, is(c.index));
             }
         }
-        // The sidebar marks the page shown: the Machines view, or one machine's details.
-        let details = iv.details.get();
+        // The sidebar marks the page shown.
+        let page = iv.page.borrow().clone();
         for (i, r) in iv.sidebar_rows.borrow().iter().enumerate() {
-            view::style_sidebar_row(r, details && is(i));
+            view::style_sidebar_row(r, matches!(page, Page::Details(_)) && is(i));
         }
-        if let Some(all) = iv.machines_item.borrow().as_ref() {
-            view::style_sidebar_row(all, !details);
+        for (item, its) in [
+            (&iv.machines_item, Page::Machines),
+            (&iv.resources_item, Page::Resources),
+        ] {
+            if let Some(item) = item.borrow().as_ref() {
+                view::style_sidebar_row(item, page == its);
+            }
         }
     }
 
@@ -1269,17 +1390,8 @@ impl CenterController {
         let all_row = view::stack(mtm, false, 6.0, &[&all_label, &view::spacer(mtm), &count]);
         let all = Pick::new(mtm, self, Target::All, &all_row, 6.0);
         let resources = view::label(mtm, "Resources", 13.0, false);
-        resources.setTextColor(Some(&NSColor::tertiaryLabelColor()));
-        resources.setToolTip(Some(&NSString::from_str(
-            "Memory and CPU over the last day: not built yet",
-        )));
-        let resources_box = view::stack(mtm, false, 0.0, &[&resources]);
-        resources_box.setEdgeInsets(NSEdgeInsets {
-            top: 4.0,
-            left: 6.0,
-            bottom: 4.0,
-            right: 6.0,
-        });
+        let resources_row = view::stack(mtm, false, 6.0, &[&resources, &view::spacer(mtm)]);
+        let resources = Pick::new(mtm, self, Target::Resources, &resources_row, 6.0);
 
         let vms = view::stack(mtm, true, 2.0, &[]);
         let import = view::button(mtm, target, "Import Disk Image…", sel!(importClicked:), -1);
@@ -1315,7 +1427,7 @@ impl CenterController {
         let machines_heading = header("Machines");
         let wide: Vec<Retained<NSView>> = vec![
             Retained::into_super(Retained::into_super(all.clone())),
-            Retained::into_super(resources_box),
+            Retained::into_super(Retained::into_super(resources.clone())),
             Retained::into_super(machines_heading.clone()),
             Retained::into_super(vms.clone()),
             Retained::into_super(header("New")),
@@ -1357,6 +1469,7 @@ impl CenterController {
         *iv.sidebar_vms.borrow_mut() = Some(vms);
         *iv.machines_heading.borrow_mut() = Some(Retained::into_super(machines_heading));
         *iv.machines_item.borrow_mut() = Some(all);
+        *iv.resources_item.borrow_mut() = Some(resources);
         *iv.library_note.borrow_mut() = Some(note);
         *iv.count_label.borrow_mut() = Some(count);
         container
@@ -1372,7 +1485,8 @@ impl CenterController {
 
         let memory_slot = view::stack(mtm, true, 0.0, &[]);
         let detail_slot = view::stack(mtm, true, 0.0, &[]);
-        detail_slot.setHidden(true);
+        let resources_slot = view::stack(mtm, true, 0.0, &[]);
+        let machines_slot = view::stack(mtm, true, 16.0, &[]);
         let grid = view::stack(mtm, true, GAP, &[]);
         // Only for a Find that matches nothing; an empty library has the welcome.
         let empty = view::secondary(mtm, "", 13.0);
@@ -1391,16 +1505,22 @@ impl CenterController {
             right: MARGIN,
         });
         for v in [
-            Retained::into_super(detail_slot.clone()),
             Retained::into_super(memory_slot.clone()),
             Retained::into_super(Retained::into_super(empty.clone())),
             welcome.clone(),
             Retained::into_super(grid.clone()),
             Retained::into_super(Retained::into_super(hint.clone())),
         ] {
-            doc.addView_inGravity(&v, NSStackViewGravity::Top);
-            view::same_width(&v, &doc, 2.0 * MARGIN);
+            machines_slot.addView_inGravity(&v, NSStackViewGravity::Top);
+            view::same_width(&v, &machines_slot, 0.0);
         }
+        // One view for each page, and one of them shown.
+        for v in [&machines_slot, &detail_slot, &resources_slot] {
+            doc.addView_inGravity(v, NSStackViewGravity::Top);
+            view::same_width(v, &doc, 2.0 * MARGIN);
+        }
+        detail_slot.setHidden(true);
+        resources_slot.setHidden(true);
         // The document is at least as tall as the scroll view, so a short library sits at the
         // top (the clip view is not flipped); the spacer takes the slack, so the views keep
         // their spacing instead of spreading apart.
@@ -1437,7 +1557,9 @@ impl CenterController {
         ]));
         let iv = self.ivars();
         *iv.memory_slot.borrow_mut() = Some(memory_slot);
+        *iv.machines_slot.borrow_mut() = Some(machines_slot);
         *iv.detail_slot.borrow_mut() = Some(detail_slot);
+        *iv.resources_slot.borrow_mut() = Some(resources_slot);
         *iv.grid.borrow_mut() = Some(grid);
         *iv.scroll.borrow_mut() = Some(scroll);
         *iv.empty_label.borrow_mut() = Some(empty);
@@ -1540,7 +1662,9 @@ impl CenterController {
             .is_some_and(|p| !snap.iter().any(|r| &r.bundle.path == p));
         if gone {
             *iv.selected.borrow_mut() = None;
-            iv.details.set(false);
+            if self.detail_path().is_some() {
+                *iv.page.borrow_mut() = Page::Machines;
+            }
         }
 
         *iv.rows.borrow_mut() = snap.clone();
@@ -1568,7 +1692,7 @@ impl CenterController {
 
     fn columns(&self) -> usize {
         let width = self.body_width();
-        if self.ivars().list.get() && !self.ivars().details.get() {
+        if self.ivars().list.get() && *self.ivars().page.borrow() == Page::Machines {
             view::list_level(width, 2.0 * MARGIN)
         } else if width >= TWO_COLUMNS_FROM {
             2
@@ -1603,17 +1727,16 @@ impl CenterController {
             columns: self.columns(),
             list: self.ivars().list.get(),
             find: self.ivars().find.borrow().clone(),
-            detail: self.detail_path(),
+            page: self.ivars().page.borrow().clone(),
         }
     }
 
     /// The machine whose details are on screen, if they are.
     fn detail_path(&self) -> Option<PathBuf> {
-        let iv = self.ivars();
-        iv.details
-            .get()
-            .then(|| iv.selected.borrow().clone())
-            .flatten()
+        match &*self.ivars().page.borrow() {
+            Page::Details(path) => Some(path.clone()),
+            Page::Machines | Page::Resources => None,
+        }
     }
 
     /// Rebuild the cards and the sidebar's machine list.
@@ -1650,28 +1773,38 @@ impl CenterController {
             .detail_path()
             .and_then(|p| rows.iter().position(|r| r.bundle.path == p));
         self.build_details(rows, detail, columns);
-        // The window is named for what it shows: the machine whose details are open, or Machines.
+        let page = iv.page.borrow().clone();
+        for (slot, shown) in [
+            (&iv.machines_slot, page == Page::Machines),
+            (&iv.detail_slot, matches!(page, Page::Details(_))),
+            (&iv.resources_slot, page == Page::Resources),
+        ] {
+            if let Some(slot) = slot.borrow().as_ref() {
+                slot.setHidden(!shown);
+            }
+        }
+        if page != Page::Resources {
+            if let Some(slot) = iv.resources_slot.borrow().as_ref() {
+                clear(slot);
+            }
+            *iv.resources.borrow_mut() = None;
+        }
+        // The window is named for what it shows.
         if let Some(w) = iv.window.borrow().as_ref() {
-            let title = detail.map_or("Machines", |i| rows[i].name.as_str());
+            let title = match (&page, detail) {
+                (_, Some(i)) => rows[i].name.as_str(),
+                (Page::Resources, _) => "Resources",
+                _ => "Machines",
+            };
             if w.title().to_string() != title {
                 w.setTitle(&NSString::from_str(title));
             }
         }
-        if detail.is_some() {
-            // The details stand alone: none of the Machines view's notes apply to them.
+        if let Some(h) = iv.machines_heading.borrow().as_ref() {
+            h.setHidden(rows.is_empty());
+        }
+        if page != Page::Machines {
             *iv.cards.borrow_mut() = Vec::new();
-            if let Some(w) = iv.welcome.borrow().as_ref() {
-                w.setHidden(true);
-            }
-            for l in [iv.hint.borrow().clone(), iv.empty_label.borrow().clone()]
-                .into_iter()
-                .flatten()
-            {
-                l.setHidden(true);
-            }
-            if let Some(h) = iv.machines_heading.borrow().as_ref() {
-                h.setHidden(false);
-            }
             self.show_selection();
             return;
         }
@@ -1694,9 +1827,6 @@ impl CenterController {
         if let Some(h) = iv.hint.borrow().as_ref() {
             h.setHidden(shown.is_empty());
         }
-        if let Some(h) = iv.machines_heading.borrow().as_ref() {
-            h.setHidden(rows.is_empty());
-        }
         if let Some(empty) = iv.empty_label.borrow().as_ref() {
             let note = (!rows.is_empty() && shown.is_empty())
                 .then(|| format!("No machines match “{}”.", find.trim()));
@@ -1708,8 +1838,7 @@ impl CenterController {
         self.show_selection();
     }
 
-    /// The details of the machine at `detail` in place of the Machines view; with none, the
-    /// Machines view back.
+    /// The details of the machine at `detail`, or none.
     fn build_details(&self, rows: &[VmRow], detail: Option<usize>, columns: usize) {
         let iv = self.ivars();
         let mtm = self.mtm();
@@ -1718,15 +1847,6 @@ impl CenterController {
         };
         clear(&slot);
         *iv.overview.borrow_mut() = None;
-        if let Some(grid) = iv.grid.borrow().as_ref() {
-            grid.setHidden(detail.is_some());
-        }
-        // The memory bar is drawn again when the Machines view is.
-        if let Some(bar) = iv.memory_slot.borrow().as_ref() {
-            bar.setHidden(true);
-        }
-        *iv.memory_shown.borrow_mut() = None;
-        slot.setHidden(detail.is_none());
         let Some(i) = detail else {
             return;
         };
@@ -2151,6 +2271,42 @@ impl CenterController {
             set_text(count, &rows.len().to_string());
         }
         self.update_memory(rows);
+        self.update_resources(rows);
+    }
+
+    /// Bring the Resources page up to date, if it is the one shown.
+    fn update_resources(&self, rows: &[VmRow]) {
+        let iv = self.ivars();
+        if *iv.page.borrow() != Page::Resources {
+            return;
+        }
+        let Some(slot) = iv.resources_slot.borrow().clone() else {
+            return;
+        };
+        let total = super::settings::host_memory_bytes().unwrap_or(0) >> 20;
+        // Nothing until the first snapshot with the histories in it, a moment after the click.
+        let Some(picture) = usage::picture(rows, iv.range.get(), now(), total) else {
+            return;
+        };
+        let picture = std::rc::Rc::new(picture);
+        let shape = resources::Shape::of(&picture, self.body_width() - 2.0 * MARGIN);
+        if iv.resources.borrow().as_ref().map(|p| &p.shape) != Some(&shape) {
+            clear(&slot);
+            let page = resources::build(self.mtm(), self, shape, &picture);
+            slot.addView_inGravity(&page.view, NSStackViewGravity::Top);
+            view::same_width(&page.view, &slot, 0.0);
+            *iv.resources.borrow_mut() = Some(page);
+        }
+        if let Some(page) = iv.resources.borrow().as_ref() {
+            page.update(&picture);
+        }
+    }
+
+    /// The pointer moved over one of the Resources page's charts, or off them.
+    pub fn pointed(&self, at: Option<(usage::Measure, i64)>) {
+        if let Some(page) = self.ivars().resources.borrow().as_ref() {
+            page.point(at);
+        }
     }
 
     fn update_memory(&self, rows: &[VmRow]) {
@@ -2158,7 +2314,7 @@ impl CenterController {
         let Some(slot) = iv.memory_slot.borrow().clone() else {
             return;
         };
-        if iv.overview.borrow().is_some() {
+        if *iv.page.borrow() != Page::Machines {
             return;
         }
         let Some((total, used)) = cards::mac_memory() else {
@@ -2660,13 +2816,6 @@ fn clear(stack: &NSStackView) {
     for v in stack.arrangedSubviews().iter() {
         stack.removeArrangedSubview(&v);
         v.removeFromSuperview();
-    }
-}
-
-/// Set a label's text only when it changes, so an unchanged figure costs no redraw.
-fn set_text(label: &NSTextField, text: &str) {
-    if label.stringValue().to_string() != text {
-        label.setStringValue(&NSString::from_str(text));
     }
 }
 

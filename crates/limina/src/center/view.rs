@@ -26,6 +26,8 @@ use super::controller::CenterController;
 pub enum Target {
     /// The sidebar's Machines item: the whole library, nothing selected.
     All,
+    /// The sidebar's Resources item.
+    Resources,
     /// The VM at this index of the rows on screen, as a card or a list row.
     Vm(usize),
     /// The same, from the sidebar's machine list: a click shows its details.
@@ -64,7 +66,7 @@ define_class!(
         fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<NSMenu>> {
             match self.ivars().target.get() {
                 Target::Vm(i) | Target::Details(i) => self.ivars().controller.card_menu(i),
-                Target::All => None,
+                Target::All | Target::Resources => None,
             }
         }
     }
@@ -435,6 +437,13 @@ pub fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTex
     l
 }
 
+/// Set a label's text only when it changes, so an unchanged figure costs no redraw.
+pub fn set_text(label: &NSTextField, text: &str) {
+    if label.stringValue().to_string() != text {
+        label.setStringValue(&NSString::from_str(text));
+    }
+}
+
 pub fn stack(
     mtm: MainThreadMarker,
     vertical: bool,
@@ -607,7 +616,7 @@ fn free_colour() -> Retained<NSColor> {
 }
 
 /// A borderless box of one colour.
-fn block(mtm: MainThreadMarker, colour: &NSColor, radius: f64) -> Retained<NSBox> {
+pub fn block(mtm: MainThreadMarker, colour: &NSColor, radius: f64) -> Retained<NSBox> {
     let b = NSBox::new(mtm);
     b.setBoxType(NSBoxType::Custom);
     b.setTitlePosition(NSTitlePosition::NoTitle);
@@ -619,11 +628,11 @@ fn block(mtm: MainThreadMarker, colour: &NSColor, radius: f64) -> Retained<NSBox
 }
 
 /// Between two items of the memory bar's legend.
-const LEGEND_GAP: f64 = 16.0;
+pub const LEGEND_GAP: f64 = 16.0;
 
 /// Which items stand on each line of a legend `available` points wide, each `widths` wide. An
 /// item too wide for any line has one to itself.
-fn legend_lines(widths: &[f64], available: f64) -> Vec<std::ops::Range<usize>> {
+pub fn legend_lines(widths: &[f64], available: f64) -> Vec<std::ops::Range<usize>> {
     let mut lines = Vec::new();
     let (mut from, mut taken) = (0, 0.0);
     for (i, w) in widths.iter().enumerate() {

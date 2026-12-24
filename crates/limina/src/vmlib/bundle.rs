@@ -109,6 +109,11 @@ impl VmBundle {
         self.run_dir().join("splash.png")
     }
 
+    /// What the machine cost the Mac over the last day (`vmlib::usage`).
+    pub fn usage_history(&self) -> PathBuf {
+        self.run_dir().join("usage")
+    }
+
     /// Throw away a suspended session so the next start cold-boots: the snapshot, its splash and
     /// the `[suspended]` record. Returns whether there was a session to discard. The caller must
     /// know the VM is stopped — a running VM's armed snapshot path is its own business.

@@ -13,11 +13,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::runtime_ctl::{self, Info};
+use crate::vmlib::usage::Sample;
 
 /// How long to keep trying a supervisor that has not answered yet. A fresh one binds its socket
 /// within its first moments; one that never does is a build from before the socket.
@@ -138,6 +139,36 @@ pub fn picture(pid: i32) -> Option<PathBuf> {
         }
     }
     Some(runtime_ctl::picture_path(pid as u32)).filter(|p| p.is_file())
+}
+
+/// Whether the Resources page is on screen, so the machines' usage histories are wanted.
+static HISTORIES_WANTED: AtomicBool = AtomicBool::new(false);
+
+pub fn want_histories(on: bool) {
+    HISTORIES_WANTED.store(on, Ordering::Relaxed);
+}
+
+/// A history file as it was last read: when it was written and how long it was then.
+type Read = (Option<std::time::SystemTime>, u64, Arc<Vec<Sample>>);
+static HISTORIES: Mutex<Option<HashMap<PathBuf, Read>>> = Mutex::new(None);
+
+/// The usage history at `path`, read again only when it has changed. `None` while nobody wants it.
+pub fn history(path: PathBuf) -> Option<Arc<Vec<Sample>>> {
+    if !HISTORIES_WANTED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (written, len) =
+        std::fs::metadata(&path).map_or((None, 0), |m| (m.modified().ok(), m.len()));
+    let mut guard = HISTORIES.lock().unwrap_or_else(|p| p.into_inner());
+    let all = guard.get_or_insert_with(HashMap::new);
+    if let Some((w, l, samples)) = all.get(&path)
+        && (*w, *l) == (written, len)
+    {
+        return Some(samples.clone());
+    }
+    let samples = Arc::new(crate::vmlib::usage::load(&path));
+    all.insert(path, (written, len, samples.clone()));
+    Some(samples)
 }
 
 fn alive(pid: i32) -> bool {

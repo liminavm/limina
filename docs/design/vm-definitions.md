@@ -17,6 +17,7 @@ Fedora.liminavm/
 ├─ state.toml           # machine-written: window placement, menu choices, what guests have taught
 ├─ disks/               # default home for images (the definition may reference absolute paths)
 ├─ run/                 # lock, supervisor.pid, the suspend snapshot, its record and its splash
+│                         and `usage`, the last day's memory and CPU (vmlib/usage.rs)
 ├─ efi.vars             # UEFI variables
 ├─ tpm.state            # the TPM, when hardware.tpm is on
 ├─ pipeline-cache.key

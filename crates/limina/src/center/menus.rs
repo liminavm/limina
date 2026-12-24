@@ -86,6 +86,7 @@ pub const EDIT: &[Item] = &[
 
 pub const VIEW: &[Item] = &[
     c("Machines", "machinesClicked:", "1"),
+    c("Resources", "resourcesClicked:", "2"),
     SEP,
     c("As Cards", "showCardsClicked:", ""),
     c("As List", "showListClicked:", ""),

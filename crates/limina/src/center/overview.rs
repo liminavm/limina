@@ -514,7 +514,7 @@ fn pair(
 }
 
 /// A label that wraps to as many lines as its text needs.
-fn wrapping(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(super) fn wrapping(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(size)));
     l.setSelectable(false);

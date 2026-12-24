@@ -126,6 +126,9 @@ static ADDRESS: Mutex<GuestAddress> = Mutex::new(GuestAddress::None);
 /// The run's boot disk, canonicalized: what `limina <verb> <disk>` matches a run by.
 static DISK: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Where the sampler keeps a managed VM's last day of usage.
+static HISTORY: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// What the VM costs the Mac, as the sampler last saw it.
 static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
 
@@ -523,6 +526,11 @@ fn is_news(told: &mut Option<Info>, now: Info) -> bool {
     news
 }
 
+/// Keep this run's usage in `path` (`vmlib::usage`). Before [`sample_usage`].
+pub fn keep_history(path: PathBuf) {
+    *lock(&HISTORY) = Some(path);
+}
+
 /// Sample what the VM costs the Mac every [`USAGE_EVERY`], on a thread for the process's
 /// lifetime, telling every watcher when anything in the report changes.
 pub fn sample_usage() {
@@ -534,9 +542,14 @@ pub fn sample_usage() {
             // only from its first sample, not with all it used before.
             let mut last: Option<(std::time::Instant, HashMap<i32, Duration>)> = None;
             let mut told = None;
+            let mut history = lock(&HISTORY)
+                .take()
+                .map(crate::vmlib::usage::Recorder::new);
             loop {
                 let pid = crate::supervisor::worker_pid();
                 let now = std::time::Instant::now();
+                // What the CPU figure is about; the first sample of a worker has none.
+                let took = last.as_ref().map(|(at, _)| now - *at);
                 let usage = (pid > 0)
                     .then(|| {
                         let held = crate::vcpu_policy::process_footprint(pid)?;
@@ -573,6 +586,15 @@ pub fn sample_usage() {
                     .flatten();
                 if usage.is_none() {
                     last = None;
+                }
+                if let Some(history) = &mut history {
+                    let wall = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    // Before any of it is known there is nothing to end either.
+                    if usage.is_none() || took.is_some() {
+                        history.note(usage.zip(took), wall);
+                    }
                 }
                 *lock(&USAGE) = usage;
                 // The whole report, not the usage alone: nothing pushes when the VM is asked to

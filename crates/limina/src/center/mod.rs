@@ -25,10 +25,12 @@ mod live;
 mod menus;
 mod model;
 mod overview;
+mod resources;
 mod settings;
 mod settings_window;
 mod spawn;
 mod trouble;
+mod usage;
 mod view;
 
 use std::os::fd::AsRawFd;

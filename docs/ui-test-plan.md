@@ -194,6 +194,28 @@ included) each go back to the Machines view, with the memory bar and the title "
 keeps Find's text, and the view stays narrowed to it. Opening details keeps Find's text too. Moving
 the machine to the Trash from its details goes back too.
 
+**A11. Resources.** The sidebar's Resources item (or ⌘2) shows what the machines took of the Mac:
+a Memory chart (0 to the Mac's memory) and a CPU chart (0 to 100%) with the machines stacked in
+their colours on one time axis, and a By machine table. The title is Resources, the sidebar marks
+Resources, and the toolbar holds only a Last Hour/Last Day switch. A library whose machines have
+not run in the range says "Nothing to show yet" instead, whole at the narrowest window.
+- *The record.* Boot a machine, keep one of its CPUs busy for a minute, and read its bundle's
+  `run/usage`: a line each 30 seconds (when, seconds covered, MiB held, thousandths of the Mac's
+  CPU), agreeing with its card's figures. The page shows the machine from the first seconds. Suspend
+  it: the lines end there, the chart too, and its "now" figures read "—". The record survives the
+  center being closed and the machine being stopped.
+- *History without waiting.* Write a `run/usage` for stopped machines by hand, with gaps and with
+  two of them running at once: the bands stand on each other, and a stretch nothing ran in is empty.
+- *Pointing.* Over either chart a line stands at that time in both, and a box beside it gives the
+  time and, from the top of the stack down, each machine's memory and CPU, and Together with two or
+  more. It stays inside the page at both ends of the chart and goes when the pointer leaves.
+- *Going away.* Escape, ⌘1, the sidebar's items, View ▸ As Cards or As List and ⌘F each leave it, and
+  the Cards/List switch, Find (with its text kept) and New Machine come back; after ⌘F typing goes
+  into Find. On this page every Machine menu item is disabled, and right-clicking a machine in the
+  sidebar still gives its own menu.
+- Light and dark, at 740 points and wide: the narrow table drops the average, the legend moves
+  under its heading and breaks into lines rather than cutting a name.
+
 ### B. Lifecycle
 
 Start each from Stopped unless it says otherwise. Before any suspend, leave a marker in the guest:

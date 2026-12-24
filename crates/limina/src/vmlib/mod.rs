@@ -31,3 +31,4 @@ pub mod rules;
 pub mod runtime;
 pub mod schema;
 pub mod state;
+pub mod usage;

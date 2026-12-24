@@ -57,6 +57,30 @@ TEST_ARGS = {
 # (name, file to edit, what to replace, what with, crate directory, witness)
 SABOTAGES = [
     (
+        'the time the Mac slept is counted as time a machine ran',
+        'crates/limina/src/vmlib/usage.rs',
+        """.abs() > CLOCK_SLACK_SECS""",
+        """.abs() < -CLOCK_SLACK_SECS""",
+        'crates/limina',
+        'vmlib::usage::tests::a_sleep_ends_the_stretch_where_it_began',
+    ),
+    (
+        'the usage history grows for as long as a machine runs',
+        'crates/limina/src/vmlib/usage.rs',
+        """self.lines.is_none_or(|n| n >= MAX_LINES)""",
+        """self.lines.is_none()""",
+        'crates/limina',
+        'vmlib::usage::tests::a_long_run_stays_small',
+    ),
+    (
+        'a machine that starts or stops leaves a gap between the stacked bands',
+        'crates/limina/src/center/usage.rs',
+        """if steps(i + 1) {""",
+        """if i == n && steps(i + 1) {""",
+        'crates/limina',
+        'center::usage::tests::the_bands_meet',
+    ),
+    (
         'a control-plane header may size a payload past MAX_PAYLOAD',
         'crates/limina-proto/src/lib.rs',
         """        if h.len > MAX_PAYLOAD {

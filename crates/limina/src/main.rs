@@ -1169,6 +1169,7 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
     supervisor::set_held(&cfg_with_overrides(&cfg, &args.overrides));
     vmlib::runtime::write_pidfile(&bundle)?;
+    runtime_ctl::keep_history(bundle.usage_history());
     std::mem::forget(lock);
     run_vm(cli)
 }
