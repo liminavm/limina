@@ -60,12 +60,15 @@ fn a_start_with_something_to_ask_is_refused_until_it_is_agreed_to() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(&format!("\n[[share]]\npath = {shared:?}\n"));
     std::fs::write(&toml, text).unwrap();
+    // The start above was let through, and may have left its own.
+    let pidfile = library.join("Guest.liminavm/run/supervisor.pid");
+    let _ = std::fs::remove_file(&pidfile);
     let (err, asked) = start(&bin, &library, &[]);
     assert!(asked, "{err}");
     assert!(err.contains("(read and write)"), "{err}");
     assert!(err.contains("shared"), "the folder is named: {err}");
     assert!(
-        !library.join("Guest.liminavm/run/supervisor.pid").exists(),
+        !pidfile.exists(),
         "a refused start must not write a pidfile"
     );
 

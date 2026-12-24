@@ -323,6 +323,8 @@ impl Managed {
                 "start",
                 Self::NAME,
                 "--no-window",
+                // Settings would agree to the bridging as it saved; `bridge` writes the file by hand.
+                "--approve",
                 "--shutdown-grace-secs",
                 "3",
             ])
