@@ -393,11 +393,13 @@ in words and with the log's path but none of its lines, and the card is back to 
 cold boot.
 
 **D5a. A session that no longer fits its machine.** On a suspended machine, edit `cpus` in `vm.toml`
-to another number and Resume: refused before anything starts, with "the number of virtual CPUs (was N,
-now M)" and what to do. Set it back, then move `run/resume.toml` away and Resume: refused, naming the
-file. Put it back, delete `state.toml`, and Resume: the session goes on (marker check). After each
+to another number: within a refresh the card and the list say "Cannot start: changed since it was
+suspended: the number of virtual CPUs (was N, now M)" and Resume is greyed out. Set it back, then move
+`run/resume.toml` away: refused, naming the file. Put it back, delete `state.toml`, and Resume: the session goes on (marker check). After each
 refusal the card is Suspended and `run/snapshot.bin` is there. With `run/resume.toml` away, Discard
-Suspended Session… and Start is a cold boot.
+Suspended Session… and Start is a cold boot. Last, suspend from the window's own button, move
+`run/resume.toml` away and click the button again: the window's alert names the file, and so does the
+control center's after OK.
 
 **D6. Move to Trash.** Move Bad Toml to the Trash: the alert names it, the bundle leaves the
 library for the user's own `~/.Trash`, its card goes, and nothing outside the bundle is touched.

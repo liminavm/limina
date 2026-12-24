@@ -128,28 +128,20 @@ pub fn find(snapshot: &Path, state_file: &Path) -> Found {
             None => Found::Unrecorded,
         };
     }
-    let path = record_path(snapshot);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match std::fs::read_to_string(record_path(snapshot)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Found::Missing(format!("{} is missing", path.display()));
+            return Found::Missing("run/resume.toml is missing".into());
         }
-        Err(e) => return Found::Missing(format!("{} cannot be read: {e}", path.display())),
+        Err(e) => return Found::Missing(format!("run/resume.toml cannot be read ({e})")),
     };
     match toml::from_str::<File>(&text) {
-        Ok(f) if f.version != VERSION => Found::Missing(format!(
-            "{} was written by another version of limina",
-            path.display()
-        )),
-        Ok(f) if !is_whole(&f.record) => {
-            Found::Missing(format!("{} is incomplete", path.display()))
+        Ok(f) if f.version != VERSION => {
+            Found::Missing("run/resume.toml was written by another version of limina".into())
         }
+        Ok(f) if !is_whole(&f.record) => Found::Missing("run/resume.toml is incomplete".into()),
         Ok(f) => Found::Recorded(f.record),
-        Err(e) => Found::Missing(format!(
-            "{} cannot be read: {}",
-            path.display(),
-            e.message()
-        )),
+        Err(e) => Found::Missing(format!("run/resume.toml cannot be read ({})", e.message())),
     }
 }
 
@@ -171,8 +163,8 @@ pub fn discard(snapshot: &Path) -> std::io::Result<()> {
 /// What to say when a session is refused for want of its record.
 pub fn refusal(why: &str) -> String {
     format!(
-        "the suspended session cannot be resumed without the file that says what it was started \
-         with: {why}. The session is kept"
+        "{why}: the suspended session cannot be resumed without it, because it says what the \
+         machine was started with. The session is kept"
     )
 }
 

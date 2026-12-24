@@ -3586,18 +3586,16 @@ pub fn run(
                 s.slots[timer_primary_slot.get() as usize].frames,
                 s.worker_epoch,
                 s.resume_dead,
-                s.restore_refused,
+                s.restore_refused.clone(),
             )
         };
 
         // The worker would not restore a snapshot taken on different devices. The supervisor
         // has already put the snapshot back; the user needs to know why nothing came up.
-        if exited && restore_refused {
+        if exited && let Some(why) = restore_refused {
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str(&format!("“{title}” can't resume")));
-            alert.setInformativeText(&NSString::from_str(
-                crate::supervisor::RESTORE_REFUSED_ADVICE,
-            ));
+            alert.setInformativeText(&NSString::from_str(&why));
             alert.addButtonWithTitle(&NSString::from_str("OK"));
             alert.runModal();
             save_state_final(timer_state_path.as_deref(), &window);

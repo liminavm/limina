@@ -478,7 +478,10 @@ impl WindowedSession {
                         && let Some(snapshot) = &snapshot_file
                     {
                         supervisor::keep_refused_snapshot(snapshot, suspend_state_file.as_deref());
-                        window::mark_restore_refused(&monitor_shared);
+                        window::mark_restore_refused(
+                            &monitor_shared,
+                            supervisor::RESTORE_REFUSED_ADVICE.into(),
+                        );
                     }
                     // A consumed snapshot (this run restored from it) has no further use once
                     // the worker is gone — free the ~half-GB. Missing file is the normal case.
@@ -527,11 +530,13 @@ impl WindowedSession {
                 ) {
                     Ok(n) => n,
                     Err(e) => {
-                        log::error!("relaunch after guest reboot failed: {e:#}; stopping");
                         // The spawn puts back a session it took and could not start.
                         let kept = snapshot_file.as_deref().is_some_and(|s| s.exists());
                         if resuming && kept {
-                            window::mark_restore_refused(&monitor_shared);
+                            log::error!("{}{e:#}", supervisor::NOT_RESUMED);
+                            window::mark_restore_refused(&monitor_shared, format!("{e:#}."));
+                        } else {
+                            log::error!("starting the worker again failed: {e:#}; stopping");
                         }
                         window::mark_worker_exited(&monitor_shared);
                         if resuming && !kept {

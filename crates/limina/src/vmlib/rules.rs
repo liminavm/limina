@@ -163,11 +163,11 @@ pub fn held(cfg: &VmConfig) -> BTreeMap<String, String> {
     out
 }
 
-/// The held settings that are not as they were: which, in words, and how they differ. Each once.
-pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<(String, String)> {
+/// The held settings that are not as they were, in words, and how they differ. Each once.
+pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<String> {
     let now = held(cfg);
     let keys: std::collections::BTreeSet<&String> = was.keys().chain(now.keys()).collect();
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for at in keys {
         let (a, b) = (was.get(at), now.get(at));
         if a == b {
@@ -183,7 +183,7 @@ pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<(String, S
         if a.is_none() && key == *at {
             continue;
         }
-        if out.iter().any(|(k, _)| *k == key) || out.iter().any(|(_, how)| how.starts_with(name)) {
+        if out.iter().any(|how| how.starts_with(name)) {
             continue;
         }
         let shown = |v: Option<&String>| match v.map(String::as_str) {
@@ -192,7 +192,7 @@ pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<(String, S
             Some("false") => "off".to_string(),
             Some(v) => v.to_string(),
         };
-        out.push((key, format!("{name} (was {}, now {})", shown(a), shown(b))));
+        out.push(format!("{name} (was {}, now {})", shown(a), shown(b)));
     }
     out
 }
@@ -320,22 +320,23 @@ mod tests {
     fn a_held_setting_that_changed_is_named_once_and_in_words() {
         let cfg = full();
         let was = held(&cfg);
-        assert_eq!(changed(&was, &cfg), vec![]);
+        assert_eq!(changed(&was, &cfg), Vec::<String>::new());
 
         let mut free = cfg.clone();
         free.identity.name = Some("Other".into());
         free.networks[0].ssh_port = 2300;
         free.display.metal_transport = !cfg.display.metal_transport;
-        assert_eq!(changed(&was, &free), vec![], "none of these stop a resume");
+        assert_eq!(
+            changed(&was, &free),
+            Vec::<String>::new(),
+            "none of these stop a resume"
+        );
 
         let mut now = cfg.clone();
         now.hardware.cpus = cfg.hardware.cpus + 1;
         now.shares[0].path = "/b".into();
         now.shares[0].ro = true;
-        let how: Vec<String> = changed(&was, &now)
-            .into_iter()
-            .map(|(_, how)| how)
-            .collect();
+        let how = changed(&was, &now);
         assert_eq!(how.len(), 2, "{how:?}");
         assert!(how[0].starts_with("the number of virtual CPUs (was "));
         assert!(how[1].starts_with("the shared folders "));
@@ -351,7 +352,7 @@ mod tests {
             "in the record as in the message"
         );
         was.remove("hardware.battery");
-        assert_eq!(changed(&was, &cfg), vec![]);
+        assert_eq!(changed(&was, &cfg), Vec::<String>::new());
         cfg.cdroms.push(cfg.cdroms[0].clone());
         assert_eq!(changed(&was, &cfg).len(), 1, "one more CD-ROM is a device");
     }
@@ -367,7 +368,7 @@ mod tests {
         cfg.hardware.memory = Memory("4096".into());
         cfg.hardware.input = true;
         cfg.hardware.mic = true;
-        assert_eq!(changed(&was, &cfg), vec![]);
+        assert_eq!(changed(&was, &cfg), Vec::<String>::new());
         cfg.display.window = false;
         cfg.hardware.input = false;
         assert_eq!(changed(&was, &cfg).len(), 2);

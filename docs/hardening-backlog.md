@@ -290,6 +290,8 @@ built at that width. Next: what the stale height is in `view::list_row` when the
   (818 with two machines running): the cards hold it until the next tick puts them in one column. In
   the list it goes straight to 740.
 - **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
+- **A machine whose window shows the "can't resume" alert reads as running** on its card and in
+  `limina ls` until the alert is dismissed.
 - **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
 - **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
   it by hand first.

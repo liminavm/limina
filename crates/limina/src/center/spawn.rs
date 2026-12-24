@@ -158,7 +158,14 @@ fn explain_early_exit(log_path: &std::path::Path) -> String {
 /// Failures we cannot predict from outside the process but can recognise once they happen.
 /// Pre-flight deliberately does not guess at these (`vmlib::preflight`'s "not checked" list);
 /// recognising them here is the other half of that bargain.
-fn known_cause(log: &str) -> Option<&'static str> {
+fn known_cause(log: &str) -> Option<&str> {
+    let said = log
+        .lines()
+        .rev()
+        .find_map(|l| l.split_once(crate::supervisor::NOT_RESUMED));
+    if let Some((_, why)) = said {
+        return Some(why);
+    }
     if log.contains("restore refused") {
         return Some(crate::supervisor::RESTORE_REFUSED_ADVICE);
     }
@@ -204,6 +211,16 @@ fn stop_for_good(bundle: &VmBundle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window has said it, and the center says the same rather than the end of a log.
+    #[test]
+    fn a_session_that_could_not_be_resumed_is_reported_with_its_reason() {
+        let log = format!(
+            "[t WARN x] other\n[t ERROR limina::session] {}run/resume.toml is missing: it\n[WIRE] y\n",
+            crate::supervisor::NOT_RESUMED
+        );
+        assert_eq!(known_cause(&log), Some("run/resume.toml is missing: it"));
+    }
     use crate::vmlib::bundle::tests::{basic_opts, env_lock, scratch_library};
     use crate::vmlib::import::create;
 

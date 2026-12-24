@@ -268,6 +268,9 @@ fn check_bundle(bundle: &VmBundle, out: &mut Vec<Finding>) {
     }
 }
 
+/// The way out of every finding about a session, for the control center and the command line.
+const DISCARD: &str = "boot it fresh, use Discard Suspended Session… (--discard-suspend)";
+
 /// A suspended session can resume under the granule it was saved with or a finer one, never a
 /// coarser one: the guest's layout already has 4 KiB-granular blob maps a 16 KiB stage 2 cannot
 /// express, and the restore fails part-way through its replay. A record that predates the
@@ -284,10 +287,7 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
                 bundle.dir_name(),
                 resume::refusal(why),
             )
-            .with_remedy(
-                "put the file back, or use \"Discard suspended session\" (--discard-suspend) to \
-                 boot it fresh",
-            ),
+            .with_remedy(format!("to resume, put the file back. To {DISCARD}")),
         );
     }
     let Some(record) = found.record() else {
@@ -296,26 +296,22 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
     if let Some(saved) = &record.disks {
         check_suspended_disks(bundle, cfg, saved, out);
     }
-    let changed = record
+    let changed: Vec<String> = record
         .held
         .as_ref()
         .map(|was| rules::changed(was, cfg))
         .unwrap_or_default();
-    for (key, how) in changed {
+    if !changed.is_empty() {
         out.push(
             Finding::blocker(
                 Code::SuspendedSettingChanged,
-                key,
-                format!(
-                    "{} was suspended with other settings: {how}. A suspended guest cannot be given \
-                     other devices than it was saved with",
-                    bundle.dir_name()
-                ),
+                "vm.toml",
+                format!("changed since it was suspended: {}", changed.join(", ")),
             )
-            .with_remedy(
-                "set it back to resume, or use \"Discard suspended session\" (--discard-suspend) \
-                 to boot it fresh",
-            ),
+            .with_remedy(format!(
+                "to resume, set {} back in vm.toml. To {DISCARD}",
+                if changed.len() == 1 { "it" } else { "them" }
+            )),
         );
     }
     let Some(saved) = record.ipa_granule else {
@@ -328,16 +324,14 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
                 Code::SuspendedGranuleCoarser,
                 "hardware.ipa_granule",
                 format!(
-                    "{} was suspended with {} memory pages and is now set to {}: a suspended \
+                    "it was suspended with {} memory pages and is now set to {}: a suspended \
                      guest cannot resume under coarser pages than it was saved with",
-                    bundle.dir_name(),
                     saved.label(),
                     now.label()
                 ),
             )
             .with_remedy(format!(
-                "set Memory pages back to {} to resume it, or use \"Discard suspended session\" \
-                 (--discard-suspend) to boot it fresh",
+                "to resume, set Memory pages back to {}. To {DISCARD}",
                 saved.label()
             )),
         );
@@ -356,7 +350,7 @@ fn check_suspended_disks(
         Some((
             "disk".to_string(),
             format!(
-                "it had {} disk{} and now has {}",
+                "it was suspended with {} disk{} and now has {}",
                 saved.len(),
                 if saved.len() == 1 { "" } else { "s" },
                 cfg.disks.len()
@@ -369,7 +363,10 @@ fn check_suspended_disks(
             let now = SavedDisk::of(&path, d.ro).ok()?;
             let how = was.change(&now)?;
             let shown = path.display().to_string();
-            Some((shown.clone(), format!("{shown} {how} since")))
+            Some((
+                shown.clone(),
+                format!("{shown} {how} since it was suspended"),
+            ))
         })
     };
     if let Some((subject, how)) = changed {
@@ -377,15 +374,11 @@ fn check_suspended_disks(
             Finding::blocker(
                 Code::SuspendedDiskChanged,
                 subject,
-                format!(
-                    "{} was suspended, and {how}: resuming it would damage what is on the disk",
-                    bundle.dir_name()
-                ),
+                format!("{how}: resuming it would damage what is on the disk"),
             )
-            .with_remedy(
-                "put the disk back as it was, or use \"Discard suspended session\" \
-                 (--discard-suspend) to boot it fresh",
-            ),
+            .with_remedy(format!(
+                "to resume, put the disk back as it was. To {DISCARD}"
+            )),
         );
     }
 }
@@ -786,7 +779,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(msg.contains("4 KB") && msg.contains("16 KB"), "{msg}");
-        assert!(msg.contains("Discard suspended session"), "{msg}");
+        assert!(msg.contains("Discard Suspended Session…"), "{msg}");
 
         // Same or finer: resumes.
         cfg.hardware.ipa_granule = IpaGranule::FourK;
@@ -842,8 +835,16 @@ mod tests {
         cfg.identity.name = Some("Renamed".into());
         let r = check(&bundle, &cfg, Depth::Cheap);
         assert_eq!(config_blockers(&r), vec![Code::SuspendedSettingChanged]);
-        let said = r.blockers().map(|f| f.to_string()).collect::<String>();
-        assert!(said.contains("the number of virtual CPUs (was "), "{said}");
+        let said = r
+            .blockers()
+            .find(|f| f.code == Code::SuspendedSettingChanged)
+            .unwrap()
+            .to_string();
+        // First, where a card cuts it short.
+        assert!(
+            said.starts_with("changed since it was suspended: the number of virtual CPUs (was "),
+            "{said}"
+        );
 
         std::fs::remove_file(resume::record_path(&snap)).unwrap();
         let r = check(&bundle, &cfg, Depth::Cheap);

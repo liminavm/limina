@@ -58,6 +58,10 @@ pub const WORKER_EXIT_SNAPSHOT: i32 = 126;
 /// or a port it needs is in use. Mirrors limina-vmm's constant by hand, like the two above. The supervisor puts the snapshot back ([`keep_refused_snapshot`]).
 pub const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
 
+/// Logged with the reason when a session is kept because no worker could be started for it. The
+/// control center reads the reason back (`center::spawn`).
+pub const NOT_RESUMED: &str = "the session was not resumed: ";
+
 /// What a refused resume tells the user, in the log, the window and the control center alike.
 pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session could not be resumed, and \
     the session is kept. A disk or the SSH port it needs may be in use by another VM: stop that \
