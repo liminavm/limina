@@ -1488,6 +1488,15 @@ either handshake belongs in both.
 
 ## Video
 
+### A software-decoded AV1 picture is sometimes blank or half-written
+
+Replaying virglrs's `vrend-av1` corpus (`--ctx 8`, dav1d on a Mac without AV1 hardware), the picture
+in resources 6295 to 6297 reads back all zero, or partly written, in some runs. It is always that
+picture, and the read comes long after its decode, so the write is lost rather than late. Measured
+2026-12-23 with six replays at a time: 5 of 24 runs on Mesa 372ef9d95e5, 1 of 24 on d847212e97b; none
+in 9 runs one at a time. Next: find what the stream does to that picture's codec or target right
+after the decode, and whether it can drop a decode that is still running.
+
 ### Stock-tier Firefox never gets hardware decode (virgl offers I420/YV12 as decode targets)
 `virgl_is_video_format_supported` ignores profile/entrypoint and answers with the generic sampling
 check, so vanilla mesa advertises NV12, YV12 and IYUV for decode. ffmpeg's
@@ -1874,6 +1883,15 @@ mapping, and measure it against plain FUSE before making it the default.
 ---
 
 ## Tests — flakes & coverage
+
+### virglrs's Vulkan recordings no longer play through
+
+All seven `.vkrc` corpora stop at the first image that no longer fits the memory the recorded guest
+gave it: `vkBindImageMemory2 bound past the end of its memory`, refused since virglrs 6fb8b35.
+`synoik` replays 193 of its 1348 commands, `venus` 344260 of 506657. The replay is the same on Mesa
+544c0464829, d847212e97b and 372ef9d95e5. Until they are recorded again on today's driver and their
+scores pinned, a replay says little about venus. In the same round, pin `vrend-webgl` again: four of
+its images differ from the pin, the same way on all three drivers and on the C renderer.
 
 ### `synoik_desktop_survives_snapshot_restore` has an intermittent trigger that was never isolated
 Both observed failures gave byte-identical numbers: 36/1000 landmarks moved against a 1% budget, rows
