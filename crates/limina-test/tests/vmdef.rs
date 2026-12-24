@@ -341,9 +341,9 @@ fn wait_ssh(port: &str, timeout: Duration) -> bool {
 /// M9.2 managed suspend/resume happy path — the flagship suspend feature end-to-end through the real
 /// verbs: `create → start → suspend → start`. A full-distro disk VM (systemd + logind s2idle the
 /// guest when the supervisor pulses the GPIO suspend button) is snapshotted and torn down by
-/// `limina suspend` (state.toml records `[suspended]` + a snapshot on disk), and the next
+/// `limina suspend` (a snapshot in run/, with its record beside it), and the next
 /// `limina start` RESTORES it — the guest resumes the **same boot_id** (resumed, not rebooted) with
-/// live networking, and the `[suspended]` record is consumed. Needs the Fedora image + SSH; skips
+/// live networking, and the session is consumed. Needs the Fedora image + SSH; skips
 /// (via `fedora_from_env`) if the image/firmware are absent.
 #[test]
 fn managed_vm_suspends_and_resumes() {
@@ -455,11 +455,13 @@ fn managed_vm_suspends_and_resumes() {
         Some(126),
         "the suspended supervisor should exit 126 (snapshotted); got {st:?}"
     );
-    let state = std::fs::read_to_string(bundle.join("state.toml")).unwrap_or_default();
+    let record = std::fs::read_to_string(bundle.join("run/resume.toml")).unwrap_or_default();
     assert!(
-        state.contains("[suspended]"),
-        "state.toml must record the suspend:\n{state}"
+        record.contains("[[disks]]") && record.contains("machine = "),
+        "run/resume.toml must say what the guest was started with, and its disks:\n{record}"
     );
+    // What it resumes from is not in the file that says it is safe to delete.
+    let _ = std::fs::remove_file(bundle.join("state.toml"));
     let snap = bundle.join("run/snapshot.bin");
     let snap_len = std::fs::metadata(&snap).map(|m| m.len()).unwrap_or(0);
     assert!(
@@ -530,12 +532,6 @@ fn managed_vm_suspends_and_resumes() {
         skew.abs() <= 5.0,
         "guest wallclock skewed {skew:+.1}s from the host after resume — the RTC \
          sleeptime-injection path is broken (PL031 anchoring / snapshot RTC rebuild)"
-    );
-    // The [suspended] record was consumed on start (so a later start cold-boots, not restore-loops).
-    let state2 = std::fs::read_to_string(bundle.join("state.toml")).unwrap_or_default();
-    assert!(
-        !state2.contains("[suspended]"),
-        "the [suspended] record must be consumed on restore:\n{state2}"
     );
     // SINGLE-USE (M9.4-1b): the snapshot must be renamed off its canonical path at consume time —
     // a snapshot restored twice against the advanced disk destroys the filesystem (stale btrfs
@@ -613,7 +609,7 @@ fn managed_vm_suspends_and_resumes() {
 /// `limina suspend` on a **windowed** managed VM — the shape the app and dogfood actually run,
 /// which the headless test above never exercises. A windowed supervisor handles the suspend
 /// itself (the window decides what a finished suspend means), so the run lock is not what tells
-/// the CLI the suspend landed: the `[suspended]` record and the snapshot are. The CLI must say
+/// the CLI the suspend landed: the snapshot and the record beside it are. The CLI must say
 /// "suspended" as soon as those exist, not wait out its budget and blame the guest.
 #[test]
 fn managed_windowed_vm_cli_suspend_reports_success() {
@@ -688,10 +684,10 @@ fn managed_windowed_vm_cli_suspend_reports_success() {
         .output()
         .expect("running limina suspend");
     let took = t0.elapsed();
-    let state = std::fs::read_to_string(bundle.join("state.toml")).unwrap_or_default();
+    let record = std::fs::read_to_string(bundle.join("run/resume.toml")).unwrap_or_default();
     assert!(
         out.status.success(),
-        "`limina suspend` failed after {took:?} ({}):\nstdout: {}\nstderr: {}\nstate.toml:\n{state}\n\
+        "`limina suspend` failed after {took:?} ({}):\nstdout: {}\nstderr: {}\nresume.toml:\n{record}\n\
          supervisor log:\n{}",
         out.status,
         String::from_utf8_lossy(&out.stdout),
@@ -699,8 +695,8 @@ fn managed_windowed_vm_cli_suspend_reports_success() {
         log()
     );
     assert!(
-        state.contains("[suspended]") && bundle.join("run/snapshot.bin").exists(),
-        "a successful `limina suspend` must leave the record and the snapshot:\n{state}"
+        record.contains("[[disks]]") && bundle.join("run/snapshot.bin").exists(),
+        "a successful `limina suspend` must leave the record and the snapshot:\n{record}"
     );
     eprintln!("limina suspend reported success after {took:?}");
     // Done means done: the supervisor has gone too. It writes the record while it is still

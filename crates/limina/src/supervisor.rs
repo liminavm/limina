@@ -34,7 +34,9 @@ use anyhow::{Context, Result};
 use limina_launch::connect::Connector;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
+use crate::vmlib::resume;
 use crate::vmlib::schema::Machine;
+use crate::vmlib::state::Suspended;
 
 /// Worker process exit code meaning "the guest rebooted" (PSCI `SYSTEM_RESET`) — mirrors
 /// libkrun's `FC_EXIT_CODE_REBOOT` (a clean power-off exits 0). Kept in sync by hand: limina
@@ -69,8 +71,8 @@ pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session could not 
     control center, or --discard-suspend on the command line.";
 
 /// Put a snapshot the worker refused back where the next start looks for it, undoing what
-/// [`take_pending_resume`] did at spawn: the rename to `.consumed` and the cleared
-/// `[suspended]` record. A refusal must never cost the user their suspended session.
+/// [`take_pending_resume`] did at spawn: the rename to `.consumed`, and its record. A refusal must
+/// never cost the user their suspended session.
 pub fn keep_refused_snapshot(snapshot: &std::path::Path, state_file: Option<&std::path::Path>) {
     let consumed = snapshot.with_extension("bin.consumed");
     if consumed.exists()
@@ -82,23 +84,13 @@ pub fn keep_refused_snapshot(snapshot: &std::path::Path, state_file: Option<&std
         );
         return;
     }
-    if let Some(state) = state_file {
-        // The record exactly as it was consumed, granule included; a fresh one if there was none.
-        let sus = lock_consumed()
-            .take()
-            .unwrap_or(crate::vmlib::state::Suspended {
-                snapshot: snapshot.to_path_buf(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
-            });
-        if let Err(e) = crate::vmlib::state::set_suspended(state, Some(sus)) {
-            log::error!("re-recording the suspended state failed: {e}");
-        }
+    // The record exactly as it was. If there was none, none is made up: one that says nothing would
+    // be believed.
+    if let Some(state) = state_file
+        && let Some(found) = lock_run().taken.take()
+        && let Err(e) = resume::put_back(snapshot, state, &found)
+    {
+        log::error!("putting back what the suspended session was started with failed: {e}");
     }
 }
 
@@ -363,78 +355,75 @@ pub struct ResumePaths<'a> {
     pub suspend_state_file: Option<&'a std::path::Path>,
 }
 
-/// The `[suspended]` record [`take_pending_resume`] last cleared, so a refused resume can put it
-/// back as it was ([`keep_refused_snapshot`]) — the granule it carries is not something the
-/// refusing run can reconstruct.
-static CONSUMED_RECORD: std::sync::Mutex<Option<crate::vmlib::state::Suspended>> =
-    std::sync::Mutex::new(None);
-
-fn lock_consumed() -> std::sync::MutexGuard<'static, Option<crate::vmlib::state::Suspended>> {
-    CONSUMED_RECORD.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Whether the worker last spawned runs with EL2, which is what a suspend of it must record.
-static SPAWNED_NESTED_VIRT: AtomicBool = AtomicBool::new(false);
-
-/// Whether the running worker's guest has EL2 (nested virtualization), for the `[suspended]`
-/// record a suspend writes.
-pub fn spawned_nested_virt() -> bool {
-    SPAWNED_NESTED_VIRT.load(Ordering::SeqCst)
-}
-
-/// The disks this run was given, with whether each is read-only.
-static DISKS: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
-
-/// Say what disks this run has, before its first worker.
-pub fn set_disks(disks: Vec<(PathBuf, bool)>) {
-    *DISKS.lock().unwrap_or_else(|p| p.into_inner()) = disks;
-}
-
-/// What a suspend that just landed records: what the worker was started with, and its disks as it
-/// left them. After the worker has exited, so that nothing writes to them any more.
-pub fn suspended_record(
-    snapshot: &std::path::Path,
+/// What this supervisor knows of its run that a suspend records and a refused resume puts back.
+struct Run {
+    /// The disks, with whether each is read-only.
+    disks: Vec<(PathBuf, bool)>,
     ipa_granule: crate::vmlib::schema::IpaGranule,
-) -> crate::vmlib::state::Suspended {
+    /// What the worker last spawned was started with.
+    spawned: Suspended,
+    /// What the session it resumed had recorded.
+    taken: Option<resume::Found>,
+}
+
+static RUN: std::sync::Mutex<Option<Run>> = std::sync::Mutex::new(None);
+
+/// The run, for as long as the guard is held.
+struct RunGuard(std::sync::MutexGuard<'static, Option<Run>>);
+
+fn lock_run() -> RunGuard {
+    let mut guard = RUN.lock().unwrap_or_else(|p| p.into_inner());
+    guard.get_or_insert_with(|| Run {
+        disks: Vec::new(),
+        ipa_granule: Default::default(),
+        spawned: Suspended::default(),
+        taken: None,
+    });
+    RunGuard(guard)
+}
+
+impl std::ops::Deref for RunGuard {
+    type Target = Run;
+    fn deref(&self) -> &Run {
+        self.0.as_ref().expect("made by lock_run")
+    }
+}
+
+impl std::ops::DerefMut for RunGuard {
+    fn deref_mut(&mut self) -> &mut Run {
+        self.0.as_mut().expect("made by lock_run")
+    }
+}
+
+/// Say what disks and which granule this run has, before its first worker.
+pub fn set_run(disks: Vec<(PathBuf, bool)>, ipa_granule: crate::vmlib::schema::IpaGranule) {
+    let mut run = lock_run();
+    run.disks = disks;
+    run.ipa_granule = ipa_granule;
+}
+
+/// Make the snapshot a worker has just exited over the machine's session, with what that worker was
+/// started with and its disks as it left them. After the worker has gone, so that nothing writes to
+/// them any more. A flat run's snapshot already has its own name, and no record.
+pub fn land_suspend(snapshot: &std::path::Path, managed: bool) {
     use crate::vmlib::state::SavedDisk;
-    let disks = DISKS.lock().unwrap_or_else(|p| p.into_inner());
-    crate::vmlib::state::Suspended {
-        snapshot: snapshot.to_path_buf(),
-        ipa_granule: Some(ipa_granule),
-        nested_virt: Some(spawned_nested_virt()),
-        gpu_metal: Some(spawned_gpu_metal()),
-        machine: Some(spawned_machine()),
-        mem_layout: Some(crate::elastic_mem::spawned()),
-        page_reporting: Some(crate::page_reporting::spawned()),
-        disks: disks
-            .iter()
-            .map(|(path, ro)| SavedDisk::of(path, *ro))
-            .collect::<std::io::Result<_>>()
-            .inspect_err(|e| log::warn!("suspend: the disks are not recorded: {e}"))
-            .ok(),
+    if managed {
+        let run = lock_run();
+        let shape = Suspended {
+            disks: run
+                .disks
+                .iter()
+                .map(|(path, ro)| SavedDisk::of(path, *ro))
+                .collect::<std::io::Result<_>>()
+                .inspect_err(|e| log::warn!("suspend: the disks are not recorded: {e}"))
+                .ok(),
+            ..run.spawned.clone()
+        };
+        if let Err(e) = resume::land(snapshot, &shape) {
+            log::error!("recording the suspended session failed: {e}");
+        }
     }
-}
-
-/// Whether the worker last spawned offers the Metal transport, which a suspend of it must record.
-static SPAWNED_GPU_METAL: AtomicBool = AtomicBool::new(false);
-
-/// Whether the running worker offers the guest the Metal transport, for the `[suspended]`
-/// record a suspend writes.
-pub fn spawned_gpu_metal() -> bool {
-    SPAWNED_GPU_METAL.load(Ordering::SeqCst)
-}
-
-/// The machine the worker last spawned describes to its guest, which a suspend of it must record.
-static SPAWNED_ACPI: AtomicBool = AtomicBool::new(false);
-
-/// The machine the running worker describes to its guest, for the `[suspended]` record a suspend
-/// writes.
-pub fn spawned_machine() -> Machine {
-    if SPAWNED_ACPI.load(Ordering::SeqCst) {
-        Machine::Acpi
-    } else {
-        Machine::DeviceTree
-    }
+    log::info!("VM suspended; snapshot at {}", snapshot.display());
 }
 
 /// The machine this spawn describes. As with EL2 ([`nested_virt_for_spawn`]), a resume takes what
@@ -442,11 +431,7 @@ pub fn spawned_machine() -> Machine {
 /// and keeps that choice. A managed record that does not say predates the setting, when every
 /// managed VM ran on a device tree; a flat run has no record and resumes with what it was
 /// started with.
-fn machine_for_spawn(
-    configured: Machine,
-    resumed: bool,
-    record: Option<&crate::vmlib::state::Suspended>,
-) -> Machine {
+fn machine_for_spawn(configured: Machine, resumed: bool, record: Option<&Suspended>) -> Machine {
     match (resumed, record) {
         (false, _) => configured,
         (true, Some(rec)) => rec.machine.unwrap_or(Machine::DeviceTree),
@@ -458,11 +443,7 @@ fn machine_for_spawn(
 /// resume takes what the snapshot was saved with: the transport's contexts and arenas are part of
 /// the saved virtio-gpu, and a device without the extension cannot take them, nor one with it
 /// make them up. A record that does not say predates the setting, when no managed VM offered it.
-fn gpu_metal_for_spawn(
-    configured: bool,
-    resumed: bool,
-    record: Option<&crate::vmlib::state::Suspended>,
-) -> bool {
+fn gpu_metal_for_spawn(configured: bool, resumed: bool, record: Option<&Suspended>) -> bool {
     match (resumed, record) {
         (false, _) => configured,
         (true, Some(rec)) => rec.gpu_metal.unwrap_or(false),
@@ -476,11 +457,7 @@ fn gpu_metal_for_spawn(
 /// handed it mid-run (the worker refuses either mismatch and keeps the snapshot). A managed
 /// record that does not say predates the setting, when no managed VM ran nested; a flat run has
 /// no record and resumes with what it was started with.
-fn nested_virt_for_spawn(
-    configured: bool,
-    resumed: bool,
-    record: Option<&crate::vmlib::state::Suspended>,
-) -> bool {
+fn nested_virt_for_spawn(configured: bool, resumed: bool, record: Option<&Suspended>) -> bool {
     match (resumed, record) {
         (false, _) => configured,
         (true, Some(rec)) => rec.nested_virt.unwrap_or(false),
@@ -504,34 +481,36 @@ fn nested_virt_for_spawn(
 /// transid verify failed" — destroyed a dogfood guest's filesystem).
 ///
 /// Returns the path the worker must restore from (normally the `.consumed` name; the
-/// canonical name only if the rename failed and we degrade to restoring in place).
+/// canonical name only if the rename failed and we degrade to restoring in place). An error is a
+/// session whose record is gone (`vmlib::resume`): it is left as it is, and nothing is started.
 pub fn take_pending_resume(
     snapshot: &std::path::Path,
     state_file: Option<&std::path::Path>,
-) -> Option<PathBuf> {
-    if !snapshot.exists() {
-        // Reconcile a stale [suspended] record pointing at a missing snapshot so status
-        // stops claiming a resume that can't happen.
-        if let Some(state) = state_file
-            && crate::vmlib::state::load(state)
-                .and_then(|s| s.suspended)
-                .is_some()
-        {
-            log::warn!(
-                "state.toml records a suspend but snapshot {} is missing; cold-booting",
-                snapshot.display()
-            );
-            let _ = crate::vmlib::state::set_suspended(state, None);
-        }
-        return None;
+) -> Result<Option<PathBuf>> {
+    if state_file.is_some() {
+        resume::adopt(snapshot);
     }
-    log::info!("resume pending: restoring from {}", snapshot.display());
+    lock_run().taken = None;
+    if !snapshot.exists() {
+        // An older limina's record of a session that is no longer there.
+        if let Some(state) = state_file
+            && let Err(e) = crate::vmlib::state::set_suspended(state, None)
+        {
+            log::warn!("clearing a stale suspended record failed: {e}");
+        }
+        return Ok(None);
+    }
     if let Some(state) = state_file {
-        *lock_consumed() = crate::vmlib::state::load(state).and_then(|s| s.suspended);
+        let found = resume::find(snapshot, state);
+        if let resume::Found::Missing(why) = &found {
+            anyhow::bail!("{}", resume::refusal(why));
+        }
+        lock_run().taken = Some(found);
         if let Err(e) = crate::vmlib::state::set_suspended(state, None) {
             log::warn!("clearing the suspended state failed: {e}; continuing");
         }
     }
+    log::info!("resume pending: restoring from {}", snapshot.display());
     // SINGLE-USE enforcement (M9.4-1b): rename the snapshot out of its canonical name before
     // the worker reads it. A snapshot is only valid against the disk EXACTLY as the suspend
     // left it — the resumed guest immediately advances the disk, and a second restore of the
@@ -539,7 +518,7 @@ pub fn take_pending_resume(
     // state.toml copy, a reboot relaunch, a re-run — can find the consumed snapshot at its
     // canonical path. The next suspend writes the canonical name fresh.
     let consumed = snapshot.with_extension("bin.consumed");
-    match std::fs::rename(snapshot, &consumed) {
+    Ok(match std::fs::rename(snapshot, &consumed) {
         Ok(()) => Some(consumed),
         Err(e) => {
             // Degrade: restore from the canonical path (worse invalidation, still a cleared
@@ -547,7 +526,7 @@ pub fn take_pending_resume(
             log::warn!("marking the snapshot consumed failed: {e}; restoring in place");
             Some(snapshot.to_path_buf())
         }
-    }
+    })
 }
 
 /// Create a socketpair of the given type; set CLOEXEC on the supervisor end (fd.0) so the
@@ -789,7 +768,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     // `take_pending_resume` for why (a reboot relaunch must cold-boot, not re-restore).
     let mut resumed = false;
     if let Some(snap) = &spec.snapshot_file
-        && let Some(pending) = take_pending_resume(snap, spec.suspend_state_file.as_deref())
+        && let Some(pending) = take_pending_resume(snap, spec.suspend_state_file.as_deref())?
     {
         args.push("--restore".into());
         args.push(pending.into_os_string());
@@ -807,11 +786,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             args.push("--boot-menu".into());
         }
     }
-    let record = if spec.suspend_state_file.is_some() {
-        lock_consumed().clone()
-    } else {
-        None
-    };
+    let record = lock_run().taken.as_ref().and_then(|f| f.record().cloned());
     let nested_virt = nested_virt_for_spawn(spec.nested_virt, resumed, record.as_ref());
     if nested_virt != spec.nested_virt {
         log::info!(
@@ -822,7 +797,6 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if nested_virt {
         args.push("--nested-virt".into());
     }
-    SPAWNED_NESTED_VIRT.store(nested_virt, Ordering::SeqCst);
     let machine = machine_for_spawn(spec.machine, resumed, record.as_ref());
     if machine != spec.machine {
         log::info!(
@@ -833,7 +807,6 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if machine == Machine::Acpi {
         args.push("--acpi".into());
     }
-    SPAWNED_ACPI.store(machine == Machine::Acpi, Ordering::SeqCst);
     let gpu_metal = gpu_metal_for_spawn(spec.gpu_metal, resumed, record.as_ref());
     if gpu_metal != spec.gpu_metal {
         log::info!(
@@ -844,7 +817,6 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if gpu_metal {
         args.push("--gpu-metal".into());
     }
-    SPAWNED_GPU_METAL.store(gpu_metal, Ordering::SeqCst);
     let page_reporting = crate::page_reporting::for_spawn(
         spec.page_reporting,
         crate::page_reporting::learned(spec.suspend_state_file.as_deref()),
@@ -854,7 +826,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if page_reporting {
         args.push("--balloon-free-page-reporting".into());
     }
-    crate::page_reporting::note_spawn(page_reporting, spec.suspend_state_file.as_deref());
+    crate::page_reporting::note_spawn(spec.suspend_state_file.as_deref());
     let mem_layout = spec
         .mem
         .layout(resumed.then(|| record.as_ref().and_then(|r| r.mem_layout)));
@@ -865,6 +837,24 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             .map(Into::into),
     );
     crate::elastic_mem::note_spawn(&spec.mem, mem_layout, resumed);
+    {
+        let mut run = lock_run();
+        run.spawned = Suspended {
+            ipa_granule: Some(run.ipa_granule),
+            nested_virt: Some(nested_virt),
+            gpu_metal: Some(gpu_metal),
+            machine: Some(machine),
+            mem_layout: Some(mem_layout),
+            page_reporting: Some(page_reporting),
+            ..Default::default()
+        };
+        if spec.suspend_state_file.is_some()
+            && let Some(snap) = &spec.snapshot_file
+            && let Err(e) = resume::begin(snap, &run.spawned)
+        {
+            log::warn!("what this start gives the guest is not recorded: {e}");
+        }
+    }
 
     // When running from an assembled limina.app, hand the worker the bundle-relative venus
     // env (KK ICD + zink-on-KK Mesa selectors). In a dev/cargo run no bundle is present, so
@@ -1428,15 +1418,10 @@ mod tests {
     /// The Metal transport follows the snapshot on a resume, as EL2 does.
     #[test]
     fn a_resume_offers_the_metal_transport_the_snapshot_was_saved_with() {
-        let rec = |gpu_metal| crate::vmlib::state::Suspended {
+        let rec = |gpu_metal| Suspended {
             snapshot: PathBuf::from("/b/run/snapshot.bin"),
-            ipa_granule: None,
-            nested_virt: None,
             gpu_metal,
-            machine: None,
-            mem_layout: None,
-            page_reporting: None,
-            disks: None,
+            ..Default::default()
         };
         assert!(gpu_metal_for_spawn(true, false, Some(&rec(Some(false)))));
         assert!(!gpu_metal_for_spawn(true, true, Some(&rec(None))));
@@ -1447,15 +1432,10 @@ mod tests {
 
     #[test]
     fn a_resume_follows_the_snapshot_and_a_cold_boot_the_setting() {
-        let rec = |nested_virt| crate::vmlib::state::Suspended {
+        let rec = |nested_virt| Suspended {
             snapshot: PathBuf::from("/b/run/snapshot.bin"),
-            ipa_granule: None,
             nested_virt,
-            gpu_metal: None,
-            machine: None,
-            mem_layout: None,
-            page_reporting: None,
-            disks: None,
+            ..Default::default()
         };
         assert!(nested_virt_for_spawn(true, false, None));
         assert!(!nested_virt_for_spawn(false, false, Some(&rec(Some(true)))));
@@ -1471,15 +1451,10 @@ mod tests {
     #[test]
     fn a_resume_keeps_the_machine_it_was_saved_on() {
         use Machine::{Acpi, DeviceTree};
-        let rec = |machine| crate::vmlib::state::Suspended {
+        let rec = |machine| Suspended {
             snapshot: "/vm/run/snapshot.bin".into(),
-            ipa_granule: None,
-            nested_virt: None,
-            gpu_metal: None,
             machine,
-            mem_layout: None,
-            page_reporting: None,
-            disks: None,
+            ..Default::default()
         };
         assert_eq!(machine_for_spawn(Acpi, false, None), Acpi);
         assert_eq!(
@@ -1559,20 +1534,16 @@ mod tests {
         std::fs::write(&snap, b"fake-snapshot").unwrap();
         crate::vmlib::state::set_suspended(
             &state,
-            Some(crate::vmlib::state::Suspended {
+            Some(Suspended {
                 snapshot: snap.clone(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();
 
-        let got = take_pending_resume(&snap, Some(&state)).expect("a pending resume");
+        let got = take_pending_resume(&snap, Some(&state))
+            .unwrap()
+            .expect("a pending resume");
         assert_eq!(got, dir.join("snapshot.bin.consumed"));
         assert!(!snap.exists(), "snapshot must leave its canonical name");
         assert!(got.exists(), "consumed snapshot must hold the payload");
@@ -1584,12 +1555,13 @@ mod tests {
         );
 
         // The SAME check again (what a reboot relaunch does) must find nothing: one-shot.
-        assert_eq!(take_pending_resume(&snap, Some(&state)), None);
+        assert_eq!(take_pending_resume(&snap, Some(&state)).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A resume the worker refused must leave the VM exactly as suspended as it was: the
-    /// snapshot back at its canonical name and the `[suspended]` record back in state.toml.
+    /// A resume the worker refused must leave the VM exactly as suspended as it was: the snapshot
+    /// back at its canonical name, and no record made up for one that had none, since a record that
+    /// says nothing would send the next resume to the wrong machine.
     #[test]
     fn a_refused_resume_keeps_the_suspended_session() {
         let _serial = resume_tests();
@@ -1597,24 +1569,68 @@ mod tests {
         let snap = dir.join("snapshot.bin");
         let state = dir.join("state.toml");
         std::fs::write(&snap, b"fake-snapshot").unwrap();
-        take_pending_resume(&snap, Some(&state)).expect("a pending resume");
+        take_pending_resume(&snap, Some(&state))
+            .unwrap()
+            .expect("a pending resume");
 
         keep_refused_snapshot(&snap, Some(&state));
 
         assert_eq!(std::fs::read(&snap).unwrap(), b"fake-snapshot");
         assert!(!dir.join("snapshot.bin.consumed").exists());
-        assert_eq!(
-            crate::vmlib::state::load(&state)
-                .and_then(|s| s.suspended)
-                .map(|s| s.snapshot),
-            Some(snap.clone())
-        );
+        assert_eq!(resume::find(&snap, &state), resume::Found::Unrecorded);
         // And the next start finds it again.
-        assert!(take_pending_resume(&snap, Some(&state)).is_some());
+        assert!(take_pending_resume(&snap, Some(&state)).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The consumed record is process-global (see `CONSUMED_RECORD`), so these take turns.
+    /// The spawn that is refused has written its own record over the session's by then.
+    #[test]
+    fn a_refused_resume_puts_the_whole_record_back() {
+        let _serial = resume_tests();
+        let dir = scratch("refused-record");
+        let snap = dir.join("snapshot.bin");
+        let state = dir.join("state.toml");
+        let shape = Suspended {
+            ipa_granule: Some(Default::default()),
+            nested_virt: Some(false),
+            gpu_metal: Some(true),
+            machine: Some(Machine::Acpi),
+            mem_layout: Some(crate::elastic_mem::MemLayout::Probe),
+            page_reporting: Some(true),
+            disks: Some(Vec::new()),
+            ..Default::default()
+        };
+        std::fs::write(resume::arriving(&snap), b"fake-snapshot").unwrap();
+        resume::land(&snap, &shape).unwrap();
+        take_pending_resume(&snap, Some(&state))
+            .unwrap()
+            .expect("a pending resume");
+        resume::begin(&snap, &shape).unwrap();
+
+        keep_refused_snapshot(&snap, Some(&state));
+        assert_eq!(resume::find(&snap, &state), resume::Found::Recorded(shape));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session whose record is gone is neither resumed on a guess nor passed over by a cold boot.
+    #[test]
+    fn a_session_without_its_record_stops_the_start() {
+        let _serial = resume_tests();
+        let dir = scratch("no-record");
+        let snap = dir.join("snapshot.bin");
+        let state = dir.join("state.toml");
+        std::fs::write(resume::arriving(&snap), b"fake-snapshot").unwrap();
+        resume::adopt(&snap);
+        let why = format!(
+            "{:#}",
+            take_pending_resume(&snap, Some(&state)).unwrap_err()
+        );
+        assert!(why.contains("resume.toml is missing"), "{why}");
+        assert!(snap.exists(), "the session is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The consumed record is process-global (see [`RUN`]), so these take turns.
     fn resume_tests() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|p| p.into_inner())
@@ -1629,18 +1645,15 @@ mod tests {
         let snap = dir.join("snapshot.bin");
         let state = dir.join("state.toml");
         std::fs::write(&snap, b"fake-snapshot").unwrap();
-        let rec = crate::vmlib::state::Suspended {
+        let rec = Suspended {
             snapshot: snap.clone(),
             ipa_granule: Some(crate::vmlib::schema::IpaGranule::FourK),
-            nested_virt: None,
-            gpu_metal: None,
-            machine: None,
-            mem_layout: None,
-            page_reporting: None,
-            disks: None,
+            ..Default::default()
         };
         crate::vmlib::state::set_suspended(&state, Some(rec.clone())).unwrap();
-        take_pending_resume(&snap, Some(&state)).expect("a pending resume");
+        take_pending_resume(&snap, Some(&state))
+            .unwrap()
+            .expect("a pending resume");
         keep_refused_snapshot(&snap, Some(&state));
         assert_eq!(
             crate::vmlib::state::load(&state).and_then(|s| s.suspended),
@@ -1657,20 +1670,14 @@ mod tests {
         let state = dir.join("state.toml");
         crate::vmlib::state::set_suspended(
             &state,
-            Some(crate::vmlib::state::Suspended {
+            Some(Suspended {
                 snapshot: snap.clone(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();
 
-        assert_eq!(take_pending_resume(&snap, Some(&state)), None);
+        assert_eq!(take_pending_resume(&snap, Some(&state)).unwrap(), None);
         assert!(
             crate::vmlib::state::load(&state)
                 .and_then(|s| s.suspended)

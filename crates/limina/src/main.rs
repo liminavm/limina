@@ -2040,12 +2040,13 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     if cli.window {
         runtime_ctl::set_windowed();
     }
-    supervisor::set_disks(
+    supervisor::set_run(
         cli.disk
             .iter()
             .filter_map(|spec| parse_disk(spec).ok())
             .map(|d| (d.path, d.read_only))
             .collect(),
+        cli.ipa_granule,
     );
     if let Err(e) = runtime_ctl::serve() {
         log::warn!("runtime: no runtime socket for this run: {e:#}");
@@ -2332,7 +2333,12 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     // trigger). Works for both the headless and windowed paths since it rides `args`/`base_args`.
     if let Some(path) = &cli.snapshot_file {
         args.push("--snapshot-file".into());
-        args.push(path_arg(path)?);
+        // A managed machine's is a session only once its record is beside it.
+        args.push(if cli.suspend_state_file.is_some() {
+            path_arg(&vmlib::resume::arriving(path))?
+        } else {
+            path_arg(path)?
+        });
     }
     let grace = Duration::from_secs(cli.shutdown_grace_secs);
 
@@ -2668,7 +2674,6 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             default_content,
             suspend_state_file: cli.suspend_state_file.clone(),
             snapshot_file: cli.snapshot_file.clone(),
-            ipa_granule: cli.ipa_granule,
             nested_virt: cli.nested_virt,
             gpu_metal: cli.gpu_metal,
             page_reporting: cli.balloon_free_page_reporting,
@@ -2683,7 +2688,10 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             // at worker spawn inside the session). Separate from `restore_splash`, which is
             // additionally conditioned on the splash FILE existing: a restore with no splash
             // is still a restore, and the display path has to know.
-            restoring: cli.snapshot_file.as_ref().is_some_and(|p| p.exists()),
+            restoring: cli
+                .snapshot_file
+                .as_ref()
+                .is_some_and(|p| vmlib::resume::session(p).is_some()),
             // Checked as the firmware will check it (`bootlogo::load`) before any start.
             boot_logo: boot_logo.clone(),
             // The firmware opens on its console: no logo to pre-paint.
@@ -2692,7 +2700,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             restore_splash: cli
                 .snapshot_file
                 .as_ref()
-                .filter(|p| p.exists())
+                .filter(|p| vmlib::resume::session(p).is_some())
                 .map(|p| splash_beside(p, cli.suspend_state_file.is_some()))
                 .filter(|p| p.exists()),
         });
@@ -2747,13 +2755,12 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     // start's auto-resume detects). Managed VMs only (a flat `--disk` run sets no
     // `suspend_state_file`, so this is a no-op there).
     if code == supervisor::WORKER_EXIT_SNAPSHOT {
-        if let (Some(state_file), Some(snapshot)) = (&cli.suspend_state_file, &cli.snapshot_file) {
-            let sus = supervisor::suspended_record(snapshot, cli.ipa_granule);
-            match vmlib::state::set_suspended(state_file, Some(sus)) {
-                Ok(()) => log::info!("VM suspended; snapshot at {}", snapshot.display()),
-                Err(e) => log::error!("persisting the suspended state failed: {e}"),
-            }
-        } else if let Some(snapshot) = &cli.snapshot_file {
+        if let Some(snapshot) = &cli.snapshot_file {
+            supervisor::land_suspend(snapshot, cli.suspend_state_file.is_some());
+        }
+        if cli.suspend_state_file.is_none()
+            && let Some(snapshot) = &cli.snapshot_file
+        {
             // Flat run (#20): no state.toml to persist into — the snapshot beside the disk IS
             // the record. Printed directly (default log level hides info!) so the CLI user
             // learns the resume contract.
@@ -3154,9 +3161,9 @@ fn default_arm_flat_suspend(cli: &mut Cli) -> Result<()> {
     }
     if cli.discard_suspend
         && let Some(snap) = cli.snapshot_file.clone()
-        && snap.exists()
+        && vmlib::resume::session(&snap).is_some()
     {
-        std::fs::remove_file(&snap)
+        vmlib::resume::discard(&snap)
             .with_context(|| format!("discarding the pending suspend {snap:?}"))?;
         let managed = cli.suspend_state_file.is_some();
         let _ = std::fs::remove_file(splash_beside(&snap, managed));
@@ -3511,13 +3518,7 @@ mod tests {
             &state,
             Some(vmlib::state::Suspended {
                 snapshot: snap.clone(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();

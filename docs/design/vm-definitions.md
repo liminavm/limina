@@ -14,17 +14,24 @@ SSH port) must survive restarts.
 ```
 Fedora.liminavm/
 ├─ vm.toml              # the definition (§3)
-├─ state.toml           # machine-written: window placement, menu choices, the suspended record
+├─ state.toml           # machine-written: window placement, menu choices, what guests have taught
 ├─ disks/               # default home for images (the definition may reference absolute paths)
-├─ run/                 # lock, supervisor.pid, the suspend snapshot and its splash
+├─ run/                 # lock, supervisor.pid, the suspend snapshot, its record and its splash
 ├─ efi.vars             # UEFI variables
 ├─ tpm.state            # the TPM, when hardware.tpm is on
 ├─ pipeline-cache.key
 └─ logs/
 ```
 
-`state.toml` is kept out of `vm.toml` so that dragging a window never rewrites user config. While
-the VM is suspended it also holds what the resume must follow (`Suspended` in `vmlib/state.rs`).
+`state.toml` is kept out of `vm.toml` so that dragging a window never rewrites user config. It can be
+deleted at any time: nothing in it is needed to start or resume the machine. Every save reads, changes
+and writes it under a lock, and a file this build cannot read is set aside, not overwritten.
+
+A suspended session is two files in `run/` (`vmlib/resume.rs`): `snapshot.bin`, the guest, and
+`resume.toml`, what it was started with and must be given again. The worker saves the snapshot as
+`snapshot.bin.new`; it takes its name once the record is complete. A session without a readable record
+is refused by name and kept. One that an older limina suspended has its record in `state.toml`, and
+resumes from it.
 
 - The library is a directory of bundles (§8). A bundle is self-contained and Finder-copyable;
   commands take a library name or a path.

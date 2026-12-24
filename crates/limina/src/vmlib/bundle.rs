@@ -91,11 +91,16 @@ impl VmBundle {
     }
 
     /// The VM's suspend snapshot file (M9.2). Written by the worker when the guest is suspended
-    /// (`limina suspend`) and reloaded on the next start when `state.toml` records `[suspended]`.
+    /// (`limina suspend`) and reloaded on the next start, with the record beside it (`vmlib::resume`).
     /// Lives under `run/` (per-boot state, not user content) so it travels with the bundle but is
     /// clearly disposable.
     pub fn snapshot_bin(&self) -> PathBuf {
         self.run_dir().join("snapshot.bin")
+    }
+
+    /// The suspended session's snapshot, if there is one to resume (`vmlib::resume`).
+    pub fn session(&self) -> Option<PathBuf> {
+        super::resume::session(&self.snapshot_bin())
     }
 
     /// The restore splash the window shows until a resumed guest's first frame, written beside
@@ -109,12 +114,9 @@ impl VmBundle {
     /// know the VM is stopped — a running VM's armed snapshot path is its own business.
     pub fn discard_suspend(&self) -> Result<bool> {
         let snapshot = self.snapshot_bin();
-        let had = snapshot.exists();
-        if had {
-            std::fs::remove_file(&snapshot).with_context(|| {
-                format!("discarding the suspended session {}", snapshot.display())
-            })?;
-        }
+        let had = self.session().is_some();
+        super::resume::discard(&snapshot)
+            .with_context(|| format!("discarding the suspended session {}", snapshot.display()))?;
         // The splash and the record are only meaningful beside a snapshot; clear any leftovers.
         let _ = std::fs::remove_file(self.splash_png());
         if super::state::load(&self.state_toml()).is_some_and(|s| s.suspended.is_some()) {
@@ -686,13 +688,7 @@ pub(crate) mod tests {
             &b.state_toml(),
             Some(state::Suspended {
                 snapshot: b.snapshot_bin(),
-                ipa_granule: None,
-                nested_virt: None,
-                gpu_metal: None,
-                machine: None,
-                mem_layout: None,
-                page_reporting: None,
-                disks: None,
+                ..Default::default()
             }),
         )
         .unwrap();

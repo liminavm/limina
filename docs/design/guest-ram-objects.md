@@ -145,7 +145,7 @@ QEMU's works only on Linux hosts.
   its RAM until `virtio_mem` loads, and for the whole session if it never does; a boot that runs
   300 s without binding clears the flag, so the next one probes again.
 
-A resume takes the layout recorded in its `[suspended]` record, whatever has been learned since.
+A resume takes the layout in the record beside its snapshot (`run/resume.toml`), whatever has been learned since.
 A reboot relaunch inside one session takes what has been learned, so it may split where the first
 boot probed. `LIMINA_VIRTIO_MEM=split` forces Split on every boot with a range, managed or not; a resume still
 takes its recorded layout. `LIMINA_VIRTIO_MEM=<MiB>` is a test lever, not a mode: a fixed region

@@ -19,7 +19,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::qga::client::Qga;
@@ -98,18 +97,11 @@ pub fn learned(state_file: Option<&Path>) -> Option<bool> {
     state::load(state_file?)?.page_reporting
 }
 
-static SPAWNED: AtomicBool = AtomicBool::new(false);
 static STATE_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Record what the worker just spawned offers, and where to keep what its guest teaches.
-pub fn note_spawn(on: bool, state_file: Option<&Path>) {
-    SPAWNED.store(on, Ordering::SeqCst);
+/// Say where to keep what the guest of the worker being spawned teaches.
+pub fn note_spawn(state_file: Option<&Path>) {
     *STATE_FILE.lock().unwrap_or_else(|p| p.into_inner()) = state_file.map(Path::to_path_buf);
-}
-
-/// Whether the running worker offers reporting, for the `[suspended]` record a suspend writes.
-pub fn spawned() -> bool {
-    SPAWNED.load(Ordering::SeqCst)
 }
 
 /// Ask the guest behind a freshly attached agent port which kernel it runs, and record whether
@@ -201,14 +193,8 @@ mod tests {
 
     fn record(page_reporting: Option<bool>) -> state::Suspended {
         state::Suspended {
-            snapshot: "snap".into(),
-            ipa_granule: None,
-            nested_virt: None,
-            gpu_metal: None,
-            machine: None,
-            mem_layout: None,
             page_reporting,
-            disks: None,
+            ..Default::default()
         }
     }
 

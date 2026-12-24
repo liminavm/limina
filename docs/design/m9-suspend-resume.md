@@ -14,7 +14,7 @@ bracket), `venus-snapshot-replay.md` (GPU state), `host-sleep-s2idle.md` (host s
 **Snapshot.** `limina suspend`, the window's Suspend, and closing the window (`[display]
 on_window_close`, default suspend) all run one bracket. The supervisor brings every vCPU online and
 signals the worker; the worker presses the guest's suspend button, waits for the guest's s2idle,
-writes the snapshot and exits 126; the supervisor records `[suspended]` in `state.toml`. A guest
+writes the snapshot and exits 126; the supervisor completes the record in `run/resume.toml` and gives the snapshot its name. A guest
 that does not quiesce in time is woken and keeps running (the worker allows 45 s, the supervisor
 `SUSPEND_BRACKET_TIMEOUT`). A guest that is not quiesced is never snapshotted: it would restore
 into subtle corruption. The raw `SIGUSR1` snapshot is a test seam, armed only by
@@ -44,7 +44,7 @@ modification time differs from what the suspend recorded, or a disk was added, r
 read-only flag changed (`Suspended::disks`). This covers starts, not a resume from the still-open
 window, nor flat `--disk` runs.
 
-**What the resume follows.** The `[suspended]` record holds the choices baked into the guest
+**What the resume follows.** The record beside the snapshot, `run/resume.toml` (`vmlib/resume.rs`), holds the choices baked into the guest
 (`Suspended` in `vmlib/state.rs`); the resume uses them, whatever `vm.toml` says now.
 
 **Restore streams frames.** The worker reads and validates the head, then reads RAM frames on a

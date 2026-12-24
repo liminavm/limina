@@ -353,11 +353,13 @@ pub fn suspend_verdict(
     }
 }
 
-/// The modification time of the snapshot `state.toml`'s `[suspended]` record names, when both
-/// the record and the file exist — the pair a resume needs.
+/// When the machine's session was saved. The snapshot has its name only once its record is there
+/// (`vmlib::resume`), so this is a pair that can be resumed.
 fn suspend_stamp(bundle: &VmBundle) -> Option<std::time::SystemTime> {
-    let record = super::state::load(&bundle.state_toml())?.suspended?;
-    std::fs::metadata(&record.snapshot).ok()?.modified().ok()
+    std::fs::metadata(bundle.snapshot_bin())
+        .ok()?
+        .modified()
+        .ok()
 }
 
 /// How long [`wait_stopped`] waits, once the supervisor is gone, for its worker to let go of the
@@ -416,8 +418,7 @@ pub fn state(bundle: &VmBundle) -> MachineState {
 /// What the machine is doing, with `told` for what its supervisor says of itself.
 pub fn state_told(bundle: &VmBundle, told: impl FnOnce(i32) -> Told) -> MachineState {
     let up = supervisor(bundle).map(|pid| (pid, told(pid)));
-    // The snapshot file is what a start resumes; the record beside it can be out of date.
-    MachineState::of(up, bundle.snapshot_bin().exists())
+    MachineState::of(up, bundle.session().is_some())
 }
 
 /// Whether the machine has a supervisor, by the run lock alone.

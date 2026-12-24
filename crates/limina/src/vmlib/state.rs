@@ -15,12 +15,9 @@ use std::path::{Path, PathBuf};
 pub struct VmState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
-    /// Present iff the VM was suspended (M9.2): the guest was snapshotted to `snapshot` and the
-    /// process torn down. STATUS ONLY (what `limina ls` / the control center show): the resume
-    /// decision is made from the snapshot file's presence at worker spawn, not from this record
-    /// (`supervisor::take_pending_resume`, which also clears this when it consumes the snapshot —
-    /// or reconciles a stale record whose snapshot is gone). Absent for a normally-stopped or
-    /// running VM.
+    /// The record of a session an older limina suspended. Read, and cleared when that session is
+    /// resumed or discarded; the record of one suspended today is beside its snapshot
+    /// (`vmlib::resume`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspended: Option<Suspended>,
     /// Which guest connector each host panel owns, as `[panel_key, slot]` pairs.
@@ -133,10 +130,12 @@ mod u64_bits_as_i64 {
     }
 }
 
-/// A durable "this VM is suspended" record (M9.2). See [`VmState::suspended`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What a suspended guest was started with and has to be given again (`vmlib::resume`). Every field
+/// a resume follows is there in a record written today; `None` is an older limina's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Suspended {
-    /// The snapshot file the worker wrote (the bundle's `run/snapshot.bin`).
+    /// The snapshot file, as older liminas recorded it. The record is beside it now.
+    #[serde(default, skip_serializing_if = "is_empty")]
     pub snapshot: PathBuf,
     /// The stage-2 granule the guest was saved under. A resume under a coarser one cannot
     /// express the layout the guest already built (`vmlib::preflight` refuses it). `None` in a
@@ -175,6 +174,10 @@ pub struct Suspended {
     /// it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disks: Option<Vec<SavedDisk>>,
+}
+
+fn is_empty(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 /// A disk of a suspended guest: enough to tell that it is the same one and that nothing has written
@@ -268,9 +271,8 @@ fn change(path: &Path, with: impl FnOnce(&mut VmState)) -> std::io::Result<()> {
     save(path, &state)
 }
 
-/// Load-modify-save the `[suspended]` record while preserving every other field (window
-/// placement). Passing `Some(..)` marks the VM suspended (worker exited 126); `None` clears it
-/// (consumed on restore, or a normal stop). A missing/corrupt file starts from `VmState::default`.
+/// Clear an older limina's record of a suspended session, or put it back
+/// ([`VmState::suspended`]), leaving everything else alone.
 pub fn set_suspended(path: &Path, suspended: Option<Suspended>) -> std::io::Result<()> {
     change(path, |s| s.suspended = suspended)
 }

@@ -26,6 +26,7 @@ mod edit;
 pub mod import;
 pub mod logrot;
 pub mod preflight;
+pub mod resume;
 pub mod runtime;
 pub mod schema;
 pub mod state;

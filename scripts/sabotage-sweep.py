@@ -712,6 +712,25 @@ SABOTAGES = [
         'agreeing_covers_what_was_listed_and_no_more',
     ),
     (
+        'a session whose record is gone is resumed on a guess',
+        'crates/limina/src/supervisor.rs',
+        """        if let resume::Found::Missing(why) = &found {
+            anyhow::bail!("{}", resume::refusal(why));
+        }
+""",
+        "",
+        'crates/limina',
+        'a_session_without_its_record_stops_the_start',
+    ),
+    (
+        'a refused resume leaves the record of the start it refused',
+        'crates/limina/src/vmlib/resume.rs',
+        """        Found::Recorded(r) => write(&record_path(snapshot), r),""",
+        """        Found::Recorded(_) => Ok(()),""",
+        'crates/limina',
+        'a_refused_resume_puts_the_whole_record_back',
+    ),
+    (
         'two savers of state.toml overwrite each other',
         'crates/limina/src/vmlib/state.rs',
         """    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {""",

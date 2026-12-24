@@ -79,8 +79,6 @@ pub struct SessionConfig {
     pub suspend_state_file: Option<PathBuf>,
     /// The snapshot file the worker writes on suspend (the bundle's `run/snapshot.bin`).
     pub snapshot_file: Option<PathBuf>,
-    /// The stage-2 granule the worker runs under, recorded with a suspend.
-    pub ipa_granule: crate::vmlib::schema::IpaGranule,
     /// Whether a cold boot gives the guest EL2 ([`supervisor::WorkerSpec::nested_virt`]).
     pub nested_virt: bool,
     /// Whether a cold boot offers the Metal transport ([`supervisor::WorkerSpec::gpu_metal`]).
@@ -346,7 +344,6 @@ impl WindowedSession {
             default_content,
             suspend_state_file,
             snapshot_file,
-            ipa_granule,
             nested_virt,
             gpu_metal,
             page_reporting,
@@ -473,18 +470,8 @@ impl WindowedSession {
                         // Before mark_worker_exited, so the window's exit path sees both
                         // flags together and saves the restore splash (M9.4).
                         window::mark_worker_suspended(&monitor_shared);
-                        if let (Some(state_file), Some(snapshot)) =
-                            (&suspend_state_file, &snapshot_file)
-                        {
-                            let sus = supervisor::suspended_record(snapshot, ipa_granule);
-                            match crate::vmlib::state::set_suspended(state_file, Some(sus)) {
-                                Ok(()) => {
-                                    log::info!("VM suspended; snapshot at {}", snapshot.display())
-                                }
-                                Err(e) => {
-                                    log::error!("persisting the suspended state failed: {e}")
-                                }
-                            }
+                        if let Some(snapshot) = &snapshot_file {
+                            supervisor::land_suspend(snapshot, suspend_state_file.is_some());
                         }
                     }
                     if code == supervisor::WORKER_EXIT_RESTORE_REFUSED

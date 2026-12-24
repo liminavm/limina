@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::vmlib::resume;
 use crate::vmlib::state::SavedDisk;
 use crate::vmlib::{
     bundle::VmBundle,
@@ -89,6 +90,8 @@ pub enum Code {
     FirmwareUnresolvable,
     SuspendedGranuleCoarser,
     SuspendedDiskChanged,
+    /// The file that says what the suspended session was started with is gone or unreadable.
+    SuspendedRecordMissing,
 }
 
 impl Code {
@@ -264,11 +267,24 @@ fn check_bundle(bundle: &VmBundle, out: &mut Vec<Finding>) {
 /// express, and the restore fails part-way through its replay. A record that predates the
 /// granule says nothing, and a pending resume without its snapshot is not a resume.
 fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
-    if !bundle.snapshot_bin().exists() {
+    if bundle.session().is_none() {
         return;
     }
-    let Some(record) = crate::vmlib::state::load(&bundle.state_toml()).and_then(|s| s.suspended)
-    else {
+    let found = resume::find(&bundle.snapshot_bin(), &bundle.state_toml());
+    if let resume::Found::Missing(why) = &found {
+        out.push(
+            Finding::blocker(
+                Code::SuspendedRecordMissing,
+                bundle.dir_name(),
+                resume::refusal(why),
+            )
+            .with_remedy(
+                "put the file back, or use \"Discard suspended session\" (--discard-suspend) to \
+                 boot it fresh",
+            ),
+        );
+    }
+    let Some(record) = found.record() else {
         return;
     };
     if let Some(saved) = &record.disks {
@@ -721,12 +737,7 @@ mod tests {
                 Some(Suspended {
                     snapshot: bundle.snapshot_bin(),
                     ipa_granule: g,
-                    nested_virt: None,
-                    gpu_metal: None,
-                    machine: None,
-                    mem_layout: None,
-                    page_reporting: None,
-                    disks: None,
+                    ..Default::default()
                 }),
             )
             .unwrap()
@@ -878,13 +889,8 @@ mod tests {
                 &bundle.state_toml(),
                 Some(Suspended {
                     snapshot: bundle.snapshot_bin(),
-                    ipa_granule: None,
-                    nested_virt: None,
-                    gpu_metal: None,
-                    machine: None,
-                    mem_layout: None,
-                    page_reporting: None,
                     disks,
+                    ..Default::default()
                 }),
             )
             .unwrap()
