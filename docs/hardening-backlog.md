@@ -1622,6 +1622,25 @@ than globally. That is a `[kosmickrisp-guest]` change for the enhanced tier (sto
 timeline, correct and slower), and it would ride the same delivery as the END_FRAME fence of the
 async-decode design's phase 3.
 
+### Firefox shows video about 40 ms ahead of its sound, and more as playback starts
+Measured on built-in speakers (`spikes/av-sync/RESULTS.md`): settled near 40 ms, up to 113 ms in the
+first ten seconds, the same for VP9 and AV1 and for hardware and software decoding; Chromium is around
+zero on the same guest. The sound leaves on time, so it is Firefox's idea of what is audible that is
+off. 28 ms of it could be the latency PipeWire hides (§Audio), which the other players do not see
+either. Next: what `pa_stream_get_latency` tells Firefox while it settles, and the same with hardware
+AV1 on an M3 or later.
+
+### mpv freezes and Showtime is green with hardware decode
+On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames
+(3 of 3) as virglrs refuses `Transfer3d: the format has more than one plane and cannot be transferred
+as one`; Showtime shows a plain green picture, and the right one without the VA decoders. Next: which
+resource each reads back, and whether the refusal should be a per-plane copy.
+
+### Firefox shows 60 fps VP9 at about 40
+28 to 32 % of the frames of a 1080p60 clip never reach the screen with hardware decode, where Chromium
+shows all of them in software. Seen on 2560x1440, enhanced guest, release build. Next: the same with
+Firefox's software decoder, then where the frames are lost.
+
 ### mpv's VA-API path cannot render on venus
 `mpv --hwdec=vaapi` loads the driver but libplacebo's dmabuf interop fails probing surface formats —
 `vk->MapMemory(...): VK_ERROR_MEMORY_MAP_FAILED (../src/vulkan/malloc.c:973)` — the `vo/gpu` load is
