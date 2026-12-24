@@ -1631,8 +1631,18 @@ Firefox's position is `pa_stream_get_time`, and its picture follows that call, 2
 call stands 45 to 65 ms ahead of what is heard at all times, latency the guest is not told of (§Audio),
 and up to 70 ms more over the first ten seconds, which libpulse's smoothing of the server's figures
 adds. The second part is Firefox's own problem and larger with the guest's 43 ms audio steps. Next:
-choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into),
-and measure hardware AV1 on an M3 or later.
+choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into).
+
+### Video is 180 to 210 ms ahead of its sound over a Bluetooth headset
+The headset's delay, which macOS reports and the device passes on, stops at ALSA: PipeWire does not
+put it in the latency players schedule by. Setting it as the sink's `ProcessLatency` brought Firefox to
+25 ms and Chromium to 3 (`spikes/av-sync/RESULTS.md`). Next: have the guest agent set it, and follow
+the Mac's output as it changes; and offer PipeWire the ALSA delay upstream, for guests without us.
+
+### Firefox decodes video in software on the Metal transport
+It opens our VA driver, then fails to import the decoded planes into zink on KosmicKrisp
+(`couldn't allocate memory: heap=0 size=<Y plane>`) and falls back: 1.5 cores for AV1 at 2160p60
+against 0.05. The virgl tier is not affected. Next: which part of the import is refused.
 
 ### mpv freezes and Showtime is green with hardware decode
 On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames

@@ -50,6 +50,31 @@ much *less* late than the figures below. A 240 fps video of the screen would set
 - In one run of Firefox out of 14 the sound stopped for 96 ms; the picture then ran 155 ms ahead
   of it and took about six seconds to come back.
 
+## With hardware AV1, and over Bluetooth
+
+2026-12-24, M4 Pro, macOS 27.2, the same guest. Settled offset in ms, 30 s a run.
+
+| output | graphics | player | VP9 | AV1 |
+|---|---|---|---|---|
+| speakers | virgl, hardware decode | Firefox, 1080p30 | 36, 38, 39 | 32, 39, 37 |
+| speakers | virgl, hardware decode | Firefox, 1080p60 | 32, 34 | 31, 30 |
+| speakers | Metal transport, software decode | Firefox, 1080p60 | 33, 41 | 43, 45 |
+| speakers | Metal transport, software decode | Firefox, 2160p60 | 41 | 27 |
+| WH-1000XM5 | Metal transport | Firefox, 1080p30 | 207, 203 | 207 |
+| WH-1000XM5 | Metal transport | Chromium, 1080p30 | 179 | |
+| WH-1000XM5, guest told of 187 ms | Metal transport | Firefox, 1080p30 | 25 | 21 |
+| WH-1000XM5, guest told of 187 ms | Metal transport | Chromium, 1080p30 | 3 | |
+
+- **A Bluetooth headset is the large error**, and it is the headset's own delay: macOS reports 187 ms,
+  and nothing in the guest above ALSA knows of it (`spikes/snd-latency-report/`).
+- **Telling PipeWire removes it for every player**: `pw-cli set-param <sink> ProcessLatency
+  "{ ns = 186700000 }"`, while running, no restart.
+- AV1 and VP9 do not differ in sync, hardware or software.
+- **On the Metal transport Firefox decodes in software.** It opens the VA driver, its import of the
+  decoded planes fails (`zink: couldn't allocate memory: heap=0 size=<Y plane>`), and it falls back.
+  Its decoding process then takes 1.5 cores for AV1 at 2160p60 and 1 for VP9, against 0.05 with
+  hardware. Disabling Firefox's decoder sandbox changes nothing.
+
 ## Why Firefox is late
 
 Firefox shows the picture by `pa_stream_get_time`, so its own idea of what is audible can be read in
@@ -69,9 +94,8 @@ four plays of the 30 fps VP9 clip:
 
 ## Not measured
 
-- **Hardware AV1**: this Mac has no decoder for it (M3 and later).
 - Chromium with hardware decode: its runs asked for it and used the software decoder.
-- A display's own delay, Bluetooth, and the same clips played by macOS itself.
+- A display's own delay, and the same clips played by macOS itself.
 
 ## Found on the way
 
