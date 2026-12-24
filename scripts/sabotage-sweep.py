@@ -712,6 +712,14 @@ SABOTAGES = [
         'agreeing_covers_what_was_listed_and_no_more',
     ),
     (
+        'two savers of state.toml overwrite each other',
+        'crates/limina/src/vmlib/state.rs',
+        """    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {""",
+        """    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) } != 0 {""",
+        'crates/limina',
+        'savers_at_once_keep_each_others_fields',
+    ),
+    (
         'only a change of usage reaches the watchers',
         'crates/limina/src/runtime_ctl.rs',
         """    let news = told.as_ref() != Some(&now);""",

@@ -231,130 +231,109 @@ pub fn load(path: &Path) -> Option<VmState> {
     toml::from_str(&text).ok()
 }
 
+/// Change one thing in the file and leave the rest of it alone: read, change and write as one step,
+/// under a lock that every saver takes, in this process or another. The session monitor, the
+/// window's save threads and the learners each save at moments of their own. Nothing is written
+/// when nothing changed.
+fn change(path: &Path, with: impl FnOnce(&mut VmState)) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::create(path.with_extension("toml.lock"))?;
+    // SAFETY: a valid fd, held until the end of this function.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let was = match std::fs::read_to_string(path) {
+        Ok(text) => match toml::from_str::<VmState>(&text) {
+            Ok(state) => Some(state),
+            Err(e) => {
+                // A newer limina's, or damaged. Saving over it would lose the rest of it.
+                let aside = path.with_extension("toml.unreadable");
+                log::warn!(
+                    "{} cannot be read ({e}); keeping it as {} and starting a new one",
+                    path.display(),
+                    aside.display()
+                );
+                std::fs::rename(path, &aside)?;
+                None
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut state = was.clone().unwrap_or_default();
+    with(&mut state);
+    if was.unwrap_or_default() == state {
+        return Ok(());
+    }
+    save(path, &state)
+}
+
 /// Load-modify-save the `[suspended]` record while preserving every other field (window
 /// placement). Passing `Some(..)` marks the VM suspended (worker exited 126); `None` clears it
 /// (consumed on restore, or a normal stop). A missing/corrupt file starts from `VmState::default`.
 pub fn set_suspended(path: &Path, suspended: Option<Suspended>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    state.suspended = suspended;
-    save(path, &state)
+    change(path, |s| s.suspended = suspended)
 }
 
-/// Load-modify-save the `[window]` record while preserving every other field. The window
-/// savers MUST use this, never a whole-`VmState` [`save`]: a windowed suspend writes
-/// `[suspended]` from the session monitor thread moments before the window's final state
-/// save runs, and a full save with `suspended: None` would silently consume the record —
-/// the VM would cold-boot instead of resuming (M9.4).
+/// Merge-save the window placement, leaving everything else alone.
 pub fn set_window(path: &Path, window: Option<WindowState>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    state.window = window;
-    save(path, &state)
+    change(path, |s| s.window = window)
 }
 
 /// Merge-save the panel→connector assignment, leaving the window placement and any
 /// `[suspended]` record alone. Same merge discipline as [`set_window`], for the same reason.
 pub fn set_display_slots(path: &Path, slots: Vec<(i64, u32)>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.display_slots == slots {
-        return Ok(());
-    }
-    state.display_slots = slots;
-    save(path, &state)
+    change(path, |s| s.display_slots = slots)
 }
 
 /// Merge-save the set of switched-off displays, leaving everything else alone.
 pub fn set_display_disabled(path: &Path, disabled: Vec<i64>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.display_disabled == disabled {
-        return Ok(());
-    }
-    state.display_disabled = disabled;
-    save(path, &state)
+    change(path, |s| s.display_disabled = disabled)
 }
 
 /// Merge-save the fullscreen-uses-other-screens switch, leaving everything else alone.
 pub fn set_fullscreen_all_displays(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.fullscreen_all_displays == on {
-        return Ok(());
-    }
-    state.fullscreen_all_displays = on;
-    save(path, &state)
+    change(path, |s| s.fullscreen_all_displays = on)
 }
 
 /// Merge-save the modifier-normalization switch, leaving everything else alone.
 pub fn set_modifier_normalize(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.modifier_normalize == Some(on) {
-        return Ok(());
-    }
-    state.modifier_normalize = Some(on);
-    save(path, &state)
+    change(path, |s| s.modifier_normalize = Some(on))
 }
 
 /// Merge-save the three-finger gestures switch, leaving everything else alone.
 pub fn set_three_finger_gestures(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.three_finger_gestures == Some(on) {
-        return Ok(());
-    }
-    state.three_finger_gestures = Some(on);
-    save(path, &state)
+    change(path, |s| s.three_finger_gestures = Some(on))
 }
 
 /// Merge-save the guest-controlled pointer switch, leaving everything else alone.
 pub fn set_guest_pointer(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.guest_pointer == on {
-        return Ok(());
-    }
-    state.guest_pointer = on;
-    save(path, &state)
+    change(path, |s| s.guest_pointer = on)
 }
 
 /// Merge-save the guest-taps switch, leaving everything else alone.
 pub fn set_guest_taps(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.guest_taps == Some(on) {
-        return Ok(());
-    }
-    state.guest_taps = Some(on);
-    save(path, &state)
+    change(path, |s| s.guest_taps = Some(on))
 }
 
 /// Merge-save the tap-and-drag switch, leaving everything else alone.
 pub fn set_tap_drag(path: &Path, on: bool) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.tap_drag == Some(on) {
-        return Ok(());
-    }
-    state.tap_drag = Some(on);
-    save(path, &state)
+    change(path, |s| s.tap_drag = Some(on))
 }
 
 /// Merge-save what was learned of the guest's virtio-mem driver, leaving everything else alone.
 pub fn set_virtio_mem(path: &Path, bound: Option<bool>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.virtio_mem == bound {
-        return Ok(());
-    }
-    state.virtio_mem = bound;
-    save(path, &state)
+    change(path, |s| s.virtio_mem = bound)
 }
 
 /// Merge-save whether the guest's kernel takes free page reporting, leaving everything else alone.
 pub fn set_page_reporting(path: &Path, safe: Option<bool>) -> std::io::Result<()> {
-    let mut state = load(path).unwrap_or_default();
-    if state.page_reporting == safe {
-        return Ok(());
-    }
-    state.page_reporting = safe;
-    save(path, &state)
+    change(path, |s| s.page_reporting = safe)
 }
 
-/// Atomic save (tmp + rename, the `VmBundle::save` pattern). Best-effort at the
-/// call sites — losing a window-placement save is not worth failing anything.
-pub fn save(path: &Path, state: &VmState) -> std::io::Result<()> {
+/// Write the whole file, atomically. [`change`] is what a saver calls. Best-effort at the call
+/// sites: losing a window placement is not worth failing anything.
+fn save(path: &Path, state: &VmState) -> std::io::Result<()> {
     let text = format!(
         "# limina per-VM machine state — safe to delete.\n{}",
         toml::to_string_pretty(state).map_err(std::io::Error::other)?
@@ -835,6 +814,40 @@ mod tests {
         // An empty-but-valid file is a state with no window section.
         std::fs::write(&path, "").unwrap();
         assert_eq!(load(&path), Some(VmState::default()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The monitor, the window and the learner threads each save their own field, at any moment.
+    #[test]
+    fn savers_at_once_keep_each_others_fields() {
+        let dir = scratch("at-once");
+        let path = dir.join("state.toml");
+        for round in 0..50u32 {
+            let slots = vec![(i64::from(round) + 1, round)];
+            std::thread::scope(|s| {
+                s.spawn(|| set_display_slots(&path, slots.clone()).unwrap());
+                s.spawn(|| set_virtio_mem(&path, Some(round % 2 == 0)).unwrap());
+                s.spawn(|| set_page_reporting(&path, Some(round % 2 == 1)).unwrap());
+            });
+            let got = load(&path).expect("a readable file");
+            assert_eq!(got.display_slots, slots, "round {round}");
+            assert_eq!(got.virtio_mem, Some(round % 2 == 0), "round {round}");
+            assert_eq!(got.page_reporting, Some(round % 2 == 1), "round {round}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A newer limina may have written a value this one cannot read: its file is set aside, not
+    /// replaced by the one field being saved.
+    #[test]
+    fn a_file_that_cannot_be_read_is_set_aside() {
+        let dir = scratch("unreadable");
+        let path = dir.join("state.toml");
+        std::fs::write(&path, "virtio_mem = \"later\"\n").unwrap();
+        set_page_reporting(&path, Some(true)).unwrap();
+        assert_eq!(load(&path).unwrap().page_reporting, Some(true));
+        let aside = std::fs::read_to_string(dir.join("state.toml.unreadable")).unwrap();
+        assert!(aside.contains("later"), "{aside}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
