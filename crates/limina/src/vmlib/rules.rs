@@ -146,7 +146,10 @@ pub fn held(cfg: &VmConfig) -> BTreeMap<String, String> {
     if let Ok(table) = Table::try_from(cfg) {
         walk("", "", &table, &mut |key, at, value| {
             if matches!(rule(key), Some(Held(_))) {
-                out.insert(at.to_string(), value.to_string());
+                let said = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_string);
+                out.insert(at.to_string(), said);
             }
         });
     }
@@ -175,6 +178,11 @@ pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<(String, S
         let Some(Held(name)) = rule(&key) else {
             continue;
         };
+        // Nor does one that was not held yet when the record was written. One of a list's entry is
+        // an entry that has been added.
+        if a.is_none() && key == *at {
+            continue;
+        }
         if out.iter().any(|(k, _)| *k == key) || out.iter().any(|(_, how)| how.starts_with(name)) {
             continue;
         }
@@ -331,6 +339,21 @@ mod tests {
         assert_eq!(how.len(), 2, "{how:?}");
         assert!(how[0].starts_with("the number of virtual CPUs (was "));
         assert!(how[1].starts_with("the shared folders "));
+    }
+
+    /// A later limina holds more settings than the one that suspended the machine did.
+    #[test]
+    fn a_setting_the_record_does_not_know_stops_nothing() {
+        let mut cfg = full();
+        let mut was = held(&cfg);
+        assert_eq!(
+            was["display.gpu"], "auto",
+            "in the record as in the message"
+        );
+        was.remove("hardware.battery");
+        assert_eq!(changed(&was, &cfg), vec![]);
+        cfg.cdroms.push(cfg.cdroms[0].clone());
+        assert_eq!(changed(&was, &cfg).len(), 1, "one more CD-ROM is a device");
     }
 
     /// The same machine, said otherwise.
