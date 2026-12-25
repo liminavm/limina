@@ -302,6 +302,8 @@ in `view::list_row` when the columns change.
   (818 or 782 seen, with one jump down from 1000 or more): the cards hold it until the next tick puts
   them in one column, and a second request reaches 740. Dragging the edge goes straight there, as does
   the list.
+- **Making the window taller can leave Machines scrolled down**, with the memory box cut off at the
+  top: 740x800 to 740x1000 with six machines, 2 of 3 tries.
 - **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
 - **A machine whose window shows the "can't resume" alert reads as running** on its card and in
   `limina ls` until the alert is dismissed.
