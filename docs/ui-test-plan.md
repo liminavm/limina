@@ -12,6 +12,8 @@ Most checks state what must happen. A check marked **Undecided** names behaviour
 settled yet: record what you see, and put it to the user rather than calling it a pass or a fail.
 When the user decides, the check gets an expectation and loses the mark.
 
+To find the cause of what a check shows wrong, read `docs/ui-debugging.md` first.
+
 ## Ground rules
 
 - **A scratch library, always.** Every center here runs on a library under the scratchpad

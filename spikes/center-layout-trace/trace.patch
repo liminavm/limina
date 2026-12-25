@@ -1,0 +1,187 @@
+diff --git a/crates/limina/src/center/controller.rs b/crates/limina/src/center/controller.rs
+index fe3066c2..cf9d8fc6 100644
+--- a/crates/limina/src/center/controller.rs
++++ b/crates/limina/src/center/controller.rs
+@@ -1479,6 +1479,9 @@ impl CenterController {
+         let scroll = NSScrollView::new(mtm);
+         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+         scroll.setHasVerticalScroller(true);
++        if std::env::var("LIMINA_GAP_FIX").as_deref() == Ok("flip") {
++            scroll.setContentView(&TopClip::new(mtm));
++        }
+         scroll.setDrawsBackground(false);
+         content.addSubview(&scroll);
+ 
+@@ -1531,6 +1534,10 @@ impl CenterController {
+         );
+         doc.addView_inGravity(&slack, NSStackViewGravity::Top);
+         doc.setTranslatesAutoresizingMaskIntoConstraints(false);
++        unsafe {
++            let o: &AnyObject = doc.as_ref();
++if std::env::var_os("LIMINA_GAP_SPY").is_some() {            AnyObject::set_class(o, <SpyDoc as objc2::ClassType>::class());}
++        }
+         scroll.setDocumentView(Some(&doc));
+         let clip = scroll.contentView();
+         objc2_app_kit::NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+@@ -1554,6 +1561,11 @@ impl CenterController {
+             doc.heightAnchor()
+                 .constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor()),
+         ]));
++        if std::env::var_os("LIMINA_GAP_FIT").is_some() {
++            let fit = doc.heightAnchor().constraintEqualToAnchor(&clip.heightAnchor());
++            fit.setPriority(250.0);
++            fit.setActive(true);
++        }
+         let iv = self.ivars();
+         *iv.memory_slot.borrow_mut() = Some(memory_slot);
+         *iv.machines_slot.borrow_mut() = Some(machines_slot);
+@@ -1596,6 +1608,8 @@ impl CenterController {
+     /// changed. Busy/stopping flips are local state and apply at once, against the rows already
+     /// on screen.
+     pub fn refresh(&self, force: bool) {
++        self.gap_tick();
++        self.gap_trace("tick");
+         let drained: Vec<String> = std::mem::take(&mut *self.ivars().errors.lock().unwrap());
+         if !drained.is_empty() {
+             self.after_this_tick(move |me| {
+@@ -1670,14 +1684,85 @@ impl CenterController {
+         let shape = self.shape_of(&snap);
+         let rebuilt = force || iv.shape.borrow().as_ref() != Some(&shape);
+         if rebuilt {
++            self.gap_trace("pre-rebuild");
+             self.rebuild(&snap, shape.columns);
++            self.gap_trace("post-rebuild");
++            if std::env::var("LIMINA_GAP_FIX").as_deref() == Ok("layout")
++                && let Some(w) = iv.window.borrow().as_ref()
++            {
++                w.layoutIfNeeded();
++                self.gap_trace("laid-out");
++            }
+             *iv.shape.borrow_mut() = Some(shape);
+         }
+         // The figures change only with a snapshot; redoing them every tick would reset an open
+         // tooltip and read the Mac's memory four times a second for nothing.
+         if new || rebuilt {
+             self.update_in_place(&snap);
++            if std::env::var("LIMINA_GAP_FIX").as_deref() == Ok("mark")
++                && let Some(s) = iv.scroll.borrow().as_ref()
++            {
++                s.contentView().setNeedsLayout(true);
++            }
++        }
++    }
++
++    fn gap_trace(&self, at: &str) {
++        thread_local! { static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
++        let Some(s) = self.ivars().scroll.borrow().clone() else { return };
++        let c = s.contentView();
++        let (b, f) = (c.bounds(), c.frame());
++        let Some(d) = s.documentView() else { return };
++        let df = d.frame();
++        let subs: Vec<String> = d.subviews().iter().map(|v| { let r = v.frame(); format!("{:.0}+{:.0}{}", r.origin.y, r.size.height, if v.isHidden() {"h"} else {""}) }).collect();
++        let excess = (b.origin.y + b.size.height) - (df.origin.y + df.size.height);
++        let line = format!("ambig {} page {:?} clip.y {:.1} h {:.1} frame.h {:.1} doc.y {:.1} h {:.1} above {:.1} subs {:?}",
++            "-", std::mem::discriminant(&*self.ivars().page.borrow()), b.origin.y, b.size.height, f.size.height, df.origin.y, df.size.height, excess, subs);
++        let vis = d.subviews().iter().filter(|v| !v.isHidden()).map(|v| { let r = v.frame(); r.origin.y + r.size.height }).fold(0.0, f64::max);
++        if at == "tick" && std::env::var_os("LIMINA_GAP_DUMP").is_some() {
++            thread_local! { static K: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
++            let low = df.size.height - vis > 21.0;
++            let k = K.with(|k| { if low { k.set(k.get() + 1) }; k.get() });
++            if low && k <= 1 {
++                unsafe {
++                    let dump = |name: &str, v: &NSView| {
++                        let cs: Retained<NSArray<AnyObject>> = objc2::msg_send![v, constraintsAffectingLayoutForOrientation: 1isize];
++                        eprintln!("DUMP {name} {:?} fit {:?} needsLayout {} needsUpdate {}", v.frame(), v.fittingSize(), v.needsLayout(), v.needsUpdateConstraints());
++                        for c in cs.iter() { eprintln!("DUMP    {c:?}"); }
++                        let own = v.constraints();
++                        for c in own.iter() { eprintln!("DUMP  own {c:?}"); }
++                    };
++                    dump("doc", &d);
++                    dump("clip", &c);
++                    for v in d.subviews().iter() { let n = format!("sub hidden={}", v.isHidden()); dump(&n, &v); }
++                    let t: Retained<NSString> = objc2::msg_send![&*d, _subtreeDescription];
++                    eprintln!("DUMP tree {t}");
++                }
++            }
++        }
++        LAST.with(|l| if *l.borrow() != line { eprintln!("GAP {at} {:?} {line}", now()); *l.borrow_mut() = line; });
++    }
++
++    fn gap_tick(&self) {
++        thread_local! { static N: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
++        let Some(every) = std::env::var("LIMINA_GAP_SOAK").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
++        let n = N.with(|n| { n.set(n.get() + 1); n.get() });
++        if n % every == every - 1 && self.detail_path().is_some() && std::env::var_os("LIMINA_GAP_SCROLL").is_some() {
++            let s = self.ivars().scroll.borrow().clone().unwrap();
++            let c = s.contentView();
++            let y = s.documentView().unwrap().frame().origin.y;
++            let part = [1.0, 0.5, 0.1][(n / every / 2) as usize % 3];
++            c.scrollToPoint(objc2_foundation::NSPoint::new(0.0, y * part));
++            s.reflectScrolledClipView(&c);
++            self.gap_trace("scrolled");
+         }
++        if n % every != 0 { return; }
++        let rows = self.ivars().rows.borrow().clone();
++        if rows.is_empty() { return; }
++        let k = (n / every) as usize;
++        if k % 2 == 0 { self.after_this_tick(|me| me.go(Page::Machines)); }
++        else { let p = rows[(k / 2) % rows.len()].bundle.path.clone();
++            self.after_this_tick(move |me| { me.select(Some(&p)); me.show_details(); }); }
+     }
+ 
+     /// How wide the part of the window beside the sidebar is.
+@@ -2826,6 +2911,54 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+ }
+ 
+ /// Empty a stack view.
++objc2::define_class!(
++    #[unsafe(super(NSStackView))]
++    #[thread_kind = objc2::MainThreadOnly]
++    #[name = "LiminaSpyDoc"]
++    struct SpyDoc;
++
++    impl SpyDoc {
++        #[unsafe(method(setFrameSize:))]
++        fn set_frame_size(&self, s: objc2_foundation::NSSize) {
++            let was = self.frame().size.height;
++            let _: () = unsafe { objc2::msg_send![super(self), setFrameSize: s] };
++            spy("size", was, s.height, self.frame().size.height);
++        }
++        #[unsafe(method(setFrameOrigin:))]
++        fn set_frame_origin(&self, s: objc2_foundation::NSPoint) {
++            let was = self.frame().origin.y;
++            let _: () = unsafe { objc2::msg_send![super(self), setFrameOrigin: s] };
++            spy("origin", was, s.y, self.frame().origin.y);
++        }
++    }
++);
++
++fn spy(what: &str, was: f64, asked: f64, now: f64) {
++    let b: Retained<NSArray<NSString>> = unsafe { objc2::msg_send![objc2::class!(NSThread), callStackSymbols] };
++    let st: Vec<String> = b.iter().skip(2).take(26).map(|l| l.to_string().split_whitespace().skip(3).collect::<Vec<_>>().join(" ")).collect();
++    eprintln!("SPY {what} {was} asked {asked} now {now} :: {}", st.join(" < "));
++}
++
++objc2::define_class!(
++    #[unsafe(super(objc2_app_kit::NSClipView))]
++    #[thread_kind = objc2::MainThreadOnly]
++    #[name = "LiminaTopClip"]
++    struct TopClip;
++
++    impl TopClip {
++        #[unsafe(method(isFlipped))]
++        fn is_flipped(&self) -> bool {
++            true
++        }
++    }
++);
++
++impl TopClip {
++    fn new(mtm: MainThreadMarker) -> Retained<Self> {
++        unsafe { objc2::msg_send![mtm.alloc::<Self>(), init] }
++    }
++}
++
+ fn clear(stack: &NSStackView) {
+     for v in stack.arrangedSubviews().iter() {
+         stack.removeArrangedSubview(&v);
