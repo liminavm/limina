@@ -287,6 +287,12 @@ built at that width. In one-line rows the "…" button alone can end about 4 poi
 in `view::list_row` when the columns change.
 
 ### Control center: small things from the UI test plan
+- **The memory legend cuts "free" to "fr…"** at window widths of about 770 to 774 points with two
+  machines running, where it should wrap (check A5).
+- **The Machines page can sit about 130 points low**, with blank space above it, after a start or a
+  resume from a machine's page and Escape (2 of 8 tries); switching pages puts it right.
+- **A sidebar click made just as a machine stops can be lost** (2 of 5 with no pause). A command
+  chosen next, Move to Trash included, then means the machine selected before; its alert names it.
 - **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was
   given; `bundle::resolve` looks up only the bundle directory's, so `limina suspend "<new name>"` finds
   no such VM. Next: look up the shown name after the directory's, refusing one two machines share.
@@ -473,7 +479,10 @@ GIC's restore and any SGI in flight at the snapshot.
 After a restore, virglrs re-creates journaled video codecs/targets and gates the stream until the
 next keyframe (`vrend/video/mod.rs`, `Gate::AwaitingKey`; guard `l2_video_vaapi_restore.rs`),
 freezing the first dropped frame's picture for the resync window — 81–134 frames at 30 fps (3–5 s)
-in the dogfood clips. Seamless resync means giving the re-created codec its reference pictures back:
+in the dogfood clips. When that first target's picture was not saved (the snapshot counts it as
+`unread`), the picture held is solid dark green: Firefox with VP9 and the Metal transport off showed
+it in 3 of 6 resumes, for 0.1 to 1.9 s. The next step for that alone is to hold a target that has a
+picture, or to save the ones being shown. Seamless resync means giving the re-created codec its reference pictures back:
 keep the bitstream since the last keyframe per live codec, carry it as a versioned per-codec record
 in the renderer snapshot payload, and feed it to the re-created codec with delivery suppressed
 before the guest's next frame. virglrs keeps no such unit log, so it has to be built; cost is one
@@ -1104,6 +1113,12 @@ otherwise.
 The enhanced F45 desktop stops updating under `--gpu-software-2d` (2 of 2 boots, measured
 2026-12-22). The flag is for the capture oracle and hosts with no GPU, and a stock guest has to stay
 usable on it. Next: whether a stock image freezes too, then which side stops presenting.
+
+### A session's end can unref a resource that is still scanned out
+With the Metal transport on, after several resumes, one shutdown logged `The driver requested
+unref_resource, but resource 1301 has associated scanouts`, then `[SCANOUT-LEDGER] … STRANDED`: the
+device refuses the unref after dropping the metadata, so the resource stays until the worker exits.
+Seen once. Next: whether a restore leaves a scanout bound to a resource the guest has moved on from.
 
 ## GPU perf
 
