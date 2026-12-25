@@ -320,6 +320,9 @@ The supervisor of a machine started from a terminal goes with the terminal, and 
 the disk locked. `limina ls` says the machine is stopped and a start says its disk is in use; only
 ending the worker by hand frees it. The supervisor has to shut the guest down on a hang-up, or detach
 from the terminal, or the next start has to find and take over the worker. Seen in the UI test plan.
+The launcher is meant to kill the worker when its supervisor goes, and does when the output is a file.
+Likely, not proven: its `eprintln!` just before the kill (`crates/limina-launch/src/lib.rs`) panics on
+the dead terminal. Next: a test that closes the terminal, then a write there that cannot panic.
 
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
@@ -1112,11 +1115,14 @@ The enhanced F45 desktop stops updating under `--gpu-software-2d` (2 of 2 boots,
 2026-12-22). The flag is for the capture oracle and hosts with no GPU, and a stock guest has to stay
 usable on it. Next: whether a stock image freezes too, then which side stops presenting.
 
-### A session's end can unref a resource that is still scanned out
-With the Metal transport on, after several resumes, one shutdown logged `The driver requested
-unref_resource, but resource 1301 has associated scanouts`, then `[SCANOUT-LEDGER] … STRANDED`: the
-device refuses the unref after dropping the metadata, so the resource stays until the worker exits.
-Seen once. Next: whether a restore leaves a scanout bound to a resource the guest has moved on from.
+### After a resume, a guest can unref a resource that is still scanned out
+With the Metal transport on, going fullscreen onto two displays about 10 s after a resume logs `The
+driver requested unref_resource, but resource N has associated scanouts`, then `[SCANOUT-LEDGER] …
+STRANDED`, as display 1 is connected (15 of 15): the device refuses the unref after dropping the
+metadata, so the resource stays until the worker exits. Both displays stay correct. It does not
+happen with the transport off, without a resume, or a minute after one; one shutdown after several
+resumes logged it too. Next: whether a restore leaves a scanout bound to a resource the guest has
+moved on from.
 
 ## GPU perf
 
