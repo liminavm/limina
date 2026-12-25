@@ -36,10 +36,10 @@ snapshot device-layout rule), so resume and shut such guests down before upgradi
 
 What is built says so; the rest are plans.
 
-- **Variable store.** Built: edk2's emulated-NV format in a mapped file, updated in place
-  (`efi-vars.md`). Updates are crash-safe except reclaim, and only as far as writeback is ordered
-  (`docs/hardening-backlog.md`). Open: an atomic commit, which is a design decision due before
-  Secure Boot. Planned: limina reading and editing the store offline (host-set `BootOrder`,
+- **Variable store.** Built: edk2's emulated-NV format in the first half of a mapped file, the
+  second half staging its compaction (`efi-vars.md`). Updates and compaction survive a worker
+  crash; a host power loss only as far as writeback is ordered (`docs/hardening-backlog.md`).
+  Planned: limina reading and editing the store offline (host-set `BootOrder`,
   factory reset).
 - **Boot policy from the host.** Built: the VMM can ask for the text console and the loader's menu
   (`libkrun,boot-menu`). Planned: boot order, one-shot boot and boot-to-recovery set by the host,
@@ -160,7 +160,11 @@ Debian's installer), as Cardea provides it:
 Not built: DevicePath to-text, a virtio console driver, a TPM CRB driver.
 
 **Later** (plans): Secure Boot (authenticated variables, db/dbx/KEK/PK, Authenticode verification
-in `LoadImage`), Windows (fuller UEFI and ACPI, PCI).
+in `LoadImage`), Windows (fuller UEFI and ACPI, PCI). Two rules are set for Secure Boot. The
+verifier of an authenticated write runs at runtime too, where the firmware's allocator refuses, so
+it allocates only from a fixed arena of its own in runtime memory, or not at all. And the kernel
+arguments the VMM appends are measured by the kernel's EFI stub (PCR 9), not by the firmware;
+whether they may be appended with Secure Boot on is decided with it.
 
 **The BGRT image** must be `EfiBootServicesData` (Linux before 7.1 accepts no other type) and must
 sit low in RAM: arm64 Linux treats boot services data as free memory and reserves the image only
@@ -197,7 +201,6 @@ across a change between the two, with no migration.
 
 ## Open questions
 
-- An atomic commit for the variable store, and its layout (`efi-vars.md`).
 - Secure Boot policy.
 - Cardea's license (MIT) and the licenses of the crates it links, which need the same counsel
   review as the rest of the tree before a release tag. Every one is MIT or Apache-2.0 (`r-efi`

@@ -332,23 +332,20 @@ Library Location…" picker that repoints without migrating; (3) per-VM placemen
 symlink-as-registration, showing dangling links greyed out as "volume not mounted", and the center's
 banner for an unmounted library in place of the empty-library state.
 
-### UEFI variable writes are crash-safe except reclaim, and only as far as writeback is ordered
-The variable store is a file libkrun maps `MAP_SHARED` into the guest; Cardea keeps it in edk2's
-emulated-NV format (`third_party/cardea/crates/varstore`). An update is crash-safe in edk2's order
-(the old record marked in deleted transition, the new one written data first, then header, then
-`VAR_ADDED`, then the old one deleted), each store write fenced (`poke`), and a crash sweep cuts
-create, replace, append and delete at every write and checks what survives (`crash_sweep` in
-`crates/varstore/src/tests.rs`). Two gaps remain:
-- **Reclaim is not crash-safe**, nor is the full-store fallback that reuses the old record's space
-  (`reclaim_in_place` and the tail of `write` in `crates/varstore/src/lib.rs`; edk2's emulated-NV
-  reclaim is not either). Either runs when a write does not fit at the end of the store.
-- **The order holds in the page cache, not on disk.** The fences order the firmware's stores into
-  the mapping, which is all a worker crash can see. A host power loss sees what writeback reached
-  the file, page by page, in no promised order, so an update spanning pages can persist its later
-  step without its earlier one.
+### UEFI variable writes are only as ordered as writeback
+The variable store is a file libkrun maps `MAP_SHARED` into the guest (`docs/design/efi-vars.md`).
+Updates and compaction are crash-safe against a worker crash, with every store write fenced, but the
+fences order the stores into the page cache. A host power loss sees what writeback reached the file,
+page by page, in no promised order, so an update spanning pages can persist its later step without
+its earlier one, and a compaction can persist part of the first half without the sealed copy that
+would repair it. The guest cannot order writeback: it takes a checksum per record, or the VMM
+syncing the file at the points the firmware names.
+
+A store whose live variables need more than half its range also compacts in place, which is not
+crash-safe; the serial line says so at every boot.
 
 The cost today is a shim fallback boot; once Secure Boot keeps enrolled keys there it is the keys.
-Settle both before Secure Boot ships.
+Settle the first before Secure Boot ships.
 
 ### A store Cardea cannot parse leaves the VM on RAM variables for good
 When the VMM's window holds a store that no longer parses, Cardea leaves it untouched and runs
