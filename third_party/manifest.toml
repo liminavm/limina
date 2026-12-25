@@ -87,7 +87,7 @@ rev = "2678e082e1f3780165944368543cf0b02a2f2a81"
 [janus]
 repo = "https://github.com/liminavm/janus.git"
 branch = "main"
-rev = "6ef17cb6a091fd9321eb49e4c05732066cd36d47"
+rev = "aecf23ca2bee7aef943e3684e3bce6c036706351"
 
 # MLX with its Metal backend built for Linux guests, over limina's GPU transport (milestone 18,
 # spikes/mlx-linux/). The `limina` branch adds one CMake option, MLX_METAL_LIMINA, and leaves
