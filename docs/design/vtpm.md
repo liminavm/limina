@@ -107,7 +107,8 @@ guest tpm_tis driver ──MMIO──▶ libkrun TIS device ──▶ Backend tr
   error and leaves the TPM and its file as they were.
 - **Firmware.** Cardea speaks the MMIO TIS interface (no CRB, no SPI), serves
   `EFI_TCG2_PROTOCOL` and hands the TCG2 event log to Linux (`crates/tpm`, `firmware/src/tcg.rs`).
-  It extends every active bank it can hash (SHA-256 among them): the platform into PCR 0, the
+  It extends every active bank it can hash (SHA-256 among them): the platform into PCR 0 (the
+  firmware's digest there is the SHA-256 of `efi.fd`, whatever the machine's shape), the
   boot disk's GPT into PCR 5, the Secure Boot policy into PCR 7, and every image it loads into
   PCR 4. A TPM needs persistent UEFI variables (`docs/design/efi-vars.md`): with a TPM present,
   shim's fallback resets after recreating the boot entry, and volatile variables make that a loop.

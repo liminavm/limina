@@ -206,7 +206,38 @@ echo -n clevis-reboot | clevis encrypt tpm2 "{}" > /var/tmp/l2-tpm-r2.jwe"#,
     );
 }
 
-/// What the first boot sealed opens on the second, and its keys are still in the TPM.
+/// The firmware measures into PCR 0 the file it was started from, whatever machine it runs on: the
+/// digest in the event log is the file's. So a secret sealed to PCR 0 opens for as long as the
+/// firmware is the same, through a change of the machine's memory too.
+fn firmware_is_measured_as_its_file(guest: &Guest, firmware: &Path) {
+    let file = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(firmware)
+        .output()
+        .expect("running shasum");
+    let file = String::from_utf8_lossy(&file.stdout);
+    let file = file
+        .split_whitespace()
+        .next()
+        .expect("a digest of the firmware file");
+    let logged = run(
+        guest,
+        "the firmware's measurement",
+        r#"sudo tpm2_eventlog /sys/kernel/security/tpm0/binary_bios_measurements > /tmp/l2-fw.yaml
+python3 - <<"PY"
+import re
+log = open("/tmp/l2-fw.yaml").read()
+event = log[log.index("EV_EFI_PLATFORM_FIRMWARE_BLOB"):]
+print(re.search(r'AlgorithmId: sha256\s+Digest: "([0-9a-f]{64})"', event).group(1))
+PY"#,
+    );
+    assert_eq!(
+        logged.trim(),
+        file,
+        "PCR 0 does not hold the digest of {firmware:?}"
+    );
+}
+
 /// The firmware's event log replays to what the TPM holds: for every PCR the log extends, the
 /// value computed from the log's SHA-256 digests is the one the TPM reports, and the log covers
 /// at least the firmware's PCRs 0-7.
@@ -244,6 +275,7 @@ PY"#,
     eprintln!("event log: {}", out.trim());
 }
 
+/// What the first boot sealed opens on the second, and its keys are still in the TPM.
 fn after_the_reboot(guest: &Guest) {
     let handles = run(
         guest,
@@ -319,11 +351,15 @@ fn stock_guest_tpm_consumers_work_and_survive_a_reboot() {
         }
     };
 
+    let limina_test::Boot::Firmware { firmware, .. } = &cfg.boot else {
+        panic!("the TPM image boots through the firmware");
+    };
     let mut guest = Guest::boot(&cfg).expect("spawning the limina supervisor");
     guest
         .wait_for_ssh(Duration::from_secs(300))
         .expect("guest did not reach sshd");
     event_log_replays(&guest);
+    firmware_is_measured_as_its_file(&guest, firmware);
     consumers(&guest);
     assert_owner_only(&state);
 

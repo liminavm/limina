@@ -1835,16 +1835,6 @@ kernel before building on any of them):
 
 Until one lands, a TPM on a Debian guest costs 90 s per boot and gives nothing; leave it off.
 
-### PCR 0 follows the machine's memory layout, not only its firmware
-Cardea measures its image where it runs, `__image_start` to `__image_end` (`firmware/src/main.rs`,
-`boot_services_phase`). That range includes `.data`, which is written before the measurement, so the
-digest changes with what the firmware found: a managed machine's first boot, with its memory whole,
-and its second, with a virtio-mem region, give two values of PCR 0 from one firmware file. A secret
-sealed to PCR 0 on one is then expected not to open on the other (not tried). PCR 5 and PCR 7 do not
-change, and what `systemd-creds` and `systemd-cryptenroll` seal to by default is unaffected. Next:
-hash the image before anything writes to it, or leave `.data` out, with a test that boots two memory
-layouts and compares. The fix changes PCR 0 once more for every machine.
-
 ### The TPM's state file is synced on the vCPU that sent the command
 The TIS device runs each command inside the guest's `tpmGo` write, and the janus backend writes
 the state file (`sync_all`, rename, directory sync) before it answers, all on that vCPU's thread.
