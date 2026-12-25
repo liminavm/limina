@@ -28,7 +28,7 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "29b14059fb4a17accb76f3ed2195cadf7456e7b3"
+rev = "d356d8eac9cc50689dc56b0298fb74291dd498a2"
 base = "35010041be248e17d662730b1869d249151918e2"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
@@ -87,7 +87,7 @@ rev = "2678e082e1f3780165944368543cf0b02a2f2a81"
 [janus]
 repo = "https://github.com/liminavm/janus.git"
 branch = "main"
-rev = "d70e61dca7ff092cb676e3f80a4774cba48ac30a"
+rev = "6ef17cb6a091fd9321eb49e4c05732066cd36d47"
 
 # MLX with its Metal backend built for Linux guests, over limina's GPU transport (milestone 18,
 # spikes/mlx-linux/). The `limina` branch adds one CMake option, MLX_METAL_LIMINA, and leaves

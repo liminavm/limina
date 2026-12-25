@@ -1840,8 +1840,10 @@ A slow disk stalls the vCPU for as long as the sync takes. One L2 reboot stalled
 never came back) and never again in 22 runs; this is the candidate, not a finding. The whole
 command also runs under the device's lock, so another vCPU that polls the TPM waits with it. The
 command and its write can move to a thread without answering early: the guest polls, and
-`dataAvail` can stay clear until the state is on disk. Measure first, in a release build: an RSA
-key's creation, and the write while the host's disk is busy.
+`dataAvail` can stay clear until the state is on disk. Measured (`spikes/janus-timing`): 10 ms for a
+write, up to 150 ms while the host's disk is busy, and 70 ms to 0.3 s for an RSA-2048 key; none of
+it is long enough to explain that reboot. Decided: the move comes with RSA-3072, whose keys would
+take up to a second. A suspend must then wait for the command, or save it as not yet run.
 
 ## Firmware hand-off
 

@@ -14,3 +14,4 @@ janus = { path = "../../third_party/janus" }
 libc = "0.2"
 log = "0.4"
 serde_json = "1.0.151"
+zeroize = "1.9"

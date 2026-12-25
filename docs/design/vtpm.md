@@ -51,7 +51,9 @@ touches the guest disk, and the host can gate it on Touch ID or refuse a clone.
   so a TPM rebuilt from the state file would be one that never started. The snapshot's NV
   replaces the state file on restore, so the TPM rolls back with the RAM. That includes the
   dictionary-attack counter: restoring a snapshot forgets the failures since it was taken, which
-  gives nothing to anyone who does not already hold the host's files. A VM without a TPM refuses
+  gives nothing to anyone who does not already hold the host's files. Snapshots and state files name
+  their format, and janus reads every version it ever wrote (its `tests/formats/` holds files of
+  each), so a machine suspended by one build resumes under a later one. A VM without a TPM refuses
   to resume a snapshot taken with one, and keeps it. The snapshot file is owner-only, like the
   state file.
 - **Firmware work is in scope**, so measured boot is part of the deliverable, not a follow-up.
@@ -131,13 +133,13 @@ The rules are virglrs's (`third_party/virglrs/CLAUDE.md`), and janus states them
     raw `u32` to a type that can only hold what that interface accepts (`HierarchyAuth`,
     `PcrOrNull`, `ObjectHandle`, `EntityHandle`, `ContextHandle`, `AuthSessionHandle`). Most of
     their variants still carry the raw `u32`.
-  - **Authorization makes a token, and a count backs it.** Only the session layer mints an
-    `Authorized<_>`, after the HMAC or policy has been verified, and finishing a command panics if
-    a handle that needs authorization was never checked. Some handlers act on the token (create,
-    load, create-primary, PCR extend, hierarchy auth change); others, the NV and dictionary-attack
-    commands among them, drop it and name the entity by its handle, so acting on the authorized
-    one is the handler's responsibility. Whether to make the token the only way to reach an entity
-    is an open decision.
+  - **Authorization is a token, and the only way to what it protects.** Only the session layer
+    mints an `Authorized<_>`, after the HMAC or policy has been verified. An object's private part,
+    an NV index's data, a running sequence, the definition of an index and the lockout's settings
+    are reached only with the token for that entity, and for NV for that use, so a handler that
+    forgot the check does not compile. The one use of a private key without one is the salt of
+    `TPM2_StartAuthSession`, for which the specification asks no authorization. How many handles
+    each command authorizes is held to a list written from the specification.
   - **HMAC and policy sessions are distinct types.** A trial session is a policy session with a
     flag, refused for authorization by a runtime check, and policy commands look their session up
     by its raw handle.
@@ -225,8 +227,13 @@ fail. An entry lands with its witness.
 
 ## Open questions
 
-Open design decisions, each described above with what holds today: the `Authorized` token as the
-only way to reach an entity, and SHA-384 PCR banks. Settled:
+Open: how a SHA-384 PCR bank is allocated and persisted, the first step of adding SHA-384.
+Settled:
+
+- **Commands run on the vCPU that sends them** until RSA-3072 arrives. An RSA-2048 key holds it for
+  70 ms at the median and 0.3 s at most, a state write for 10 ms, or up to 150 ms on a busy disk
+  (`spikes/janus-timing`); an RSA-3072 key would take up to a second, and brings the move to a
+  thread with it.
 
 - **The `tss` group.** `/dev/tpmrm0` is `root:tss 0660`, so a user-level consumer (ssh-tpm-agent,
   tpm2-pkcs11, clevis as a user) needs the group. No limina image adds anyone to it, on either
