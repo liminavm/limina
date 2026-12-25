@@ -6,7 +6,7 @@ says what to do, what the window must show, and what the guest or the host must 
 card that says "4 vCPU" proves nothing about the guest.
 
 It does not replace the HVF suite (`scripts/run-suite.sh`): the suite has no eyes. Run this plan
-on the bundle the user is about to poke, before the suite.
+once the app bundle is cut, before the suite.
 
 Most checks state what must happen. A check marked **Undecided** names behaviour the user has not
 settled yet: record what you see, and put it to the user rather than calling it a pass or a fail.

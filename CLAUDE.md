@@ -236,19 +236,16 @@ video). `docs/research/GAPS-and-verification.md` tracks claims still needing ver
     `scripts/run-suite.sh --wait <log> <pid>` rather than starting over. Both halves are needed
     and neither substitutes for the other: setsid defeats a process-group kill, the double fork
     defeats a walk of the child tree. `--attached` restores the old in-process behaviour.
-  - **Bundle, then let the user poke, and only then start the suite.** Cut the app first
-    (`cargo xtask app`) whenever the change is one the user will want to try — do it as a matter
-    of course, not only when asked. Hand a human `app`'s output, never `xtask bundle`'s: that one
+  - **Every change gets an app bundle: `cargo xtask app`, from the commit being validated.** Cut it
+    before the UI test plan, as a matter of course and not only when asked: it may be deployed, so
+    there has to be one of each round. Do not wait for anyone to try it; the UI test plan and the
+    suite follow straight on. If either leads to another commit, cut it again from that commit, and
+    name the bundle in the report. Hand a human `app`'s output, never `xtask bundle`'s: that one
     is a launch-path smoke test, debug and ad-hoc signed, and lives at `target/Limina-smoke.app`.
-    Then wait for their hands-on verdict before starting the run: poking finds what the suite
-    cannot (it is the only oracle for how a real browser or desktop behaves), and what it finds
-    usually means another commit, which would invalidate the run
-    anyway. A suite started too early spends 38 minutes proving a tree we are about to change.
-    Bisecting a regression later is cheap; a wasted run is not.
   - **Every change also runs the UI test plan, `docs/ui-test-plan.md`** — big or small, it is part
-    of "did I break anything", beside the suite. Run it **before** the suite, alongside the user's
-    poke: what it finds means another commit, like a poke's, and it boots VMs and builds, which
-    must not overlap a suite run. Report its Undecided checks to the user rather than passing them.
+    of "did I break anything", beside the suite. Run it **before** the suite: what it finds usually
+    means another commit, which would invalidate a suite run, and it boots VMs and builds, which
+    must not overlap one. Report its Undecided checks to the user rather than passing them.
   - **Every `cargo xtask app` parks its image, with provenance, in `~/Projects/LiminaParkingLot`.**
     `scripts/park-bundle.sh` (called by `build-app.sh`) copies the `.dmg` there as
     `Limina-<YYYY-MM-DD>-<n>.dmg`, `n` from 0 per day, and appends the revisions it was built
