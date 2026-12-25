@@ -767,3 +767,17 @@ researched against upstream.
 |---|---|---|---|---|
 | `56d56726` | limina: keep the vtable display and input backends | `Cargo.lock`, `Makefile`, `bindings/libkrun-via-cdylib/ffier-krun.json` +46 |  | drop — reversed by the next row; fold the two together at the next rebase. |
 | `2d6ca58a` | display, input: port limina's backends to the ffier traits | `Cargo.lock`, `Makefile`, `bindings/libkrun-via-cdylib/ffier-krun.json` +50 |  | split. The optional `DisplayContext` methods (cursor, IOSurface present, guest-driver-ready) are upstreamable with the features that call them; releasing a frame whose pixels could not be read is a small fix of its own. sec: no |
+
+## Since the 2026-12-22 rebase
+
+| commit | subject | files | diag | first guess (unresearched) |
+|---|---|---|---|---|
+| `36b932f1` | fuzz: build the targets again | `fuzz/Cargo.lock`, `fuzz/Cargo.toml`, `src/devices/src/display/mod.rs` |  | carry, fold into the commit that split the GPU snapshot reader out for fuzzing. sec: no |
+| `7bca67a3` | snapshot: suspend and resume within the VM's own memory | `src/libkrun/src/vmm/snapshot.rs`, `src/utils/src/map_buf.rs`, `src/devices/src/virtio/gpu_snapshot.rs` +9 |  | carry, fold into the snapshot commits — RAM frames through reused buffers, large buffers as mappings that leave the footprint when dropped. sec: no |
+| `18f7e50e` | tpm: answer NV_UNAVAILABLE for a change that could not be stored | `src/devices/src/tpm/janus_backend.rs` |  | carry with the janus backend; fold with `63aa998c`. sec: no |
+| `f1643655` | rutabaga: say so when a dead renderer's contexts are snapshotted | `src/rutabaga_gfx/src/virgl_renderer.rs` |  | drop — `d7ff65b8` replaces the hook it logs from. sec: no |
+| `63aa998c` | tpm: refuse only the command that could not be stored | `src/devices/src/tpm/janus_backend.rs` |  | carry, fold into `18f7e50e`. sec: no |
+| `87e0d27f` | block: let the VMM close the files an image names | `src/devices/src/virtio/block/device.rs`, `src/libkrun/src/api/device_builders.rs` |  | upstreamable — an opt-out on the block builder, default unchanged. sec: hardening for a VMM that detects an image's format from bytes the guest can write; the option's own doc says why. |
+| `bec6e6bc` | snd: write what the guest plays, and when, to a file | `src/devices/src/virtio/snd/tap_macos.rs`, `src/devices/src/virtio/snd/audio_macos.rs`, `src/devices/src/virtio/snd/mod.rs` |  | carry — a measuring aid behind `LIMINA_SND_TAP`, off by default. sec: no |
+| `c3f04def` | rutabaga: describe a lent surface by its fourcc | `src/rutabaga_gfx/src/virgl_renderer.rs` |  | carry, fold into the commit that lends surfaces to an extension. sec: no |
+| `d7ff65b8` | gpu: store each context's snapshot as the renderer's own parts | `src/devices/src/virtio/gpu/virtio_gpu.rs`, `src/devices/src/virtio/gpu_snapshot.rs`, `src/rutabaga_gfx/src/rutabaga_core.rs` +4 |  | carry, fold into the snapshot/replay commits — replaces their per-kind hooks. sec: no |

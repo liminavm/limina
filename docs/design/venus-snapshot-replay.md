@@ -127,8 +127,10 @@ consumes it, and advances seqno as if nothing happened.
 
 ## 7. File format
 
-Extend the versioned snapshot (`third_party/libkrun/src/vmm/src/snapshot.rs` — magic + version +
-CRC, v4 added the per-device virtio-transport section) with a **v5 GPU section**:
+The GPU section is written and read by `third_party/libkrun/src/devices/src/virtio/gpu_snapshot.rs`,
+whose version notes are the format's record. Each context's state is a list of parts that virglrs
+names and libkrun does not interpret (`context_snapshot` in virglrs's `snapshot.rs`); a section
+written before that, with one list per kind of part, is still read. The plan it started from:
 
 ```
 [gpu section]

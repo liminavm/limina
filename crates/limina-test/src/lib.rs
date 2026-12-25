@@ -4756,7 +4756,7 @@ context is poisoned\n";
     fn a_healthy_restore_has_no_stalls() {
         let healthy = "\
 [virglrs] vrend: OpenGL ES 3.1 Mesa 26.3.0-devel (gles 31), 152 formats\n\
-[2026-09-08T10:54:20.656434Z INFO  krun_devices::virtio::gpu::virtio_gpu] gpu restore: classic \
+[2026-09-08T10:54:20.656434Z INFO  krun_devices::virtio::gpu::virtio_gpu] gpu restore: resource \
 content restored (2 contexts, 0 failed), 1 scanout flips\n";
         assert!(
             ring_stalls(healthy).is_empty(),

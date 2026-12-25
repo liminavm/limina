@@ -50,7 +50,7 @@
 //!
 //! 1. **The landmarks are unchanged.** A still workload, a settled frame each side, per-cell
 //!    comparison. The workload holds still on purpose so that every pixel of it is checkable.
-//! 2. **Nothing was skipped at snapshot time** — `content read failed` in the snapshotting
+//! 2. **Nothing was skipped at snapshot time** — `memory M (…) not taken` in the snapshotting
 //!    worker's log. A partial capture that happens not to show today is still partial.
 //! 3. **Colour diversity survives** — the content floor. A blanked desktop collapses it.
 //! 4. **Every classic resource got its content back** — both workers' own accounts of the
@@ -214,14 +214,12 @@ fn workload_procs(guest: &Guest, apps: &[String]) -> String {
 ///
 /// Four mechanisms, deliberately covered together because each one alone has been the whole
 /// story at some point in this investigation and none of them was visible in a default log.
-/// Two are libkrun's per-context verdict and two are the renderer's own account, which is
-/// finer: the ABI answers with one integer, so a level the capture could not read is invisible
-/// to libkrun and the renderer's log line is the only record there is.
+/// Two are libkrun's per-context verdict and two are the renderer's own account, which says
+/// what each loss was.
 ///
-/// - `gpu snapshot: content export failed for classic ctx N` — the export produced nothing at
-///   all for a context.
-/// - `gpu restore: classic content restore failed for ctx N` — the blob existed and would not
-///   go back in.
+/// - `gpu snapshot: ctx N goes in without its state` — the renderer gave nothing for a context.
+/// - `gpu restore: ctx N: its resources come back blank` — the contents were there and were
+///   refused whole.
 /// - `[virglrs] classic content ctx N: ... SKIPPED ...` — the per-resource GL readback gave up
 ///   on a level, so the snapshot never carried its pixels. Printed only when something was
 ///   skipped, so the line's presence is the loss.
@@ -235,13 +233,13 @@ fn workload_procs(guest: &Guest, apps: &[String]) -> String {
 /// healthy restore logs `free`-class drops by the dozen. Matching the line whole would fail
 /// every clean run.
 ///
-/// The venus side (`content read failed`, a `VkDeviceMemory` the snapshot could not map) is
+/// The venus side (`memory M (…) not taken`, a `VkDeviceMemory` the snapshot could not map) is
 /// oracle 2's, read from the snapshotting worker rather than from here.
 fn content_losses(log: &str) -> Vec<&str> {
     log.lines()
         .filter(|l| {
-            l.contains("classic content restore failed")
-                || l.contains("content export failed for classic ctx")
+            l.contains("its resources come back blank")
+                || l.contains("goes in without its state")
                 || (l.contains("classic content ctx") && l.contains("SKIPPED"))
                 || refused_count(l).is_some_and(|n| n > 0)
                 || l.contains("content restore for blob")
@@ -267,8 +265,8 @@ fn blob_contents_restored(log: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// How many classic contexts the restore put content back into, from libkrun's unconditional
-/// `gpu restore: classic content restored (N contexts, M failed)`.
+/// How many contexts the restore put resource content back into, from libkrun's
+/// `gpu restore: resource content restored (N contexts, M failed)`.
 ///
 /// The liveness control for [`content_losses`]. Every line that oracle reads is printed only
 /// when something went wrong, so a silent log is indistinguishable from a log the oracle can no
@@ -279,7 +277,7 @@ fn p2_contexts_restored(log: &str) -> u32 {
     log.lines()
         .filter_map(|l| {
             let head = l.split(" contexts,").next()?;
-            l.contains("classic content restored")
+            l.contains("resource content restored")
                 .then(|| {
                     head.rsplit(|c: char| !c.is_ascii_digit())
                         .find(|s| !s.is_empty())
@@ -310,7 +308,7 @@ fn content_losses_reads_the_lines_the_workers_actually_write() {
     // was false for four of its five lines — the gate counted zero losses because nothing it
     // looked for had been written since the re-upload loop was deleted.
     let healthy = "\
-gpu restore: classic content restored (7 contexts, 0 failed), 3 scanout flips
+gpu restore: resource content restored (7 contexts, 0 failed), 3 scanout flips
 gpu restore: blob content restored (32 blobs, 0 failed)
 [virglrs] classic content ctx 9: 194 restored, 0 refused, 124 named no resource this context can reach";
     assert!(
@@ -319,8 +317,8 @@ gpu restore: blob content restored (32 blobs, 0 failed)
     );
 
     let lossy = "\
-gpu snapshot: content export failed for classic ctx 4
-gpu restore: classic content restore failed for ctx 9 (8192 bytes)
+gpu snapshot: the renderer is dead; ctx 4 goes in without its state, and the resumed guest has no 3D
+gpu restore: ctx 9: its resources come back blank
 gpu restore: content restore for blob 41 failed
 [virglrs] classic content ctx 9: 61 entries, 7 SKIPPED, 2 excluded -- the skipped levels have no content in this snapshot
 [virglrs] classic content ctx 2: 194 restored, 3 refused, 0 named no resource this context can reach";
@@ -518,11 +516,11 @@ fn synoik_desktop_survives_snapshot_restore() {
     let g1_log = g1.supervisor_log();
     let skipped: Vec<&str> = g1_log
         .lines()
-        .filter(|l| l.contains("content read failed"))
+        .filter(|l| l.contains("[virglrs] ctx ") && l.contains(" not taken: "))
         .collect();
     let census: Vec<&str> = g1_log
         .lines()
-        .filter(|l| l.contains("gpu snapshot:") && l.contains("memory contents"))
+        .filter(|l| l.contains("gpu snapshot:") && l.contains("blob contents"))
         .collect();
     eprintln!("snapshot census: {}", census.last().unwrap_or(&"(none)"));
     for line in &skipped {

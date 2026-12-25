@@ -114,7 +114,7 @@ fn replay_summary(log: &str) -> Vec<&str> {
             l.contains("vrend: ctx")
                 || l.contains("replay could not use")
                 || l.starts_with("[virglrs]        ")
-                || l.contains("classic content restored")
+                || l.contains("resource content restored")
         })
         .collect()
 }
