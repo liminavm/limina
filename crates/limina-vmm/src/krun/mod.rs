@@ -29,7 +29,9 @@ use devices::virtio::block::{DiskFormat, SyncMode};
 use devices::virtio::gpu::timing::TimingPage;
 use devices::virtio::net::backend::ExternalBackend;
 use devices::virtio::net::vmnet::{Vmnet, VmnetConfig, VmnetMode as KrunVmnetMode, VmnetSubnet};
-use devices::virtio::{BalloonControlHandle, DisplayResizeHandle, MemControlHandle};
+use devices::virtio::{
+    BalloonControlHandle, DisplayResizeHandle, MemControlHandle, RendererCallbacks,
+};
 use krun_lib::vmm;
 use krun_lib::{
     BalloonDevice, BlockDevice, DeviceManager, FsDevice, GpuCapset, GpuDevice, I2cBatteryDevice,
@@ -615,6 +617,7 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
             displays,
         }),
     }
+    let gpu = gpu.renderer_callbacks(renderer_callbacks(&display.sink));
     // A key that cannot be read or made costs the guest its warm caches, never the boot.
     let gpu = match display
         .pipeline_cache_key
@@ -632,6 +635,29 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
         (false, Some(ext)) => gpu.extension(ext, metal_ext::ARENA_WINDOW),
         _ => gpu,
     })
+}
+
+/// What the renderer tells this process of, for a guest shown in a window. A capture has no
+/// supervisor to hand a surface to, and reads the frames itself.
+fn renderer_callbacks(sink: &DisplaySink) -> RendererCallbacks {
+    let DisplaySink::Window {
+        control_fd,
+        surface_port_name,
+    } = sink
+    else {
+        return RendererCallbacks::default();
+    };
+    RendererCallbacks {
+        // The renderer mints the accelerated tiers' surfaces itself, so it gets its own way to
+        // hand them to the supervisor (the sw2d ring uses the WindowConfig).
+        publisher: surface_port_name
+            .as_deref()
+            .and_then(crate::surface_publisher::to_supervisor),
+        // The Metal transport's scanouts are shown as copies this process blits.
+        copier: Some(crate::scanout_copier::blitter()),
+        // Whether the guest is decoding video, for the supervisor's keep-the-display-awake policy.
+        decode_observer: crate::video_state::reporter(*control_fd),
+    }
 }
 
 /// The bits [`GpuDevice`] takes as capsets or named options rather than as raw renderer flags.

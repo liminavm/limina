@@ -5,7 +5,7 @@
 //!
 //! The venus and vrend scanouts are minted inside virglrs, which knows how to make a surface
 //! reachable but not who should reach it. Without a publisher it mints them global, and any
-//! process running as the user can then read the guest's screen by guessing ids. This installs
+//! process running as the user can then read the guest's screen by guessing ids. This is
 //! one that sends every surface over the same Mach channel the software-2D ring uses
 //! (`limina-surfaceport`), so the surfaces stay private to the supervisor.
 //!
@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use limina_surfaceport::SurfacePortSender;
-use virglrenderer::metal::{Publisher, SurfacePort, set_publisher};
+use virglrenderer::metal::{Publisher, SurfacePort};
 
 struct ToSupervisor {
     sender: SurfacePortSender,
@@ -44,18 +44,21 @@ impl Publisher for ToSupervisor {
     }
 }
 
-/// Install the publisher for the supervisor's receiver `name`. If the receiver cannot be found,
-/// nothing is installed and the renderer's surfaces stay global, since then an id is the only
-/// way the supervisor can reach them at all.
-pub fn install(name: &str) {
+/// The publisher for the supervisor's receiver `name`. If the receiver cannot be found there is
+/// none and the renderer's surfaces stay global, since then an id is the only way the supervisor
+/// can reach them at all.
+pub fn to_supervisor(name: &str) -> Option<Arc<dyn Publisher>> {
     match SurfacePortSender::lookup(name) {
-        Ok(sender) => set_publisher(Some(Arc::new(ToSupervisor {
+        Ok(sender) => Some(Arc::new(ToSupervisor {
             sender,
             also_global: std::env::var_os("LIMINA_GLOBAL_SCANOUT").is_some(),
-        }))),
-        Err(e) => log::warn!(
-            "no surface receiver at {name} ({e}): the renderer's surfaces stay global, readable by \
-             any process that guesses their ids"
-        ),
+        })),
+        Err(e) => {
+            log::warn!(
+                "no surface receiver at {name} ({e}): the renderer's surfaces stay global, readable \
+                 by any process that guesses their ids"
+            );
+            None
+        }
     }
 }

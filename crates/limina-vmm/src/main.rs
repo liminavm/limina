@@ -927,18 +927,6 @@ fn run(cli: Cli) -> Result<()> {
                 // SAFETY: still on main(); the GPU and renderer threads start below.
                 unsafe { std::env::set_var("LIMINA_SHOWN_ACK_FD", control_fd.to_string()) };
             }
-            // The renderer mints the accelerated tiers' surfaces itself, so it gets its own way to
-            // hand them to the supervisor (the sw2d ring uses the WindowConfig below). Installed
-            // before any GPU/renderer init: a surface minted without it would be global.
-            if let Some(name) = cli.surface_port_name.as_deref() {
-                surface_publisher::install(name);
-            }
-            // The Metal transport's scanouts are shown as copies this process blits.
-            scanout_copier::install();
-            // Whether the guest is decoding video, for the supervisor's keep-the-display-awake
-            // policy. Before the renderer starts, for the same reason: a codec keeps the observer
-            // it was created under.
-            video_state::install(control_fd);
             Some(DisplaySink::Window {
                 control_fd,
                 surface_port_name: cli.surface_port_name.clone(),

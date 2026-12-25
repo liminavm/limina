@@ -20,7 +20,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use virglrenderer::vrend::video::{DecodeObserver, set_decode_observer};
+use virglrenderer::vrend::video::DecodeObserver;
 
 /// How long without a decoded frame before the guest counts as no longer decoding.
 ///
@@ -143,18 +143,17 @@ impl DecodeObserver for Reporter {
     }
 }
 
-/// Report decode activity on `control_fd` for the life of the VM. Borrowed, not consumed: the
-/// display backend writes to the same fd, so this owns its own copy. Install before the renderer
-/// starts, since a codec keeps the observer it was created under.
-pub fn install(control_fd: i32) {
+/// The observer that reports decode activity on `control_fd` for the life of the VM. Borrowed, not
+/// consumed: the display backend writes to the same fd, so this owns its own copy.
+pub fn reporter(control_fd: i32) -> Option<Arc<dyn DecodeObserver>> {
     if control_fd < 0 {
-        return;
+        return None;
     }
     // SAFETY: dup of a descriptor this process holds open for the life of the VM.
     let dup = unsafe { libc::dup(control_fd) };
     if dup < 0 {
         log::error!("video: dup(control_fd) failed; the host display may sleep during playback");
-        return;
+        return None;
     }
     let reporter = Arc::new(Reporter {
         tracker: Mutex::new(Tracker::new()),
@@ -168,9 +167,9 @@ pub fn install(control_fd: i32) {
         .spawn(move || watcher.watch())
     {
         log::error!("video: could not start the decode timer ({e}); not reporting decode activity");
-        return;
+        return None;
     }
-    set_decode_observer(Some(reporter));
+    Some(reporter)
 }
 
 #[cfg(test)]

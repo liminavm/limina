@@ -29,7 +29,7 @@ use objc2_metal::{
     MTLTextureDescriptor,
 };
 use virglrenderer::metal::SurfacePort;
-use virglrenderer::venus::present_copy::{Copier, CopyJob, set_copier};
+use virglrenderer::venus::present_copy::{Copier, CopyJob};
 
 unsafe extern "C" {
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> i32;
@@ -166,12 +166,12 @@ impl Copier for Blitter {
     }
 }
 
-/// Install the copier in the renderer. The Metal device is made on the first copy, so a VM with
+/// The copier for the renderer to present the transport's scanouts through. The Metal device is made on the first copy, so a VM with
 /// no transport scanout never makes one.
-pub fn install() {
-    set_copier(Some(Arc::new(Blitter {
+pub fn blitter() -> Arc<dyn Copier> {
+    Arc::new(Blitter {
         gpu: OnceLock::new(),
-    })));
+    })
 }
 
 #[cfg(test)]
