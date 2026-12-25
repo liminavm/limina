@@ -289,8 +289,6 @@ in `view::list_row` when the columns change.
 ### Control center: small things from the UI test plan
 - **The memory legend cuts "free" to "fr…"** at window widths of about 770 to 774 points with two
   machines running, where it should wrap (check A5).
-- **The Machines page can sit about 130 points low**, with blank space above it, after a start or a
-  resume from a machine's page and Escape (2 of 8 tries); switching pages puts it right.
 - **A sidebar click made just as a machine stops can be lost** (2 of 5 with no pause). A command
   chosen next, Move to Trash included, then means the machine selected before; its alert names it.
 - **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was

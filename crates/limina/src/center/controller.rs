@@ -1677,6 +1677,12 @@ impl CenterController {
         // tooltip and read the Mac's memory four times a second for nothing.
         if new || rebuilt {
             self.update_in_place(&snap);
+            // The clip view's layout is what places the document, and AppKit can lay out what is
+            // in the document at a new height without marking the clip view: the document then
+            // keeps the last page's taller frame, and the page sits low under blank space.
+            if let Some(scroll) = iv.scroll.borrow().as_ref() {
+                scroll.contentView().setNeedsLayout(true);
+            }
         }
     }
 

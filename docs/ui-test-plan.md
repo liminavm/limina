@@ -193,6 +193,10 @@ switch, View ▸ As Cards or As List, typing in Find, and Escape (wherever the f
 included) each go back to the Machines view, with the memory bar and the title "Machines"; Escape
 keeps Find's text, and the view stays narrowed to it. Opening details keeps Find's text too. Moving
 the machine to the Trash from its details goes back too.
+Every way back shows the memory box at the top of the page, 20 points under the toolbar, and never
+blank space above it. Look for it at 750×800 with another machine running, where a running machine's
+details are taller than the window: start and force-stop a machine from its details, pressing Escape
+from 0 to 3 seconds after each, eight times over.
 
 **A11. Resources.** The sidebar's Resources item (or ⌘2) shows what the machines took of the Mac:
 a Memory chart (0 to the Mac's memory) and a CPU chart (0 to 100%) with the machines stacked in
