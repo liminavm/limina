@@ -124,3 +124,28 @@ fn check_reports_the_same_verdict_without_starting_anything() {
 
     std::fs::remove_dir_all(&f.library).ok();
 }
+
+/// A reader that closes the pipe early is not a fault: no panic, and the exit status is still the
+/// command's own verdict.
+#[test]
+fn a_closed_reader_does_not_change_how_a_command_ends() {
+    let Some(f) = vm_with_a_missing_disk("closed-pipe") else {
+        return;
+    };
+
+    for (args, succeeds) in [(&["ls"][..], true), (&["check", "Orphan"][..], false)] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let out = limina(&f.bin, &f.library)
+            .args(args)
+            .stdout(writer)
+            .output()
+            .expect("spawning limina");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("panicked"), "{args:?}: {err}");
+        assert_eq!(out.status.success(), succeeds, "{args:?}: {err}");
+        assert_eq!(err.contains("cannot start"), !succeeds, "{args:?}: {err}");
+    }
+
+    std::fs::remove_dir_all(&f.library).ok();
+}

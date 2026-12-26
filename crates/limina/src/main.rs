@@ -1050,7 +1050,7 @@ fn main() -> Result<()> {
         Some(Cmd::Input(args)) if inject::is_keys(&args.verb) => {
             // The client's own answer: no VM to find, no lever to ask.
             for l in inject::key_list() {
-                println!("{l}");
+                answer(format_args!("{l}"))?;
             }
             Ok(())
         }
@@ -1227,6 +1227,17 @@ fn ensure_startable(
         .with_context(|| format!("{} cannot start", bundle.dir_name()))
 }
 
+/// Print a line of a command's answer. A reader that closes the pipe early has what it wanted, so
+/// the rest is dropped and the command ends as it would have; `println!` panics there, because
+/// Rust ignores `SIGPIPE`. Only for commands that print and exit.
+fn answer(line: std::fmt::Arguments) -> Result<()> {
+    use std::io::Write;
+    match writeln!(std::io::stdout(), "{line}") {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.context("writing to standard output"),
+    }
+}
+
 /// The same report the play button and `limina start` consult, printed. Useful on its own for
 /// a VM copied between Macs, and it gives tests a surface that is not `start`'s stderr.
 fn cmd_check(args: CheckArgs) -> Result<()> {
@@ -1240,11 +1251,11 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
         };
         // The code is the stable name for a finding (prose is free to improve) and the
         // subject is the exact thing at fault — both worth quoting in a bug report.
-        println!("{tag} {:?}  {}", f.code, f.subject);
-        println!("    {f}");
+        answer(format_args!("{tag} {:?}  {}", f.code, f.subject))?;
+        answer(format_args!("    {f}"))?;
     }
     if report.is_startable() {
-        println!("{} can start.", bundle.dir_name());
+        answer(format_args!("{} can start.", bundle.dir_name()))?;
         return Ok(());
     }
     anyhow::bail!("{} cannot start", bundle.dir_name());
@@ -1253,16 +1264,16 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
 fn cmd_ls() -> Result<()> {
     let all = vmlib::bundle::list()?;
     if all.is_empty() {
-        println!(
+        answer(format_args!(
             "no VMs in {} (create one with `limina create`)",
             vmlib::bundle::library_dir().display()
-        );
+        ))?;
         return Ok(());
     }
-    println!(
+    answer(format_args!(
         "{:<24} {:<24} {:>4}  {:<12} {:<6}",
         "NAME", "STATUS", "CPUS", "MEMORY", "SSH"
-    );
+    ))?;
     for bundle in all {
         let state = vmlib::runtime::state(&bundle);
         // One at rest that cannot start says so here rather than looking merely idle; `limina check
@@ -1282,17 +1293,17 @@ fn cmd_ls() -> Result<()> {
                     Some(_) => "auto".to_string(),
                     None => "-".to_string(),
                 };
-                println!(
+                answer(format_args!(
                     "{:<24} {:<24} {:>4}  {:<12} {:<6}",
                     bundle.display_name(&cfg),
                     status,
                     cfg.hardware.cpus,
                     mem,
                     ssh
-                );
+                ))?;
             }
             Err(e) => {
-                println!("{:<24} broken: {e:#}", bundle.dir_name());
+                answer(format_args!("{:<24} broken: {e:#}", bundle.dir_name()))?;
             }
         }
     }
@@ -1576,10 +1587,9 @@ fn cmd_ssh_port(args: SshPortArgs) -> Result<()> {
         None => runtime_ctl::Request::Info,
     };
     match runtime_ctl::request(pid, req)?.ssh_port {
-        Some(p) => println!("{p}"),
+        Some(p) => answer(format_args!("{p}")),
         None => anyhow::bail!("{} has no SSH forward (no NAT network)", args.vm),
     }
-    Ok(())
 }
 
 /// Ctrl-]: what `limina console` takes as "detach" rather than a byte for the guest, as telnet
@@ -1679,7 +1689,7 @@ impl Drop for RawTerminal {
 fn cmd_address(args: AddressArgs) -> Result<()> {
     let pid = debug_target_pid(&args.vm)?;
     match runtime_ctl::request(pid, runtime_ctl::Request::Info)?.address {
-        runtime_ctl::GuestAddress::At(ip) => println!("{ip}"),
+        runtime_ctl::GuestAddress::At(ip) => answer(format_args!("{ip}")),
         runtime_ctl::GuestAddress::None => {
             anyhow::bail!(
                 "{} has no address yet (no NIC, or no DHCP lease yet)",
@@ -1690,7 +1700,6 @@ fn cmd_address(args: AddressArgs) -> Result<()> {
             anyhow::bail!("{}'s network did not start: {why}", args.vm)
         }
     }
-    Ok(())
 }
 
 /// The supervisor pid `limina debug` means: a managed VM first (the existing contract for every
