@@ -34,6 +34,8 @@
 #                           is enabled --global for every user's next login).
 #                           Both OPTIONAL: installed only if staged into the payload, and
 #                           SELinux-relabeled so they start on a stock (Enforcing) guest.
+#      pipewire-limina.conf -> /usr/share/pipewire/pipewire.conf.d/90-limina.conf (sound in steps
+#                           of 21 ms at most, from each user's next login).
 #   5. GRUB              -> the 16k kernel boots once on trial, and is promoted on success
 #
 # Usage (in guest):  sudo /path/to/install-enhanced.sh [PAYLOAD_DIR]
@@ -424,6 +426,16 @@ if [ -f "$SESSION_BIN" ]; then
   fi
 else
   echo "-- no limina-agent-session in payload; skipping (host<->guest clipboard stays inactive)"
+fi
+
+# PipeWire reads the vendor directory before /etc and ~/.config, so a setting of the user's wins.
+PW_CONF="$PAYLOAD/pipewire-limina.conf"
+if [ -f "$PW_CONF" ]; then
+  echo "-- installing the PipeWire setting (sound in steps of 21 ms at most)"
+  install -D -m 0644 "$PW_CONF" /usr/share/pipewire/pipewire.conf.d/90-limina.conf
+  if command -v restorecon >/dev/null 2>&1; then
+    restorecon -Rv /usr/share/pipewire/pipewire.conf.d 2>/dev/null || true
+  fi
 fi
 
 ### 5. GRUB: try the 16k kernel for ONE boot; auto-fall-back to stock on failure ##

@@ -17,8 +17,8 @@
 #      for sshd with `scripts/wait-guest-ssh.sh` — the one readiness oracle;
 #   4. scp the tarball into the guest's home, extract, run `install-enhanced.sh` (its log lands in
 #      LIMINA_DELIVER_LOGDIR, default /tmp);
-#   5. verify the installed `limina-agent` / `limina-agent-session` are byte-for-byte the payload's
-#      (sha256 on both ends); that the GPU drivers are the payload's (/opt/limina/<wire>/MESA_REV),
+#   5. verify the installed `limina-agent` / `limina-agent-session` and the PipeWire setting are
+#      byte-for-byte the payload's (sha256 on both ends); that the GPU drivers are the payload's (/opt/limina/<wire>/MESA_REV),
 #      the distro's mesa serves /usr (no `.limina` mesa RPM, no driver-selection environment file)
 #      and the 16k kernel's virtio-gpu module is DKMS's; and print the installer's kernel-default
 #      lines — when the permanent default is not the payload's 16k kernel, the image still OWES a
@@ -50,6 +50,11 @@ SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLeve
 payload_sha() { tar --zstd -xOf "$PAYLOAD" "limina-guest-tools/$1" | shasum -a 256 | cut -d' ' -f1; }
 WANT_AGENT="$(payload_sha limina-agent)"
 WANT_SESSION="$(payload_sha limina-agent-session)"
+# Payloads before r56 have no PipeWire setting.
+WANT_PIPEWIRE=""
+if tar --zstd -tf "$PAYLOAD" | grep -x 'limina-guest-tools/pipewire-limina.conf' >/dev/null; then
+  WANT_PIPEWIRE="$(payload_sha pipewire-limina.conf)"
+fi
 # The GPU drivers' trees, each by the Mesa it was built from.
 WANT_DRIVERS="$(tar --zstd -tf "$PAYLOAD" | sed -nE 's|^limina-guest-tools/limina-gpu-drivers/drivers/opt/limina/([0-9]+)/MESA_REV$|\1|p')"
 [ -n "$WANT_DRIVERS" ] || { echo "no GPU drivers in $PAYLOAD" >&2; exit 2; }
@@ -120,6 +125,10 @@ deliver() {
   [ "$ok" = 1 ] && echo "verified: both agent binaries match the payload"
 
   local g=(ssh -p "$port" "${SSH_OPTS[@]}" "$USER_@127.0.0.1") w want have krel mod
+  if [ -n "$WANT_PIPEWIRE" ]; then
+    have="$("${g[@]}" 'sha256sum /usr/share/pipewire/pipewire.conf.d/90-limina.conf 2>/dev/null | cut -d" " -f1' || true)"
+    [ "$have" = "$WANT_PIPEWIRE" ] || { echo "!!! the PipeWire setting is ${have:-absent}, payload has $WANT_PIPEWIRE" >&2; ok=0; }
+  fi
   for w in $WANT_DRIVERS; do
     want="$(tar --zstd -xOf "$PAYLOAD" "limina-guest-tools/limina-gpu-drivers/drivers/opt/limina/$w/MESA_REV")"
     have="$("${g[@]}" "cat /opt/limina/$w/MESA_REV 2>/dev/null" || true)"

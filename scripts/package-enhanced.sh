@@ -48,7 +48,8 @@ cp "$KSRC" "$STAGE/srpms/"
 cp -a "$GPU" "$STAGE/limina-gpu-drivers"
 cp "$AGENTS/limina-agent" "$AGENTS/limina-agent-session" "$STAGE/"
 cp guest/limina-agent/limina-agent.service \
-   guest/limina-agent-session/limina-agent-session.service "$STAGE/"
+   guest/limina-agent-session/limina-agent-session.service \
+   guest/limina-agent-session/pipewire-limina.conf "$STAGE/"
 cp scripts/provision/install-enhanced.sh "$STAGE/"
 chmod +x "$STAGE/install-enhanced.sh"
 
