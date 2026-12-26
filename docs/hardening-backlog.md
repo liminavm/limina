@@ -317,6 +317,9 @@ in `view::list_row` when the columns change.
   has no process yet.
 - **The refused-resume alert ends without a full stop** ("The session is kept"). `resume::refusal`
   leaves it out for the callers that carry on after it; the alert should add it.
+- **`limina ls` panics when its reader closes early** ("Broken pipe", 10 of 10 tries): Rust ignores
+  `SIGPIPE`, so `println!` fails and panics. Next: end quietly on a closed standard output in the
+  commands that print and exit; a supervisor must not die of it.
 
 ### Closing the terminal of a `limina start` strands the machine
 
