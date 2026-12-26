@@ -5,11 +5,15 @@
 //! the [`Form`] the controls read into, and [`Form::apply`], which turns it into the `vm.toml`
 //! that Save writes. Kept free of AppKit so the round trip is unit-tested.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::Context;
 
 use crate::balloon_policy::ReclaimMode;
 use crate::uplinks::Uplink;
 use crate::vcpu_policy::CpuReclaim;
+use crate::vmlib::bundle::VmBundle;
+use crate::vmlib::disk_image::{self, Kind};
 use crate::vmlib::schema::{
     self, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine, NetMode, NetworkEntry,
     NotchPolicy, VmConfig,
@@ -41,6 +45,11 @@ pub struct Form {
     /// Seconds, as [`EdgeHold::seconds`] gives them.
     pub edge_hold: f64,
     pub metal: bool,
+    /// The CD-ROM images, as `vm.toml` writes them (relative = inside the bundle).
+    pub cdroms: Vec<PathBuf>,
+    /// Each disk's size as typed, by its place in `vm.toml`; empty leaves every disk as it is.
+    /// What differs from [`DiskView::size_text`] is a disk to grow ([`Form::grows`]).
+    pub disk_sizes: Vec<String>,
 }
 
 /// What this Mac and the VM's state allow, which decides whether a control's value is written
@@ -103,7 +112,49 @@ impl Form {
             notch: cfg.display.notch,
             edge_hold: cfg.display.edge_resistance,
             metal: cfg.display.metal_transport,
+            cdroms: cfg.cdroms.iter().map(|c| c.path.clone()).collect(),
+            disk_sizes: Vec::new(),
         }
+    }
+
+    /// The disks Save grows, and to what: every size changed from what `disks` (the VM's disks
+    /// as the window opened, in order) showed. Refuses a size that is not one, one smaller than
+    /// the disk, and a disk that cannot grow. A suspended VM's disks are left as they are: its
+    /// session would no longer resume onto them.
+    pub fn grows(&self, disks: &[DiskView], caps: Caps) -> anyhow::Result<Vec<(PathBuf, u64)>> {
+        let mut out = Vec::new();
+        if caps.suspended {
+            return Ok(out);
+        }
+        for (typed, disk) in self.disk_sizes.iter().zip(disks) {
+            let shown = disk.size_text();
+            if typed.trim() == shown.trim() {
+                continue;
+            }
+            let name = &disk.shown;
+            let Some(image) = disk.image else {
+                anyhow::bail!("{name} is not there, so it cannot be grown.");
+            };
+            if let Err(why) = disk.growable() {
+                anyhow::bail!("{name} cannot be grown: {why}.");
+            }
+            let want = disk_image::parse_size(typed).map_err(|_| {
+                anyhow::anyhow!(
+                    "Size of {name}: {:?} is not a size. Use \"64G\", \"64GiB\" or \"1T\".",
+                    typed.trim()
+                )
+            })?;
+            let want = disk_image::round_up_mib(want);
+            anyhow::ensure!(
+                want >= image.len,
+                "Size of {name}: a disk can only be made bigger, and it is {} now.",
+                disk_image::size_text(image.len)
+            );
+            if want > image.len {
+                out.push((disk.path.clone(), want));
+            }
+        }
+        Ok(out)
     }
 
     /// `base` with this form's values, checked the way the CLI checks them. A setting this Mac
@@ -155,6 +206,11 @@ impl Form {
         cfg.display.resolution = self.resolution;
         cfg.display.notch = self.notch;
         cfg.display.edge_resistance = self.edge_hold;
+        cfg.cdroms = self
+            .cdroms
+            .iter()
+            .map(|path| schema::CdromEntry { path: path.clone() })
+            .collect();
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
         if caps.suspended {
             return crate::vmlib::rules::keep(base, &cfg);
@@ -167,6 +223,65 @@ impl Form {
 /// the same `vm.toml` are the same.
 pub fn fingerprint(cfg: &VmConfig) -> String {
     toml::to_string(cfg).unwrap_or_default()
+}
+
+/// One of the VM's disks as the Disks section shows it.
+#[derive(Debug, Clone)]
+pub struct DiskView {
+    /// Where it is on this Mac.
+    pub path: PathBuf,
+    /// As `vm.toml` names it.
+    pub shown: String,
+    pub ro: bool,
+    /// `None` when it is not there (or cannot be read).
+    pub image: Option<disk_image::Image>,
+}
+
+impl DiskView {
+    /// The VM's disks, in `vm.toml` order.
+    pub fn of(bundle: &VmBundle, cfg: &VmConfig) -> Vec<DiskView> {
+        cfg.disks
+            .iter()
+            .map(|d| {
+                let path = bundle.resolve_path(&d.path);
+                DiskView {
+                    image: disk_image::inspect(&path, d.format).ok(),
+                    shown: d.path.display().to_string(),
+                    ro: d.ro,
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    /// What its size field opens with.
+    pub fn size_text(&self) -> String {
+        match self.image {
+            Some(i) if i.kind != Kind::Device => disk_image::size_text(i.len),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether Save can grow it, or why not.
+    pub fn growable(&self) -> Result<(), &'static str> {
+        match self.image {
+            None => Err("it is not there"),
+            Some(i) if i.kind == Kind::Qcow2 => Err("a qcow2 image records its size in itself"),
+            Some(i) if i.kind == Kind::Device => Err("it is a device, whose size is its own"),
+            Some(_) if self.ro => Err("it is attached read-only"),
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+/// What a CD-ROM's image is, for the line beside it: `None` when it is there.
+pub fn cdrom_problem(bundle: &VmBundle, path: &Path) -> Option<&'static str> {
+    match std::fs::metadata(bundle.resolve_path(path)) {
+        Ok(m) if m.is_file() => None,
+        Ok(_) => Some("Not a file"),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some("Not readable"),
+        Err(_) => Some("Not found"),
+    }
 }
 
 /// The Mac's logical CPUs, the most vCPUs the popup offers (more is legal but only slower).
@@ -897,6 +1012,121 @@ mod tests {
             .starts_with("SSH port:")
         );
         assert!(err(Form { cpus: 0, ..base }).contains("virtual CPU"));
+    }
+
+    #[test]
+    fn cdroms_attach_detach_and_are_replaced() {
+        let cfg = created("Cdroms");
+        assert!(cfg.cdroms.is_empty());
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.cdroms.push("/isos/debian.iso".into());
+        let attached = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(attached.cdroms.len(), 1);
+        assert_eq!(attached.cdroms[0].path, PathBuf::from("/isos/debian.iso"));
+
+        let mut form = Form::from_config(&attached, &nic_choices(None, &[]));
+        assert_eq!(form.cdroms, [PathBuf::from("/isos/debian.iso")]);
+        form.cdroms[0] = "/isos/fedora.iso".into();
+        let replaced = form.apply(&attached, BOTH[0]).unwrap();
+        assert_eq!(replaced.cdroms[0].path, PathBuf::from("/isos/fedora.iso"));
+
+        form.cdroms.clear();
+        let ejected = form.apply(&attached, BOTH[0]).unwrap();
+        assert!(ejected.cdroms.is_empty());
+        assert_eq!(
+            fingerprint(&ejected),
+            fingerprint(&cfg),
+            "nothing is left behind"
+        );
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_its_cdroms() {
+        // The session was saved with the CD-ROM drives it had; the worker refuses another set.
+        let mut cfg = created("Suspended CD");
+        cfg.cdroms = vec![schema::CdromEntry {
+            path: "/isos/debian.iso".into(),
+        }];
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.cdroms.clear();
+        assert_eq!(form.apply(&cfg, suspended).unwrap().cdroms.len(), 1);
+        form.cdroms = vec!["/isos/other.iso".into()];
+        assert_eq!(
+            form.apply(&cfg, suspended).unwrap().cdroms[0].path,
+            PathBuf::from("/isos/debian.iso")
+        );
+    }
+
+    fn disk(name: &str, kind: Kind, len: u64, ro: bool) -> DiskView {
+        DiskView {
+            path: PathBuf::from(format!("/vm/disks/{name}")),
+            shown: format!("disks/{name}"),
+            ro,
+            image: Some(disk_image::Image {
+                kind,
+                len,
+                allocated: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn only_a_size_changed_upwards_grows_a_disk() {
+        let cfg = created("Grow");
+        let disks = [
+            disk("root.raw", Kind::Raw, 50 << 30, false),
+            disk("data.raw", Kind::Raw, 8 << 30, false),
+        ];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.disk_sizes = disks.iter().map(DiskView::size_text).collect();
+        assert_eq!(form.disk_sizes, ["50G", "8G"]);
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty(), "untouched");
+        form.disk_sizes = vec!["50G".into(), " 64GiB ".into()];
+        assert_eq!(
+            form.grows(&disks, BOTH[0]).unwrap(),
+            [(PathBuf::from("/vm/disks/data.raw"), 64 << 30)]
+        );
+        // The same size written otherwise is no change.
+        form.disk_sizes = vec!["51200M".into(), "8G".into()];
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty());
+        // A size that is not whole MiB is rounded up.
+        form.disk_sizes = vec!["53687091201".into(), "8G".into()];
+        assert_eq!(
+            form.grows(&disks, BOTH[0]).unwrap()[0].1,
+            (50 << 30) + (1 << 20)
+        );
+        // A suspended VM resumes onto the disks as they were.
+        form.disk_sizes = vec!["64G".into(), "8G".into()];
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        assert!(form.grows(&disks, suspended).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_disk_is_not_shrunk_and_one_that_cannot_grow_says_why() {
+        let cfg = created("No grow");
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        let err =
+            |form: &Form, d: DiskView| format!("{:#}", form.grows(&[d], BOTH[0]).unwrap_err());
+        form.disk_sizes = vec!["40G".into()];
+        let raw = disk("root.raw", Kind::Raw, 50 << 30, false);
+        assert!(err(&form, raw.clone()).contains("only be made bigger"));
+        form.disk_sizes = vec!["lots".into()];
+        assert!(err(&form, raw).starts_with("Size of disks/root.raw:"));
+        form.disk_sizes = vec!["64G".into()];
+        assert!(err(&form, disk("a.qcow2", Kind::Qcow2, 50 << 30, false)).contains("qcow2"));
+        assert!(err(&form, disk("base.raw", Kind::Raw, 50 << 30, true)).contains("read-only"));
+        let gone = DiskView {
+            image: None,
+            ..disk("gone.raw", Kind::Raw, 0, false)
+        };
+        assert!(err(&form, gone).contains("not there"));
     }
 
     #[test]

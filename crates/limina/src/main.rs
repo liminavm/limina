@@ -3326,25 +3326,7 @@ fn build_disk_args(disks: &[String], read_only: bool, cdroms: &[PathBuf]) -> Res
 
 /// Parse a disk size into bytes. `50G`/`512M`/`1T`/`100K` (binary, ×1024); bare = bytes.
 fn parse_disk_size(s: &str) -> Result<u64> {
-    let s = s.trim();
-    let (num, mult): (&str, u64) = if let Some(n) = s.strip_suffix(['T', 't']) {
-        (n, 1024 * 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['G', 'g']) {
-        (n, 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['M', 'm']) {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['K', 'k']) {
-        (n, 1024)
-    } else {
-        (s, 1)
-    };
-    let v: u64 = num
-        .trim()
-        .parse()
-        .with_context(|| format!("invalid disk size {s:?}"))?;
-    anyhow::ensure!(v > 0, "disk size must be greater than zero: {s:?}");
-    v.checked_mul(mult)
-        .with_context(|| format!("disk size overflows u64: {s:?}"))
+    vmlib::disk_image::parse_size(s)
 }
 
 /// Create a blank sparse raw image of `size` bytes at `path` if it doesn't exist. Idempotent

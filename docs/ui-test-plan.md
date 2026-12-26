@@ -383,6 +383,24 @@ are disabled, each page with "Locked while the VM is suspended", and show the sa
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).
+The Disks page is locked the same way: each disk's size and the CD-ROM buttons (Choose…, Eject,
+Add CD-ROM…) are disabled with the note, and show the saved disk sizes and drives.
+
+**C10. CD-ROMs.** Stopped, Disks ▸ Add CD-ROM… and pick an ISO: a CD-ROM row names the file (the
+full path in its tooltip and under it), Save is enabled, and Save writes a `[[cdrom]]` with that
+path to `vm.toml` and does not ask before the next start (B13: a change made here). Choose… on the
+row and pick another ISO: the same row now names it, and Save replaces the path. Move the ISO away:
+reopened, the row says "Not found" in red, and the card says "Cannot start: cdrom … is not
+usable". Eject and Save: the `[[cdrom]]` section is gone, comments and the other sections of
+`vm.toml` are as they were, and the machine starts again. With no drive the page says "None".
+
+**C11. Grow a disk.** Stopped, on a machine with a raw disk (`--blank 2G` will do): Disks ▸ Disk
+shows "2G" and "… used on this Mac". Type "1G": Save is disabled and the status line says a disk
+can only be made bigger; "lots" says it is not a size. Type "3G", Save: it asks "Grow root.raw to
+3 GB?"; Cancel writes nothing (`stat -f %z disks/root.raw` is unchanged, the edit stays). Grow:
+the file is 3221225472 bytes, `du -h` shows it still sparse, the field reads "3G" and Save is
+disabled. Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only disk has its size
+field disabled and says why under it.
 
 ### D. Broken machines
 

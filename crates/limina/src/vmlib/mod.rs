@@ -22,6 +22,7 @@
 pub mod approval;
 pub mod bundle;
 pub mod colour;
+pub mod disk_image;
 mod edit;
 pub mod import;
 pub mod logrot;
