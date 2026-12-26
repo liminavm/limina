@@ -11,6 +11,7 @@
 //! module and nothing else (architecture decision D2.1).
 
 mod battery;
+mod connections;
 mod console;
 mod display_update;
 mod lease;
@@ -52,6 +53,7 @@ use crate::config::{
     BootSource, DiskSpec, DisplaySink, DisplaySpec, FsShare, InputSpec, KernelSpec, NetBackend,
     NetSpec, VmSpec, VmnetMode, VsockSpec,
 };
+use connections::Connections;
 
 /// The subnet every limina VM on vmnet shared asks for, so they share one network. Left to itself,
 /// vmnet shared mode takes 192.168.64.0/24, which Apple's `container` also claims for its default
@@ -157,8 +159,11 @@ const GPU_COEXIST_FLAGS: u32 = VIRGLRENDERER_VENUS
 pub type Devices = MmioDeviceManager<'static>;
 
 /// Translate a [`VmSpec`] into a libkrun [`VmResources`] and the [`Devices`] to attach. No VM is
-/// started yet.
-pub fn build_resources(spec: &VmSpec) -> Result<(VmResources, Devices)> {
+/// started yet. The NIC's connections are noted in `connections`.
+fn build_resources(
+    spec: &VmSpec,
+    connections: Option<&Arc<Connections>>,
+) -> Result<(VmResources, Devices)> {
     let mut vmr = VmResources::default();
 
     vmr.set_vm_config(&VmConfig {
@@ -251,7 +256,11 @@ pub fn build_resources(spec: &VmSpec) -> Result<(VmResources, Devices)> {
         inputs = input_devices(input, hid_sink);
     }
 
-    let net = spec.net.as_ref().map(net_device).transpose()?;
+    let net = spec
+        .net
+        .as_ref()
+        .map(|net| net_device(net, connections))
+        .transpose()?;
     if net.is_some() {
         // `KRUN_DHCP=1` drives libkrun's *own* guest init (the L1/krun-guest path). A stock
         // Fedora guest ignores it and runs DHCP via NetworkManager against vmnet's or netd's
@@ -777,11 +786,18 @@ fn vsock_device(vsock: &VsockSpec) -> Result<VsockDevice> {
 
 /// Attach the guest's NIC. Every backend connects lazily, when the guest activates the device
 /// during boot: a vmnet interface started in this process, a limina-netd this process spawns, or
-/// both under the switch. Each is read for the guest's lease on the way ([`lease`]), which the
-/// control link reports to the supervisor.
-fn net_device(net: &NetSpec) -> Result<NetDevice> {
+/// both under the switch. Each is read on the way for the guest's lease ([`lease`]), which the
+/// control link reports to the supervisor, and for its `connections`.
+fn net_device(net: &NetSpec, connections: Option<&Arc<Connections>>) -> Result<NetDevice> {
     let mac = net.mac.unwrap_or(NET_GUEST_MAC);
     let lease = lease::Lease::new(mac);
+    let read = |build: ExternalBackend| {
+        let build = match connections {
+            Some(conns) => connections::noted(build, conns.clone()),
+            None => build,
+        };
+        lease::observed(build, lease.clone())
+    };
     let serve = |forwards: Option<Arc<netd::Forwards>>, switch| -> Result<()> {
         if let Some(at) = net.control.clone() {
             netd::serve_control(at, forwards, switch, lease.clone())
@@ -812,7 +828,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
             // vmnet hands over its own header, so the device's checksum flag has no say.
             NetDevice::new_external(
                 "eth0",
-                lease::observed(build, lease.clone()),
+                read(build),
                 mac,
                 NET_VMNET_FEATURES,
                 NetFlags::empty(),
@@ -827,7 +843,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
             // netd sets each frame's header itself, so the device's checksum flag has no say.
             NetDevice::new_external(
                 "eth0",
-                lease::observed(netd::backend(exe, forwards), lease.clone()),
+                read(netd::backend(exe, forwards)),
                 mac,
                 NET_NETD_FEATURES,
                 NetFlags::empty(),
@@ -848,10 +864,7 @@ fn net_device(net: &NetSpec) -> Result<NetDevice> {
             // vmnet and netd each set their frames' headers, so the device's flag has no say.
             let device = NetDevice::new_external(
                 "eth0",
-                lease::observed(
-                    switch::backend(exe, forwards, control.clone()),
-                    lease.clone(),
-                ),
+                read(switch::backend(exe, forwards, control.clone())),
                 mac,
                 NET_VMNET_FEATURES,
                 NetFlags::empty(),
@@ -922,7 +935,19 @@ pub fn vm_was_built() -> bool {
 /// in-process with the UI (decision D3). So on a clean shutdown this never returns;
 /// it returns `Err` only on a build/run failure.
 pub fn boot(spec: &VmSpec) -> Result<()> {
-    let (vmr, devices) = build_resources(spec).context("building VmResources")?;
+    // The guest's open connections, to end what a suspend cuts of them.
+    let connections = match &spec.net {
+        Some(net) if net.backend.nats() => Some(
+            Connections::new(net.mac.unwrap_or(NET_GUEST_MAC))
+                .context("noting the guest's connections")?,
+        ),
+        _ => None,
+    };
+    if let (Some(conns), Some(path)) = (&connections, &spec.restore_file) {
+        conns.restore(path);
+    }
+    let (vmr, devices) =
+        build_resources(spec, connections.as_ref()).context("building VmResources")?;
 
     // Guest shutdown eventfd + SIGTERM/SIGINT handlers (graceful power-off request).
     let shutdown_efd = crate::shutdown::install().context("installing shutdown handler")?;
@@ -992,6 +1017,9 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
     VM_BUILT.store(true, Ordering::SeqCst);
     if let Some(path) = &spec.restore_file {
         log::info!("restoring from snapshot {path:?}");
+        if let Some(conns) = &connections {
+            conns.restored(path);
+        }
     }
 
     // Runtime display resize: if a control listener was requested, wire it to the live virtio-gpu
@@ -1062,6 +1090,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
     if let Some(path) = spec.snapshot_file.clone().filter(|_| raw_seam_armed) {
         let trigger = crate::snapshot::install().context("installing the snapshot trigger")?;
         let vmm_for_snapshot = vmm.clone();
+        let connections = connections.clone();
         let snap_path = path.clone();
         std::thread::Builder::new()
             .name("snapshot-trigger".into())
@@ -1073,6 +1102,9 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                 }
                 log::info!("snapshot: SIGUSR1 received, capturing VM state to {snap_path:?}");
                 let mut guard = vmm_for_snapshot.lock().unwrap();
+                if let Some(conns) = &connections {
+                    conns.save(&snap_path);
+                }
                 match guard.save_snapshot(&snap_path) {
                     Ok(()) => {
                         log::info!("snapshot: complete; exiting 126 (snapshotted)");
@@ -1124,6 +1156,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         let trigger =
             crate::bracket::install().context("installing the suspend-bracket trigger")?;
         let vmm_for_bracket = vmm.clone();
+        let connections = connections.clone();
         std::thread::Builder::new()
             .name("suspend-bracket".into())
             .spawn(move || loop {
@@ -1192,6 +1225,9 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                 }
 
                 log::info!("bracket: guest quiesced; capturing snapshot to {bracket_path:?}");
+                if let Some(conns) = &connections {
+                    conns.save(&bracket_path);
+                }
                 let mut guard = vmm_for_bracket.lock().unwrap();
                 match guard.save_snapshot(&bracket_path) {
                     Ok(()) => {
@@ -1616,7 +1652,7 @@ mod tests {
             "io.systemd.credential:vmm.notify_socket=vsock:2:1234".to_string(),
         ];
 
-        let (vmr, _) = super::build_resources(&spec).expect("build_resources");
+        let (vmr, _) = super::build_resources(&spec, None).expect("build_resources");
 
         assert_eq!(
             vmr.smbios_oem_strings.as_deref(),
@@ -1631,7 +1667,7 @@ mod tests {
     /// a gratuitous change to the stock-baseline guest for a feature it never asked for.
     #[test]
     fn no_oem_strings_means_no_type_11_structure() {
-        let (vmr, _) = super::build_resources(&efi_spec()).expect("build_resources");
+        let (vmr, _) = super::build_resources(&efi_spec(), None).expect("build_resources");
         assert!(
             vmr.smbios_oem_strings.is_none(),
             "an empty OEM-string list must not emit a Type 11 structure"

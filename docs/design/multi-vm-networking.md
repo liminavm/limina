@@ -319,6 +319,28 @@ MAC, learnt from the guest's own frames) until the guest takes netd's lease. So 
 works the same on either side, for every build, without the Local Network prompt a direct dial of
 the guest's vmnet address needs (§3.3).
 
+### 3.6 Connections across a suspend
+
+A NATed TCP connection does not outlive the worker it went through: vmnet forgets it with the
+interface, also when another guest keeps the bridge up, and netd is a new process. The guest is not
+told, and its programs wait: curl gives up after 30 s, an idle client never does. A connection from a
+guest on vmnet to the Mac itself, at any of its addresses, went through no NAT and carries on after
+the resume.
+
+The worker ends the dead ones (`crates/limina-vmm/src/krun/connections.rs`, around every backend but a
+bridged one). It notes the guest's connections as their segments pass, 57 ns a frame, and writes them
+to `snapshot.connections` beside the snapshot. After the resume it waits for the guest to send
+from a connection's address, which it gives up while suspended, and then sends a keepalive on each
+dead connection. The guest's TCP answers with the sequence number it expects, and the reset that
+follows carries exactly that number: one that is merely in the window is challenged (RFC 5961), and
+one outside it is dropped by the guest's firewall. The guest hears within 0.2 s of waking. The Mac's
+own addresses and vmnet's subnet are left alone; everything netd carried is ended, the SSH forward's
+connections included.
+
+Not covered: a guest that resumes with another address, since nothing sent to the old one reaches its
+sockets, and a move between vmnet and netd or onto a fresh interface (§3.4, §3.5), which cuts
+connections the same way.
+
 ## 4. Host VPNs and other software
 
 vmnet shared mode's NAT is the host's pf, so a host VPN can break it in ways user-mode NAT is immune

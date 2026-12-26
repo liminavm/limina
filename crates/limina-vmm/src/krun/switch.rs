@@ -33,7 +33,7 @@ use super::netd::{Forwards, Netd};
 use super::uplink::{INTERNET, RouteWatch, route_to, wanted};
 
 /// netd's subnet, 192.168.127.0/24: frames for it go to netd from either side.
-const NETD_NET: [u8; 3] = [192, 168, 127];
+pub const NETD_NET: [u8; 3] = [192, 168, 127];
 
 /// How long the carrier stays down across a move; `LIMINA_NET_FLAP_MS` overrides it. Fedora 44's
 /// NetworkManager asks for a fresh lease when the carrier returns after a drop of 100 ms as after

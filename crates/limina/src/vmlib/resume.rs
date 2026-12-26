@@ -73,6 +73,12 @@ pub fn record_path(snapshot: &Path) -> PathBuf {
     snapshot.with_file_name("resume.toml")
 }
 
+/// The guest's open connections, which the worker writes beside the snapshot and takes back at the
+/// resume (`limina-vmm`'s `krun::connections`, which has the same name by hand).
+fn connections_path(snapshot: &Path) -> PathBuf {
+    snapshot.with_extension("connections")
+}
+
 /// The session's snapshot, under whichever name it has.
 pub fn session(snapshot: &Path) -> Option<PathBuf> {
     [snapshot.to_path_buf(), arriving(snapshot)]
@@ -151,6 +157,7 @@ pub fn discard(snapshot: &Path) -> std::io::Result<()> {
         snapshot.to_path_buf(),
         arriving(snapshot),
         record_path(snapshot),
+        connections_path(snapshot),
     ] {
         match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),

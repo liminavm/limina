@@ -187,6 +187,14 @@ pub enum NetBackend {
     Auto(NetdSpec),
 }
 
+impl NetBackend {
+    /// Whether the guest reaches others through a NAT of this worker's, which ends with it. A
+    /// bridged guest is on the network itself.
+    pub fn nats(&self) -> bool {
+        !matches!(self, NetBackend::Vmnet(VmnetMode::Bridged(_)))
+    }
+}
+
 /// What a NIC on netd is set up with.
 #[derive(Debug, Clone, Default)]
 pub struct NetdSpec {

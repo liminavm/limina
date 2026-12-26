@@ -682,6 +682,8 @@ pub(crate) mod tests {
         std::fs::create_dir_all(b.run_dir()).unwrap();
         std::fs::write(b.snapshot_bin(), b"snapshot").unwrap();
         std::fs::write(b.splash_png(), b"png").unwrap();
+        let connections = b.run_dir().join("snapshot.connections");
+        std::fs::write(&connections, b"").unwrap();
         let window = state::WindowState {
             frame: [10.0, 20.0, 800.0, 600.0],
             content: (800, 600),
@@ -704,6 +706,7 @@ pub(crate) mod tests {
         );
         assert!(!b.snapshot_bin().exists());
         assert!(!b.splash_png().exists());
+        assert!(!connections.exists());
         let st = state::load(&b.state_toml()).unwrap();
         assert_eq!(st.suspended, None);
         assert_eq!(st.window, Some(window), "the window placement must survive");

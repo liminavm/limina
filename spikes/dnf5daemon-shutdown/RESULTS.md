@@ -13,8 +13,9 @@
 |---|---|
 | 0, 1, 2, 3 s into it | 7 to 8 s (5 runs) |
 | suspended 1.5 s after the fetch was asked for, resumed after 0, 5 or 20 s, then powered off | 27, 29, 35 s |
+| the same, with the worker ending the connections the suspend cut | 11, 12, 3 s |
 
-After the resume, `watch.sh` shows the connections of before the suspend still ESTAB, one
+Without that, `watch.sh` shows the connections of before the suspend still ESTAB after the resume, one
 retransmitting, until the daemon drops one about 30 s later and opens new ones, which work at once.
 `dnf5daemon-server.service` is the only job left in that time.
 

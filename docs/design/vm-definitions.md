@@ -30,7 +30,9 @@ and writes it under a lock, and a file this build cannot read is set aside, not 
 
 A suspended session is two files in `run/` (`vmlib/resume.rs`): `snapshot.bin`, the guest, and
 `resume.toml`, what it was started with and must be given again. The worker saves the snapshot as
-`snapshot.bin.new`; it takes its name once the record is complete. A session without a readable record
+`snapshot.bin.new`; it takes its name once the record is complete. The guest's open
+connections lie beside them in `snapshot.connections`, which a resume does without if it is missing
+(`docs/design/multi-vm-networking.md` §3.6). A session without a readable record
 is refused by name and kept. One that an older limina suspended has its record in `state.toml`, and
 resumes from it.
 

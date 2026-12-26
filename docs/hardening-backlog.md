@@ -1681,16 +1681,19 @@ SIGTERM only when the metadata fetch it is in has ended, and its unit allows fiv
 `dnf5daemon-server` 5.4.8 (`spikes/dnf5daemon-shutdown`), stopping it: idle 1 s, fetching 7 s, fetching with the guest's network cut
 301 s, ended by SIGABRT.
 
-A resume makes it worse. Connections open at the suspend are dead after it, and nothing tells the
-guest: they stay ESTAB until curl gives up at 30 s. A guest suspended in the middle of a fetch and shut
-down right after its resume took 27, 29 and 35 s, against 7 to 8 s without the suspend. Every program in the
-guest waits the same way after a resume, as after a sleep on a laptop. What held up the guest that took more
-than four minutes without a resume is not known; a fetch that stalled fits.
+A resume used to add 30 s, the time curl waits on a connection the suspend cut; the worker now ends
+those (`docs/design/multi-vm-networking.md` §3.6). What held up the guest that took more than four
+minutes without a resume is not known; a fetch that stalled fits.
 
 Not a fix: a shorter `TimeoutStopSec` from our guest tools, because the same daemon installs packages
-and five minutes is there to let a transaction end. Next: have the host answer a segment of a
-connection it does not know with a reset after a resume (`limina-netd` can; on vmnet the NAT is
-macOS's), so that the guest's programs reconnect at once.
+and five minutes is there to let a transaction end. Next: wait for Fedora's fix.
+
+### A NIC that moves cuts the guest's connections without telling it
+A move between vmnet and limina-netd, and a fresh vmnet interface when the way out changes, end the NAT
+as a suspend does, and the guest's programs wait on dead connections. `krun::connections` ends them
+after a resume only. Where the guest keeps its address (a fresh interface), the same questions after
+the move would do. Where it gets another one, they have to reach it before the old address goes: ask
+before the carrier drops, and drop it once the guest has answered.
 
 ### Force Stop just after Start says the machine failed to start
 The control center then shows "… failed to start" with a page of log, though the user asked for the
