@@ -402,6 +402,17 @@ the file is 3221225472 bytes, `du -h` shows it still sparse, the field reads "3G
 disabled. Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only disk has its size
 field disabled and says why under it.
 
+**C12. Attach and detach disks.** Stopped, Disks ▸ New Disk… asks for a size (32G offered); type
+"10G", Add: a "New disk" row names `data.raw`, "new, 10 GB — made when you save", with Remove. Add
+Disk Image… and pick a raw image elsewhere: a second row names it with its size; picking it again
+says it is already attached, and a qcow2 image's row says "qcow2". Save: `disks/data.raw` exists
+at 10737418240 bytes and still sparse (`du -h`), `vm.toml` has a `[[disk]]` for each after the
+first, the qcow2 one with `format = "qcow2"`, and the next start does not ask (a change made here).
+The rows are now Disk 2 and Disk 3, each with Detach; Disk 1 has none. Detach Disk 3: it says
+"Detached when you save", its size field is disabled, the button reads Keep, and Save takes its
+`[[disk]]` out while the image stays where it was. Started, the guest's `lsblk` shows the empty
+10G disk. Suspended, the buttons are disabled with the lock note, as in C9.
+
 ### D. Broken machines
 
 Build one library of broken bundles (each a `--blank 2G` machine, then broken by hand), open a

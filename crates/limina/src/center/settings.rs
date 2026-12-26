@@ -15,8 +15,8 @@ use crate::vcpu_policy::CpuReclaim;
 use crate::vmlib::bundle::VmBundle;
 use crate::vmlib::disk_image::{self, Kind};
 use crate::vmlib::schema::{
-    self, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine, NetMode, NetworkEntry,
-    NotchPolicy, VmConfig,
+    self, DiskEntry, DiskFormat, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine,
+    NetMode, NetworkEntry, NotchPolicy, VmConfig,
 };
 
 /// Every value the Settings window lets someone change, as the controls hold it.
@@ -50,6 +50,43 @@ pub struct Form {
     /// Each disk's size as typed, by its place in `vm.toml`; empty leaves every disk as it is.
     /// What differs from [`DiskView::size_text`] is a disk to grow ([`Form::grows`]).
     pub disk_sizes: Vec<String>,
+    /// Which of the VM's disks Save takes out of `vm.toml`, by place; empty keeps them all. The
+    /// image itself is left where it is.
+    pub detached: Vec<bool>,
+    /// Disks Save adds after the VM's own.
+    pub added: Vec<NewDisk>,
+}
+
+/// A disk the Disks section attaches.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewDisk {
+    /// An image that is already there, attached as it is: `path` as chosen (absolute).
+    Existing {
+        path: PathBuf,
+        format: Option<DiskFormat>,
+    },
+    /// A blank raw image Save makes inside the bundle; `path` as `vm.toml` writes it.
+    Blank { path: PathBuf, size: u64 },
+}
+
+impl NewDisk {
+    pub fn path(&self) -> &Path {
+        match self {
+            NewDisk::Existing { path, .. } | NewDisk::Blank { path, .. } => path,
+        }
+    }
+
+    /// Its `[[disk]]` entry.
+    pub fn entry(&self) -> DiskEntry {
+        DiskEntry {
+            path: self.path().to_path_buf(),
+            ro: false,
+            format: match self {
+                NewDisk::Existing { format, .. } => *format,
+                NewDisk::Blank { .. } => None,
+            },
+        }
+    }
 }
 
 /// What this Mac and the VM's state allow, which decides whether a control's value is written
@@ -114,7 +151,28 @@ impl Form {
             metal: cfg.display.metal_transport,
             cdroms: cfg.cdroms.iter().map(|c| c.path.clone()).collect(),
             disk_sizes: Vec::new(),
+            detached: Vec::new(),
+            added: Vec::new(),
         }
+    }
+
+    fn is_detached(&self, i: usize) -> bool {
+        self.detached.get(i).copied().unwrap_or(false)
+    }
+
+    /// The blank disks Save makes before it writes `vm.toml`, where they go on this Mac and their
+    /// size. None for a suspended VM, which keeps the disks it was saved with.
+    pub fn creations(&self, bundle: &VmBundle, caps: Caps) -> Vec<(PathBuf, u64)> {
+        if caps.suspended {
+            return Vec::new();
+        }
+        self.added
+            .iter()
+            .filter_map(|d| match d {
+                NewDisk::Blank { path, size } => Some((bundle.resolve_path(path), *size)),
+                NewDisk::Existing { .. } => None,
+            })
+            .collect()
     }
 
     /// The disks Save grows, and to what: every size changed from what `disks` (the VM's disks
@@ -126,7 +184,10 @@ impl Form {
         if caps.suspended {
             return Ok(out);
         }
-        for (typed, disk) in self.disk_sizes.iter().zip(disks) {
+        for (i, (typed, disk)) in self.disk_sizes.iter().zip(disks).enumerate() {
+            if self.is_detached(i) {
+                continue;
+            }
             let shown = disk.size_text();
             if typed.trim() == shown.trim() {
                 continue;
@@ -211,6 +272,18 @@ impl Form {
             .iter()
             .map(|path| schema::CdromEntry { path: path.clone() })
             .collect();
+        anyhow::ensure!(
+            !self.is_detached(0),
+            "The first disk is the one the VM starts from, so it cannot be detached."
+        );
+        cfg.disks = base
+            .disks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.is_detached(*i))
+            .map(|(_, d)| d.clone())
+            .chain(self.added.iter().map(NewDisk::entry))
+            .collect();
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
         if caps.suspended {
             return crate::vmlib::rules::keep(base, &cfg);
@@ -272,6 +345,40 @@ impl DiskView {
             Some(_) => Ok(()),
         }
     }
+}
+
+/// Where a new blank disk goes in the bundle, as `vm.toml` writes it: `disks/data.raw`, then
+/// `disks/data-2.raw` and up, past any file already there and any path in `taken`.
+pub fn blank_disk_path(bundle: &VmBundle, taken: &[PathBuf]) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => PathBuf::from("disks/data.raw"),
+            n => PathBuf::from(format!("disks/data-{n}.raw")),
+        })
+        .find(|p| !taken.contains(p) && !bundle.resolve_path(p).exists())
+        .expect("an unbounded range has a free name")
+}
+
+/// `path`, chosen to attach, as a [`NewDisk`]: refused when it is not an image this VM can use
+/// or when it is already attached (`attached`, as they are on this Mac). A qcow2 image is
+/// attached as one: choosing it is the user's word for what it is, which `vm.toml` records.
+pub fn existing_disk(path: &Path, attached: &[PathBuf]) -> anyhow::Result<NewDisk> {
+    crate::vmlib::preflight::validate_disk_path(path)
+        .map_err(|e| anyhow::anyhow!("{e:#}").context("This image cannot be attached"))?;
+    let key = crate::vmlib::preflight::canonical_key(path);
+    anyhow::ensure!(
+        !attached
+            .iter()
+            .any(|a| crate::vmlib::preflight::canonical_key(a) == key),
+        "{} is already attached to this VM.",
+        path.display()
+    );
+    let image =
+        disk_image::inspect(path, None).with_context(|| format!("reading {}", path.display()))?;
+    Ok(NewDisk::Existing {
+        path: path.to_path_buf(),
+        format: (image.kind == Kind::Qcow2).then_some(DiskFormat::Qcow2),
+    })
 }
 
 /// What a CD-ROM's image is, for the line beside it: `None` when it is there.
@@ -1059,6 +1166,164 @@ mod tests {
             form.apply(&cfg, suspended).unwrap().cdroms[0].path,
             PathBuf::from("/isos/debian.iso")
         );
+    }
+
+    fn with_disks(name: &str, paths: &[&str]) -> VmConfig {
+        let mut cfg = created(name);
+        cfg.disks = paths
+            .iter()
+            .map(|p| DiskEntry {
+                path: p.into(),
+                ro: false,
+                format: None,
+            })
+            .collect();
+        cfg
+    }
+
+    fn paths(cfg: &VmConfig) -> Vec<String> {
+        cfg.disks
+            .iter()
+            .map(|d| d.path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn disks_are_attached_after_the_vms_own_and_detached_by_place() {
+        let cfg = with_disks("Attach", &["disks/root.raw", "/data/old.raw"]);
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.added = vec![
+            NewDisk::Existing {
+                path: "/images/base.qcow2".into(),
+                format: Some(DiskFormat::Qcow2),
+            },
+            NewDisk::Blank {
+                path: "disks/data.raw".into(),
+                size: 32 << 30,
+            },
+        ];
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(
+            paths(&saved),
+            [
+                "disks/root.raw",
+                "/data/old.raw",
+                "/images/base.qcow2",
+                "disks/data.raw"
+            ]
+        );
+        assert_eq!(saved.disks[2].format, Some(DiskFormat::Qcow2));
+        assert_eq!(saved.disks[3].format, None);
+        assert!(!saved.disks[3].ro);
+
+        form.added.clear();
+        form.detached = vec![false, true];
+        assert_eq!(
+            paths(&form.apply(&cfg, BOTH[0]).unwrap()),
+            ["disks/root.raw"]
+        );
+        form.detached = vec![true, false];
+        let err = format!("{:#}", form.apply(&cfg, BOTH[0]).unwrap_err());
+        assert!(err.contains("first disk"), "{err}");
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_its_disks_and_makes_none() {
+        // A session resumes onto the disks it was saved with: another count makes it refuse.
+        let cfg = with_disks("Suspended disks", &["disks/root.raw", "/data/old.raw"]);
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.detached = vec![false, true];
+        form.added = vec![NewDisk::Blank {
+            path: "disks/data.raw".into(),
+            size: 1 << 30,
+        }];
+        let saved = form.apply(&cfg, suspended).unwrap();
+        assert_eq!(paths(&saved), ["disks/root.raw", "/data/old.raw"]);
+        let bundle = VmBundle::new("/lib/Suspended.liminavm");
+        assert!(form.creations(&bundle, suspended).is_empty());
+        assert_eq!(
+            form.creations(&bundle, BOTH[0]),
+            [(
+                PathBuf::from("/lib/Suspended.liminavm/disks/data.raw"),
+                1 << 30
+            )]
+        );
+    }
+
+    #[test]
+    fn a_detached_disk_is_not_grown() {
+        let cfg = created("Detach grow");
+        let disks = [
+            disk("root.raw", Kind::Raw, 50 << 30, false),
+            disk("data.raw", Kind::Raw, 8 << 30, false),
+        ];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.disk_sizes = vec!["50G".into(), "lots".into()];
+        form.detached = vec![false, true];
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_disk_gets_a_name_nothing_else_has() {
+        let lib = std::env::temp_dir().join(format!("limina-blank-name-{}", std::process::id()));
+        let bundle = VmBundle::new(lib.join("Names.liminavm"));
+        std::fs::create_dir_all(bundle.path.join("disks")).unwrap();
+        assert_eq!(
+            blank_disk_path(&bundle, &[]),
+            PathBuf::from("disks/data.raw")
+        );
+        std::fs::write(bundle.path.join("disks/data.raw"), b"").unwrap();
+        assert_eq!(
+            blank_disk_path(&bundle, &[]),
+            PathBuf::from("disks/data-2.raw")
+        );
+        assert_eq!(
+            blank_disk_path(&bundle, &["disks/data-2.raw".into()]),
+            PathBuf::from("disks/data-3.raw")
+        );
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn an_image_is_attached_once_and_as_what_it_is() {
+        let dir = std::env::temp_dir().join(format!("limina-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("data.raw");
+        std::fs::File::create(&raw)
+            .unwrap()
+            .set_len(8 << 20)
+            .unwrap();
+        let qcow = dir.join("base.qcow2");
+        let mut bytes = vec![0u8; 4096];
+        bytes[..4].copy_from_slice(b"QFI\xfb");
+        std::fs::write(&qcow, &bytes).unwrap();
+
+        assert_eq!(
+            existing_disk(&raw, &[]).unwrap(),
+            NewDisk::Existing {
+                path: raw.clone(),
+                format: None
+            }
+        );
+        assert_eq!(
+            existing_disk(&qcow, &[]).unwrap().entry().format,
+            Some(DiskFormat::Qcow2)
+        );
+        let twice = format!(
+            "{:#}",
+            existing_disk(&raw, std::slice::from_ref(&raw)).unwrap_err()
+        );
+        assert!(twice.contains("already attached"), "{twice}");
+        assert!(existing_disk(&dir.join("gone.raw"), &[]).is_err());
+        assert!(
+            existing_disk(&dir, &[]).is_err(),
+            "a folder is not an image"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn disk(name: &str, kind: Kind, len: u64, ro: bool) -> DiskView {

@@ -115,6 +115,28 @@ pub fn grow(path: &Path, to: u64) -> Result<()> {
     Ok(())
 }
 
+/// Make a new blank raw image of `size` bytes at `path`, sparse, and its folder if it has none.
+/// Refuses a path that is already there: whatever it is, it is not ours to replace.
+pub fn create_blank(path: &Path, size: u64) -> Result<()> {
+    anyhow::ensure!(
+        size > 0 && size.is_multiple_of(512),
+        "a new disk is a whole number of 512-byte sectors, not {size} bytes"
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    f.set_len(size)
+        .with_context(|| format!("sizing {} to {size} bytes", path.display()))?;
+    f.sync_all()
+        .with_context(|| format!("syncing {}", path.display()))?;
+    Ok(())
+}
+
 /// Parse a disk size into bytes: `50G`, `512M`, `1T`, `100K` (binary, ×1024), with an optional
 /// `B`/`iB` after the unit (`50GB`, `50GiB`); a bare number is bytes.
 pub fn parse_size(s: &str) -> Result<u64> {
@@ -282,6 +304,23 @@ mod tests {
         drop(held);
         grow(&path, 16 << 20).unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_blank_disk_is_sparse_and_never_replaces_a_file() {
+        let path = scratch("blank").with_file_name("new/data.raw");
+        create_blank(&path, 64 << 20).unwrap();
+        let made = inspect(&path, None).unwrap();
+        assert_eq!((made.kind, made.len), (Kind::Raw, 64 << 20));
+        assert!(
+            made.allocated < 1 << 20,
+            "nothing is allocated until written"
+        );
+        std::fs::write(&path, b"guest data").unwrap();
+        assert!(create_blank(&path, 64 << 20).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"guest data");
+        assert!(create_blank(&path.with_file_name("odd.raw"), 1000).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).ok();
     }
 
     #[test]
