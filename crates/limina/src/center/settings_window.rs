@@ -100,6 +100,7 @@ struct Controls {
     tpm_reset: Retained<NSButton>,
     machine: Retained<NSPopUpButton>,
     nested: Retained<NSButton>,
+    short_steps: Retained<NSButton>,
     /// The notes that say why a control is locked, shown only while it is.
     cpus_lock: Retained<NSTextField>,
     memory_lock: Retained<NSTextField>,
@@ -108,6 +109,7 @@ struct Controls {
     network_lock: Retained<NSTextField>,
     tpm_lock: Retained<NSTextField>,
     nested_lock: Retained<NSTextField>,
+    short_steps_lock: Retained<NSTextField>,
     display_lock: Retained<NSTextField>,
 }
 
@@ -340,6 +342,12 @@ impl SettingsWindow {
             });
             c.nested
                 .setState(if o.cfg.hardware.nested_virt && iv.caps.nested_supported {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+            c.short_steps
+                .setState(if o.cfg.hardware.snd_short_steps && o.cfg.hardware.snd {
                     NSControlStateValueOn
                 } else {
                     NSControlStateValueOff
@@ -709,6 +717,7 @@ impl SettingsWindow {
             granule: s::granule_from_index(c.granule.indexOfSelectedItem()),
             machine: s::machine_from_index(c.machine.indexOfSelectedItem()),
             nested: c.nested.state() == NSControlStateValueOn,
+            short_steps: c.short_steps.state() == NSControlStateValueOn,
             tpm: c.tpm.state() == NSControlStateValueOn,
             nic,
             ssh_port: c.ssh.stringValue().to_string(),
@@ -777,6 +786,8 @@ impl SettingsWindow {
             }
             c.nested
                 .setEnabled(may("hardware.nested_virt") && iv.caps.nested_supported);
+            c.short_steps
+                .setEnabled(may("hardware.snd_short_steps") && o.cfg.hardware.snd);
             c.metal
                 .setEnabled(may("display.metal_transport") && s::metal_possible(&o.cfg));
             c.resolution.setEnabled(
@@ -819,6 +830,8 @@ impl SettingsWindow {
             c.tpm_lock.setHidden(!suspended);
             c.nested_lock
                 .setHidden(!suspended || !iv.caps.nested_supported);
+            c.short_steps_lock
+                .setHidden(!suspended || !o.cfg.hardware.snd);
             c.display_lock.setHidden(!suspended);
         }
 
@@ -1294,6 +1307,29 @@ impl<'a> SectionBuilder<'a> {
             nested_help,
             Some(&nested_lock),
         );
+        let short_steps = self.checkbox(
+            "Keep in step with video",
+            form.short_steps && cfg.hardware.snd,
+        );
+        short_steps.setToolTip(Some(&NSString::from_str(
+            "For a guest without Limina's tools, where a video's sound can start up to a tenth of \
+             a second late. At each start its PipeWire is told to pass sound on every 21 ms \
+             instead of every 43. Nothing is written to its disk, and a value chosen in the guest \
+             is left alone.",
+        )));
+        let short_steps_lock = lock_note(mtm, "Locked while the VM is suspended.");
+        let short_steps_help = if cfg.hardware.snd {
+            "Sets up shorter sound steps in the guest at each start."
+        } else {
+            "Not available: this VM has no sound device."
+        };
+        self.row(
+            &pages[ADVANCED],
+            "Sound",
+            &[&short_steps],
+            short_steps_help,
+            Some(&short_steps_lock),
+        );
 
         let views = pages
             .drain(..)
@@ -1318,6 +1354,7 @@ impl<'a> SectionBuilder<'a> {
             tpm_reset,
             machine,
             nested,
+            short_steps,
             cpus_lock,
             memory_lock,
             granule_lock,
@@ -1325,6 +1362,7 @@ impl<'a> SectionBuilder<'a> {
             network_lock,
             tpm_lock,
             nested_lock,
+            short_steps_lock,
             display_lock,
         };
         (views, controls)

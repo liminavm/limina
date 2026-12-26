@@ -427,6 +427,24 @@ fn managed_vm_suspends_and_resumes() {
     let pre = ssh_exec(PORT, "cat /proc/sys/kernel/random/boot_id")
         .expect("reading the pre-suspend boot_id over SSH");
     assert!(!pre.is_empty(), "empty pre-suspend boot_id");
+    // A guest with nothing of ours installed still gets the short sound steps, from the firmware
+    // strings, and none of it is kept: the file is in /run and its disk has no trace.
+    let sound = ssh_exec(
+        PORT,
+        "systemctl --user start pipewire.service; \
+         pw-metadata -n settings 0 clock.max-quantum; \
+         ls /run/systemd/user/pipewire.service.d; \
+         sudo find /etc /usr/share/pipewire /home -path '*pipewire*limina*'",
+    )
+    .expect("asking the guest for its sound steps");
+    assert!(
+        sound.contains("value:'1024'") && sound.contains("90-limina.conf"),
+        "the guest must hand sound over in steps of at most 1024 frames:\n{sound}"
+    );
+    assert!(
+        !sound.contains("/etc/") && !sound.contains("/usr/") && !sound.contains("/home/"),
+        "the setting must not reach the guest's disk:\n{sound}"
+    );
     // Silence NTP for the wallclock guard below: the clock must come out right via the RTC
     // path alone (PL031 → rtc-efi → kernel sleeptime injection), not because chrony fixed it.
     let _ = ssh_exec(PORT, "sudo systemctl stop chronyd || true");

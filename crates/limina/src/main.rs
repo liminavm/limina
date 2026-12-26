@@ -22,6 +22,7 @@ mod debug_port;
 mod elastic_mem;
 mod fido;
 mod forward;
+mod guest_sound;
 mod host_state;
 // macOS's own Modifier Keys configuration, which positional normalization must read past.
 mod hostmods;
@@ -1832,10 +1833,13 @@ fn cli_from_definition(
         kernel: None,
         initramfs: None,
         cmdline: None,
-        // Managed VMs don't set OEM strings yet: the credential *policy* (which secrets a
-        // .liminavm carries, and where they're stored) is a separate decision from the
-        // mechanism. A vm.toml key feeds this once that's settled.
-        smbios_oem_string: Vec::new(),
+        // The only OEM string a managed VM carries. Secrets (which ones, and where a .liminavm
+        // would keep them) are a decision of their own.
+        smbios_oem_string: if cfg.hardware.snd && cfg.hardware.snd_short_steps {
+            vec![guest_sound::oem_string()]
+        } else {
+            Vec::new()
+        },
         rootfs: None,
         disk,
         read_only: false,
@@ -3931,6 +3935,16 @@ mod tests {
         };
 
         let cli = cli_from_definition(&cfg, &bundle, &StartOverrides::default()).unwrap();
+        let oem_strings = |snd, snd_short_steps| {
+            let mut cfg = cfg.clone();
+            cfg.hardware.snd = snd;
+            cfg.hardware.snd_short_steps = snd_short_steps;
+            let cli = cli_from_definition(&cfg, &bundle, &StartOverrides::default()).unwrap();
+            cli.smbios_oem_string
+        };
+        assert_eq!(oem_strings(true, true), [guest_sound::oem_string()]);
+        assert!(oem_strings(true, false).is_empty());
+        assert!(oem_strings(false, true).is_empty());
         assert_eq!(cli.cpus, 6);
         assert_eq!(
             cli.on_host_sleep.as_deref(),

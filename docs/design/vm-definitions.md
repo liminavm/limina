@@ -61,7 +61,7 @@ created = "2026-07-01T12:00:00Z"
 cpus    = 4
 memory  = "8G"                  # the maximum; managed VMs boot dynamic with a 1 GiB floor
 reclaim = "moderate"            # disabled|light|moderate|aggressive
-# cpu_reclaim, battery, snd, mic, usb, fingerprint, fido, tpm, input,
+# cpu_reclaim, battery, snd, snd_short_steps, mic, usb, fingerprint, fido, tpm, input,
 # balloon_deflate_on_oom, ipa_granule, nested_virt
 machine = "acpi"                # acpi|device-tree (firmware-and-acpi.md)
 serial_console = "off"          # ACPI machine: off|both|only

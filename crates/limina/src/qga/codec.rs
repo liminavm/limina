@@ -140,8 +140,7 @@ impl Lines {
 /// `guest-set-user-password` takes).
 ///
 /// Hand-rolled rather than pulled in as a dependency: this is forty lines of a fixed
-/// transform, it is part of *this* wire format, and it is the only place in limina that
-/// needs it.
+/// transform and part of *this* wire format. `guest_sound` borrows it.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Encode `bytes` as standard, padded base64.

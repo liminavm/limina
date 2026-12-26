@@ -31,6 +31,7 @@ pub struct Form {
     pub granule: IpaGranule,
     pub machine: Machine,
     pub nested: bool,
+    pub short_steps: bool,
     pub tpm: bool,
     pub nic: NicChoice,
     /// As typed; 0 picks a free port at each start.
@@ -89,6 +90,7 @@ impl Form {
             granule: cfg.hardware.ipa_granule,
             machine: cfg.hardware.machine,
             nested: cfg.hardware.nested_virt,
+            short_steps: cfg.hardware.snd_short_steps,
             tpm: cfg.hardware.tpm,
             nic,
             ssh_port: cfg
@@ -105,7 +107,8 @@ impl Form {
     }
 
     /// `base` with this form's values, checked the way the CLI checks them. A setting this Mac
-    /// or VM cannot use (nested VMs before M3, the Metal transport on a software-2D GPU) keeps
+    /// or VM cannot use (nested VMs before M3, the Metal transport on a software-2D GPU, sound steps
+    /// without a sound device) keeps
     /// the value it had, rather than being switched off by a greyed-out control.
     pub fn apply(&self, base: &VmConfig, caps: Caps) -> anyhow::Result<VmConfig> {
         let mut cfg = base.clone();
@@ -142,6 +145,9 @@ impl Form {
         cfg.hardware.tpm = self.tpm;
         if caps.nested_supported {
             cfg.hardware.nested_virt = self.nested;
+        }
+        if base.hardware.snd {
+            cfg.hardware.snd_short_steps = self.short_steps;
         }
         if metal_possible(base) {
             cfg.display.metal_transport = self.metal;
@@ -799,6 +805,13 @@ mod tests {
         let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
         form.metal = false;
         assert!(form.apply(&cfg, BOTH[1]).unwrap().display.metal_transport);
+
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.short_steps = false;
+        let steps = |cfg: &VmConfig| form.apply(cfg, BOTH[1]).unwrap().hardware.snd_short_steps;
+        assert!(!steps(&cfg));
+        cfg.hardware.snd = false;
+        assert!(steps(&cfg));
     }
 
     #[test]
@@ -833,6 +846,7 @@ mod tests {
         form.tpm = !cfg.hardware.tpm;
         form.nic = NicChoice::None;
         form.nested = !cfg.hardware.nested_virt;
+        form.short_steps = !cfg.hardware.snd_short_steps;
         let suspended = Caps {
             suspended: true,
             ..BOTH[1]
@@ -843,6 +857,7 @@ mod tests {
         assert_eq!(saved.hardware.cpus, cfg.hardware.cpus);
         assert_eq!(saved.hardware.tpm, cfg.hardware.tpm);
         assert_eq!(saved.hardware.nested_virt, cfg.hardware.nested_virt);
+        assert_eq!(saved.hardware.snd_short_steps, cfg.hardware.snd_short_steps);
         assert!(saved.network().is_some(), "the network device stays");
         assert_eq!(saved.hardware.memory, cfg.hardware.memory);
         assert_eq!(saved.display.resolution, cfg.display.resolution);

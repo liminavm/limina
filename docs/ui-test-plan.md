@@ -378,7 +378,7 @@ old port refuses connections.
 
 **C9. Settings while suspended.** A saved session pins the hardware it was saved with. On a
 suspended machine Virtual CPUs, Memory, Memory pages, Machine, Network, the TPM (Enabled and
-Reset TPM…), Nested VMs (on an M3 or later) and the whole Display page (Resolution, Fixed size, Notch, Edge hold, Metal transport)
+Reset TPM…), Nested VMs (on an M3 or later), Sound and the whole Display page (Resolution, Fixed size, Notch, Edge hold, Metal transport)
 are disabled, each page with "Locked while the VM is suspended", and show the saved values;
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so

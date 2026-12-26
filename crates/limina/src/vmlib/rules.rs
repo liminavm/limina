@@ -43,6 +43,7 @@ const RULES: &[(&str, Rule)] = &[
     ("hardware.battery", Held("the battery")),
     ("hardware.snd", Held("the sound device")),
     ("hardware.mic", Held("the microphone")),
+    ("hardware.snd_short_steps", Kept),
     ("hardware.usb", Held("the USB controller")),
     // Gadgets on the controller: the guest sees one unplugged.
     ("hardware.fingerprint", Kept),

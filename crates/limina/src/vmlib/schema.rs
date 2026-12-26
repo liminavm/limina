@@ -124,6 +124,11 @@ pub struct Hardware {
     /// See `--mic`.
     #[serde(default)]
     pub mic: bool,
+    /// Have a guest without our tools hand sound over in 21 ms steps, so that it keeps up with
+    /// video (default true; see [`crate::guest_sound`]). Written into the guest's `/run` at each
+    /// boot by its systemd, and nothing is kept. No effect if `snd = false`.
+    #[serde(default = "default_true")]
+    pub snd_short_steps: bool,
     /// Attach the emulated xHCI USB controller (platform `generic-xhci`; default true).
     /// A stock guest binds it with its own xhci-plat driver (no guest components); it also
     /// carries the FIDO authenticator gadget. Harmless on a guest that ignores it. See `--no-usb`.
@@ -230,6 +235,7 @@ impl Default for Hardware {
             battery: true,
             snd: true,
             mic: false,
+            snd_short_steps: true,
             usb: true,
             fingerprint: true,
             fido: true,
@@ -1081,6 +1087,19 @@ mod tests {
         assert!(h.nested_virt);
         let back = toml::to_string(&h).unwrap();
         assert!(back.contains("nested_virt = true"), "{back}");
+    }
+
+    /// Short sound steps are on unless a definition turns them off, including in every vm.toml
+    /// written before the key existed.
+    #[test]
+    fn snd_short_steps_defaults_on_and_round_trips() {
+        let h: Hardware = toml::from_str("").unwrap();
+        assert!(h.snd_short_steps);
+        assert!(Hardware::default().snd_short_steps);
+        let h: Hardware = toml::from_str("snd_short_steps = false").unwrap();
+        assert!(!h.snd_short_steps);
+        let back = toml::to_string(&h).unwrap();
+        assert!(back.contains("snd_short_steps = false"), "{back}");
     }
 
     /// The machine is ACPI unless a definition asks for a device tree, including every vm.toml
