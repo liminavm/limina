@@ -57,12 +57,12 @@ produced/refreshed. All images live in the repo root and are **gitignored** (`*.
 memories before anyone noticed. Verify by reading an image's rpmdb directly (loop-mount the btrfs
 root offline → `btrfs restore -r 256` the `root` subvol → `rpm --dbpath … -q`), or in a booted
 guest with `rpm -q`; the GPU drivers by `/opt/limina/<wire>/MESA_REV` and `dkms status`. The
-enhanced rows are what the payload installs (r55) and what `deliver-payload.sh`
+enhanced rows are what the payload installs (r56) and what `deliver-payload.sh`
 verifies on each image (agent hashes, the drivers' `MESA_REV`, no limina mesa RPM or
 driver-selection file, the 16k kernel's virtio-gpu resolving to DKMS's module). The F45 rows were
 read with `rpm -q`, `dkms status` and `MESA_REV` in clones of the images 2026-11-24, the kernel on
-the images themselves 2026-11-27, the GPU drivers and DKMS module as r55's delivery verified them
-2026-12-24; the dogfood row on the dev VM 2026-12-23. Every enhanced image
+the images themselves 2026-11-27, the GPU drivers and DKMS module as r56's delivery verified them
+2026-12-25; the dogfood row on the dev VM 2026-12-23. Every enhanced image
 boots `7.3.6-limina16k` as its permanent default.
 The synoik image never reaches `multi-user.target` (its `plymouth-quit-wait` hangs), so
 `limina-kernel-promote.service` never fires there: after its trial boot, promote by hand with the
@@ -81,14 +81,15 @@ Two facts the table cannot show:
 
 - **The guest agents are not RPMs and so are not in the table.** Every enhanced image carries
   **`limina-agent` 0.6.3** and **`limina-agent-session` 0.1.6**, installed to `/usr/local/bin` with
-  their units (payload r55, delivered and verified 2026-12-24). The
+  their units (payload r56, delivered and verified 2026-12-25). The
   dogfood guest:
   - is current on `limina-agent`: 0.6.3, r54's, installed 2026-12-23, with 0.6.2 and 0.6.1 kept
     beside it as `limina-agent.0.6.2.bak` / `.0.6.1.bak`;
   - is one behind on `limina-agent-session`: 0.1.5, r54's, installed 2026-12-23, with 0.1.4 to 0.1.1
     kept beside it as `limina-agent-session.0.1.4.bak` and so on.
 
-  0.1.6 tells PipeWire how long the host's sound output takes (`sound_delay.rs`).
+  0.1.6 tells PipeWire how long the host's sound output takes (`sound_delay.rs`). r56 adds, beside
+  the agents, `/usr/share/pipewire/pipewire.conf.d/90-limina.conf`: sound in steps of 21 ms at most.
   0.1.4 lets only the uid holding seat0 (`ACTIVE_UID` in logind's seat file) report the
   arrangement, and re-sends when the seat changed between polls. 0.1.3 reads idle inhibitors from
   every source the desktop offers (the compositor through ext-idle-notify-v1, gnome-session,
@@ -167,10 +168,10 @@ and 7.3 from the `[linux]` fork, whose 7.3 sources also serve stock 7.3 kernels)
 0.6.3 and `limina-agent-session` 0.1.6; its `manifest.txt` lists the exact contents and
 hashes:
 
-- **F45: `payload/limina-guest-tools-f45-r55.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
+- **F45: `payload/limina-guest-tools-f45-r56.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
   (+ `-devel`, r51's RPMs), with GPU drivers that import a two-plane decode target.
-  Applied to the four F45 enhanced images (`.bak-pre-r55.raw` CoW backups); its GPU drivers
-  alone to `metal.test`. The DKMS version is the limina commit the module was packaged at, so it
+  Applied to the four F45 enhanced images (`.bak-pre-r56.raw` CoW backups). Its GPU drivers are
+  r55's, which `metal.test` has alone. The DKMS version is the limina commit the module was packaged at, so it
   moves with every payload whose drivers are repackaged even when the module sources do not, and
   each guest rebuilds it.
 
@@ -181,7 +182,8 @@ What a payload contains (`scripts/package-enhanced.sh` writes it):
 - `limina-gpu-drivers/`: the vendor drivers under `drivers/opt/limina/<wire>/`, the virtio-gpu
   module as one DKMS package carrying a source tree per supported kernel series, and the drivers'
   own `install.sh` (`guest/gpu-drivers/install.sh`, which also works alone on any distro);
-- `limina-agent` and `limina-agent-session` (musl static, cross-built on the host) and their units;
+- `limina-agent` and `limina-agent-session` (musl static, cross-built on the host) and their units,
+  and `pipewire-limina.conf`;
 - `install-enhanced.sh` and `manifest.txt`.
 
 What the installer does, each step additive and idempotent (partial states are normal):
@@ -204,7 +206,8 @@ What the installer does, each step additive and idempotent (partial states are n
    libgbm fall back to the stock one without a word;
    and builds the virtio-gpu module for the 16k kernel explicitly, then its initramfs;
 3. removes the `clipboard@limina` gnome-shell extension where present;
-4. installs the agents and their units (SELinux-relabeled);
+4. installs the agents and their units (SELinux-relabeled), and the PipeWire setting in
+   `/usr/share/pipewire/pipewire.conf.d/`, where a file of the user's in `/etc` or `~/.config` wins;
 5. arms GRUB's **one-shot trial** of the 16k kernel — reaching the desktop auto-promotes it to the
    permanent default — and keeps the previous kernels as fallbacks.
 
