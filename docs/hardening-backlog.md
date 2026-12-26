@@ -1661,8 +1661,14 @@ off.
 Firefox's position is `pa_stream_get_time`, and its picture follows that call, 20 ms behind it. The
 call stands 45 to 65 ms ahead of what is heard at all times, latency the guest is not told of (§Audio),
 and up to 70 ms more over the first ten seconds, which libpulse's smoothing of the server's figures
-adds. The second part is Firefox's own problem and larger with the guest's 43 ms audio steps. Next:
-choose where to fix the start (libpulse, cubeb, or the audio step size in guests we install into).
+adds and the guest's 43 ms audio steps enlarge. With 21 ms steps (`default.clock.max-quantum = 1024`)
+and the helper telling PipeWire the output's delay, the start is at most 18 ms late and it settles near
+zero, with no sound lost. Next: decide whether the guest tools ship that setting.
+
+### Chromium's sound is 27 to 47 ms early once the guest is told the output's delay
+It was level with the picture before `limina-agent-session` told PipeWire of the host's 28 ms on
+speakers (`spikes/av-sync/RESULTS.md`); Firefox gains by the same amount. Next: find which part of the
+delay Chromium already allowed for, before changing what the helper reports.
 
 ### Offer PipeWire the ALSA driver's delay upstream
 `spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and

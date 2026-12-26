@@ -88,9 +88,29 @@ four plays of the 30 fps VP9 clip:
   whole of Firefox's bad start.
 - **The steady 45 to 65 ms** is latency the guest is not told of. Every player gets it, and Chromium's
   picture is still level with its sound, so taking it out of the server's figure would move the others too.
-- The guest hands sound over in steps of 43 ms, and the climb goes with them: at 11 ms steps
-  (`clock.force-quantum 512`) the worst of the first 8 s is 41 to 56 ms instead of 104 to 119. It is
-  not a fix as it stands: the sound itself then broke up in both runs.
+- The guest hands sound over in steps of 43 ms, and the climb goes with them. Steps of 21 ms take it
+  away and the sound stays whole (next section). At 11 ms the sound broke up in both runs.
+
+## Audio steps of 21 ms, and telling the guest the output's delay
+
+Measured 2026-12-25, speakers, Firefox 160 with the 30 fps VP9 clip, hardware decode, PipeWire 1.6.12,
+arms interleaved. "Helper" is `limina-agent-session` telling PipeWire the 28 ms the host's output takes;
+the step is `pw-metadata -n settings 0 clock.max-quantum <n>`. Ranges are over the runs.
+
+| helper | step | latest sound, first 8 s | settled | runs |
+|---|---|---|---|---|
+| off | 2048 (43 ms) | 109 to 115 | 37 to 44 | 4 |
+| off | 1024 (21 ms) | 46 to 48, once 100 | 23 to 26 | 4 |
+| on | 2048 | 62 to 88 | 6 to 15 | 7 |
+| on | 1024 | 13 to 18 | -11 to 1 | 4 |
+
+- **No sound was lost** at either step. With all six vCPUs busy, one run of two at 21 ms had one gap,
+  0.03 % of the play, and one of the two started 177 ms late; at 43 ms neither had a gap.
+- At 21 ms with the helper the start errs the other way, sound 13 to 20 ms early at worst, once 56.
+- **Chromium already plays in 21 ms steps**, so the setting changes nothing for it. With the helper on
+  its sound settles 27 to 47 ms early (4 runs); without it, it was level.
+- Clear the guest's `/tmp` between runs: `guest.sh` leaves a browser profile each time, and a full
+  `/tmp` reads as "no sound was played".
 
 ## Not measured
 
