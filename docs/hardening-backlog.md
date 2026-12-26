@@ -1674,6 +1674,15 @@ It was level with the picture before `limina-agent-session` told PipeWire of the
 speakers (`spikes/av-sync/RESULTS.md`); Firefox gains by the same amount. Next: find which part of the
 delay Chromium already allowed for, before changing what the helper reports.
 
+### A stock guest sometimes never powers off after playing a video
+Seen 2026-12-26 on clones of the F45 stock image, windowed, after Firefox played VP9 with hardware
+decode: `systemctl poweroff` ran, and more than four minutes later the guest still drew its shutdown
+splash and refused SSH. A second clone was still up after a minute; a third, the same but for the
+sound string, was off in 3 s. The journal shows every service stopping within a second and ends
+after `firewalld`, with no timeout, so it is in the last stage, past what reaches the disk. Next:
+repeat it with a serial console (`serial_console = "both"`) and
+`systemd.log_level=debug systemd.log_target=console`, with and without the video.
+
 ### Offer PipeWire the ALSA driver's delay upstream
 `spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and
 writes its text and every reply: PipeWire's `AGENTS.md` allows generated commits and nothing else, and
