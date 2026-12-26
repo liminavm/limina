@@ -1674,14 +1674,20 @@ It was level with the picture before `limina-agent-session` told PipeWire of the
 speakers (`spikes/av-sync/RESULTS.md`); Firefox gains by the same amount. Next: find which part of the
 delay Chromium already allowed for, before changing what the helper reports.
 
-### A stock guest sometimes never powers off after playing a video
-Seen 2026-12-26 on clones of the F45 stock image, windowed, after Firefox played VP9 with hardware
-decode: `systemctl poweroff` ran, and more than four minutes later the guest still drew its shutdown
-splash and refused SSH. A second clone was still up after a minute; a third, the same but for the
-sound string, was off in 3 s. The journal shows every service stopping within a second and ends
-after `firewalld`, with no timeout, so it is in the last stage, past what reaches the disk. Next:
-repeat it with a serial console (`serial_console = "both"`) and
-`systemd.log_level=debug systemd.log_target=console`, with and without the video.
+### A stock guest can take minutes to power off: Fedora's package daemon
+Measured 2026-12-26 on clones of the F45 stock image. One shutdown in 18 took 63 s, the others 2 to
+9 s; Escape on its splash showed `Job dnf5daemon-server.service/stop running (48s / 5min)` as the only
+job left, after `Stopped firewalld`. That guest had been resumed from a suspend. Two others, after
+Firefox had played a video, were still up after one minute and after four, and the journal of the
+second also ends after `firewalld`: probably the same wait, not proven. The setting for sound steps
+was on in one of the three. Next: catch `dnf5daemon-server` while it stops (`systemd-analyze`, its
+stack, its open connections: the network is already down by then) and see whether bare Fedora does it
+too, which would make it Fedora's to fix.
+
+### Force Stop just after Start says the machine failed to start
+The control center then shows "… failed to start" with a page of log, though the user asked for the
+stop. Seen in 2 of 4 tries, both within about 2 s of Start. Next: read how the center tells a failed
+start from a stopped one, and leave out the stops it asked for itself.
 
 ### Offer PipeWire the ALSA driver's delay upstream
 `spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and
