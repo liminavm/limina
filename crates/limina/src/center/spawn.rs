@@ -16,8 +16,8 @@
 //! reaper the first unenumerated failure is silent again, and without pre-flight the user
 //! clicks a button that was never going to work.
 
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,10 @@ use crate::vmlib::{
     preflight::{self, Depth},
     runtime,
 };
+
+/// How long a start waits for the supervisor to take the machine's run lock, which is what makes
+/// it read as running.
+const TAKES_ITS_LOCK: Duration = Duration::from_secs(10);
 
 /// Errors raised by background work, drained into an alert on the center's next refresh.
 pub type ErrorSink = Arc<Mutex<Vec<String>>>;
@@ -60,9 +64,16 @@ const JUST_STOPPED: Duration = Duration::from_secs(2);
 /// Its window comes up in front of every application's: someone just asked for it here, perhaps
 /// from the menu-bar icon with another application in front.
 ///
+/// Returns once the machine reads as up, or its supervisor has gone.
+///
 /// Blocking (it looks at every disk, and one on a volume that has gone away can take seconds to
 /// answer): never on the AppKit main thread.
 pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
+    let exe = std::env::current_exe().context("locating the limina binary")?;
+    start_with(&exe, bundle, errors)
+}
+
+fn start_with(exe: &Path, bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let cfg = bundle
         .load()
         .with_context(|| format!("reading {}'s definition", bundle.dir_name()))?;
@@ -75,11 +86,10 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         .with_context(|| format!("{name} cannot start"))?;
     approval::ensure_agreed(bundle, &cfg)?;
 
-    let exe = std::env::current_exe().context("locating the limina binary")?;
     std::fs::create_dir_all(bundle.logs_dir())
         .with_context(|| format!("creating {}", bundle.logs_dir().display()))?;
     let (log_path, log) = open_run_log(bundle)?;
-    let child = Command::new(exe)
+    let mut child = Command::new(exe)
         .arg("start")
         .arg(&bundle.path)
         .env(crate::window::IN_FRONT_ENV, "1")
@@ -94,6 +104,7 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         bundle.dir_name(),
         child.id()
     );
+    until_up(bundle, &mut child);
     let errors = errors.clone();
     std::thread::spawn(move || {
         let mut child = child;
@@ -112,6 +123,25 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Wait until the machine reads as up, or `child`, its supervisor, will not have it so: a start
+/// that ended sooner would have its card say "Stopped" on the way to "Running".
+fn until_up(bundle: &VmBundle, child: &mut Child) {
+    let begun = Instant::now();
+    while !runtime::is_up(bundle) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        if begun.elapsed() >= TAKES_ITS_LOCK {
+            log::warn!(
+                "control center: {} is not up {TAKES_ITS_LOCK:?} after it was started",
+                bundle.dir_name()
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Open `logs/supervisor.log` for the run about to start, keeping the previous boots.
@@ -312,6 +342,51 @@ mod tests {
         );
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// A machine's state is read from its run lock, which the supervisor takes a moment after it is
+    /// spawned: a start that was over before that had the card say "Stopped" on its way from
+    /// "Working…" to "Running".
+    #[test]
+    fn a_start_is_over_once_the_machine_reads_as_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let lib = scratch_library("spawn-up");
+        let mut opts = basic_opts("Up");
+        let src = lib.join("seed.raw");
+        std::fs::write(&src, vec![0u8; 1024]).unwrap();
+        opts.disk = Some(src);
+        let bundle = create(&opts, &lib).unwrap();
+        let firmware = lib.join("efi.fd");
+        std::fs::write(&firmware, vec![0u8; 1024]).unwrap();
+        let mut cfg = bundle.load().unwrap();
+        cfg.boot.firmware = Some(firmware);
+        bundle.save(&cfg).unwrap();
+        approval::made_here(&bundle, &cfg).unwrap();
+        std::fs::create_dir_all(bundle.run_dir()).unwrap();
+        let supervisor = |name: &str, script: &str| {
+            let exe = lib.join(name);
+            std::fs::write(&exe, script).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exe
+        };
+        let errors: ErrorSink = Arc::new(Mutex::new(Vec::new()));
+
+        // One that dies before it takes the lock is not waited for.
+        let dies = supervisor("dies", "#!/bin/sh\nexit 0\n");
+        let begun = Instant::now();
+        start_with(&dies, &bundle, &errors).unwrap();
+        assert!(begun.elapsed() < TAKES_ITS_LOCK, "{:?}", begun.elapsed());
+        assert!(!runtime::is_up(&bundle));
+
+        let slow = supervisor(
+            "slow",
+            "#!/bin/sh\nsleep 0.5\nexec /usr/bin/perl -e 'use Fcntl \":flock\"; \
+             open F, \">>\", \"$ARGV[0]/run/lock\" or die; flock F, LOCK_EX or die; sleep 3' \"$2\"\n",
+        );
+        start_with(&slow, &bundle, &errors).unwrap();
+        assert!(runtime::is_up(&bundle), "the start ended before it was up");
         std::fs::remove_dir_all(&lib).ok();
     }
 
