@@ -58,7 +58,7 @@ def read_numbers(path):
 def beeps(s, rate):
     """[(sample the beep starts at, which second it is, modulo 8)]"""
     # Against the loudest beep: the guest's volume may be turned down.
-    top = np.percentile(np.abs(s)[np.abs(s) > 0.0002], 99) if (np.abs(s) > 0.0002).any() else 1
+    top = np.percentile(np.abs(s)[np.abs(s) > 0.00001], 99) if (np.abs(s) > 0.00001).any() else 1
     loud = np.abs(s) > 0.2 * top
     starts = np.flatnonzero(loud)
     if not len(starts):

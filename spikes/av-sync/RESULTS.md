@@ -114,24 +114,31 @@ the step is `pw-metadata -n settings 0 clock.max-quantum <n>`. Ranges are over t
 
 ## A guest without our tools
 
-Both settings reach a stock guest with nothing installed in it: systemd takes `tmpfiles.extra` as a
-credential from an SMBIOS string and writes the files before anyone logs in. Measured 2026-12-25 on a
-clone of the F45 stock image (enforcing, PipeWire 1.6.11), booted with `--smbios-oem-string
-io.systemd.credential.binary:tmpfiles.extra=<base64>`, Firefox as above, 3 runs each:
+A setting reaches a stock guest with nothing installed in it: systemd takes `tmpfiles.extra` as a
+credential from an SMBIOS string and writes the files before anyone logs in. Measured 2026-12-25 and
+2026-12-26 on clones of the F45 stock image (enforcing, PipeWire 1.6.11), built-in speakers, Firefox
+as above, 3 runs each:
 
-| the strings write | latest sound, first 8 s | settled |
+| the strings set | latest sound, first 8 s | settled |
 |---|---|---|
 | nothing | 104 to 110 | 39 to 43 |
+| the 21 ms step | 38 to 46 | 21 to 23 |
 | the delay (`latency.internal.ns`, a WirePlumber rule on the sink) | 71 to 75 | 13 to 16 |
 | the delay and the 21 ms step | 1 to 15 | -7 to -9 |
 
-No sound was lost. The first run with both had one beep 114 ms early in its first seconds.
+No sound was lost. The first play after a boot has one early beep (54 to 120 ms) and drops 40 to 60
+frames, with or without the strings.
+
+**Managed VMs set the step** (`crates/limina/src/guest_sound.rs`, `hardware.snd_short_steps`), and not
+the delay:
 
 - **The delay is the one at boot.** Going to a headset leaves it wrong, and `limina-agent-session`
   yields to a sink whose latency is already set, so the rule must not outlive the tools' arrival.
 - **The step cannot be set by the device.** PipeWire caps it at half the guest's buffer, which the
   driver sizes from its own 160 ms and the format; ours is already the smallest format we offer.
-- It needs systemd in the guest and an EFI boot, and it writes in the guest's `/etc`.
+- **It lives in `/run`.** PipeWire reads no configuration there, but the user's systemd reads
+  drop-ins from `/run/systemd/user`, and one can lower the live setting as PipeWire starts.
+- It needs systemd in the guest and an EFI boot. No PCR changes with it.
 
 ## Not measured
 
