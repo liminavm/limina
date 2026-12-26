@@ -9,8 +9,14 @@ so when you need a knob a command doesn't expose, reach for the script it wraps.
 
 - macOS on Apple Silicon (developed on macOS 26.5, M1 Max, 16 KiB host pages).
 - Rust (stable), full Xcode + command-line tools (codesign, otool).
-- Homebrew: `molten-vk vulkan-loader libusb cmake meson ninja llvm
-  spirv-llvm-translator spirv-tools bison`. The keg-only ones (`llvm`, `bison`, and `expat`
+- The firmware's Rust target and the `llvm-objcopy` Cardea's build finds in the toolchain:
+  `rustup target add aarch64-unknown-none && rustup component add llvm-tools`. Without them
+  `cargo xtask firmware` fails with "can't find crate for `core`", then with `: command not
+  found` from `third_party/cardea/scripts/build.sh`.
+- Homebrew: `molten-vk vulkan-loader libusb cmake meson ninja pkgconf llvm
+  spirv-llvm-translator spirv-tools bison`. `pkgconf` is easy to miss on a fresh Mac: without
+  it `cargo xtask mesa` stops at "no libclc.pc on PKG_CONFIG_PATH" even though the file is
+  there, because Mesa finds libclc only through `pkg-config`. The keg-only ones (`llvm`, `bison`, and `expat`
   where it exists) are what the host Mesa build needs on `PATH` / `PKG_CONFIG_PATH`;
   `scripts/build-host-mesa.sh` puts them there for you but cannot install them.
   **Not `libclc`** — it is version-coupled to the Mesa rev and pinned in
