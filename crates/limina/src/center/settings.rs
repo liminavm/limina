@@ -359,9 +359,15 @@ pub fn blank_disk_path(bundle: &VmBundle, taken: &[PathBuf]) -> PathBuf {
         .expect("an unbounded range has a free name")
 }
 
-/// `path`, chosen to attach, as a [`NewDisk`]: refused when it is not an image this VM can use
-/// or when it is already attached (`attached`, as they are on this Mac). A qcow2 image is
-/// attached as one: choosing it is the user's word for what it is, which `vm.toml` records.
+/// `path`, chosen to attach, as a [`NewDisk`]: refused when it is not an image this VM can use,
+/// when it is already attached (`attached`, as they are on this Mac), or when it is a qcow2 image
+/// that names another file.
+///
+/// Nothing attached here is vouched for as qcow2 (`format` stays unset). An image's first bytes
+/// are not the user's word for what it is: a guest can write a qcow2 header on its own raw disk,
+/// and `format = "qcow2"` is what lets the worker open the files a header names. Unvouched, a
+/// qcow2 image that names nothing still opens as one, by those bytes; one that names a file is
+/// refused here as it is at start, and takes the same deliberate line in `vm.toml`.
 pub fn existing_disk(path: &Path, attached: &[PathBuf]) -> anyhow::Result<NewDisk> {
     crate::vmlib::preflight::validate_disk_path(path)
         .map_err(|e| anyhow::anyhow!("{e:#}").context("This image cannot be attached"))?;
@@ -373,11 +379,18 @@ pub fn existing_disk(path: &Path, attached: &[PathBuf]) -> anyhow::Result<NewDis
         "{} is already attached to this VM.",
         path.display()
     );
-    let image =
-        disk_image::inspect(path, None).with_context(|| format!("reading {}", path.display()))?;
+    if let Some(named) = crate::vmlib::approval::named_file(path) {
+        anyhow::bail!(
+            "{} is a qcow2 image that needs another file, {named}. Limina opens such a file only \
+             when you say the image is yours: add it to vm.toml as a [[disk]] with format = \
+             \"qcow2\". Don't if it was ever a guest's raw disk, because the guest may have \
+             written that name.",
+            path.display()
+        );
+    }
     Ok(NewDisk::Existing {
         path: path.to_path_buf(),
-        format: (image.kind == Kind::Qcow2).then_some(DiskFormat::Qcow2),
+        format: None,
     })
 }
 
@@ -1309,10 +1322,22 @@ mod tests {
                 format: None
             }
         );
-        assert_eq!(
-            existing_disk(&qcow, &[]).unwrap().entry().format,
-            Some(DiskFormat::Qcow2)
-        );
+        // Its first bytes are no word for what it is: a guest can write them on a raw disk. So
+        // nothing chosen here is vouched for as qcow2, which is what lets an image make the
+        // worker open the files its header names.
+        assert_eq!(existing_disk(&qcow, &[]).unwrap().entry().format, None);
+        // One that names a file is not attached at all from here.
+        let naming = dir.join("naming.qcow2");
+        let name = b"/Users/someone/.ssh/id_ed25519";
+        let mut bytes = vec![0u8; 4096];
+        bytes[..4].copy_from_slice(b"QFI\xfb");
+        bytes[4..8].copy_from_slice(&2u32.to_be_bytes());
+        bytes[8..16].copy_from_slice(&1024u64.to_be_bytes());
+        bytes[16..20].copy_from_slice(&(name.len() as u32).to_be_bytes());
+        bytes[1024..1024 + name.len()].copy_from_slice(name);
+        std::fs::write(&naming, &bytes).unwrap();
+        let refused = format!("{:#}", existing_disk(&naming, &[]).unwrap_err());
+        assert!(refused.contains("id_ed25519"), "{refused}");
         let twice = format!(
             "{:#}",
             existing_disk(&raw, std::slice::from_ref(&raw)).unwrap_err()

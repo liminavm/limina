@@ -405,9 +405,11 @@ field disabled and says why under it.
 **C12. Attach and detach disks.** Stopped, Disks ▸ New Disk… asks for a size (32G offered); type
 "10G", Add: a "New disk" row names `data.raw`, "new, 10 GB — made when you save", with Remove. Add
 Disk Image… and pick a raw image elsewhere: a second row names it with its size; picking it again
-says it is already attached, and a qcow2 image's row says "qcow2". Save: `disks/data.raw` exists
-at 10737418240 bytes and still sparse (`du -h`), `vm.toml` has a `[[disk]]` for each after the
-first, the qcow2 one with `format = "qcow2"`, and the next start does not ask (a change made here).
+says it is already attached, and a qcow2 image's row says "qcow2". A qcow2 image that names a
+backing or data file is refused, with the file it names and the `format = "qcow2"` line to write
+by hand. Save: `disks/data.raw` exists at 10737418240 bytes and still sparse (`du -h`), `vm.toml`
+has a `[[disk]]` for each after the first, none with a `format` (a qcow2 image chosen here is not
+vouched for), and the next start does not ask (a change made here).
 The rows are now Disk 2 and Disk 3, each with Detach; Disk 1 has none. Detach Disk 3: it says
 "Detached when you save", its size field is disabled, the button reads Keep, and Save takes its
 `[[disk]]` out while the image stays where it was. Started, the guest's `lsblk` shows the empty

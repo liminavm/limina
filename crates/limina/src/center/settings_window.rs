@@ -1392,12 +1392,13 @@ impl SettingsWindow {
                     format!("new, {} — made when you save", human_bytes(*size))
                 }
                 NewDisk::Existing { path, format } => {
-                    let size = crate::vmlib::disk_image::inspect(path, *format)
-                        .map(|i| human_bytes(i.len))
-                        .unwrap_or_default();
-                    match format {
-                        Some(_) => format!("qcow2, {size}"),
-                        None => size,
+                    // What the image is by its own bytes, which is how the worker opens it.
+                    match crate::vmlib::disk_image::inspect(path, *format) {
+                        Ok(i) if i.kind == crate::vmlib::disk_image::Kind::Qcow2 => {
+                            format!("qcow2, {}", human_bytes(i.len))
+                        }
+                        Ok(i) => human_bytes(i.len),
+                        Err(_) => String::new(),
                     }
                 }
             };
