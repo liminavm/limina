@@ -1664,8 +1664,9 @@ and up to 70 ms more over the first ten seconds, which libpulse's smoothing of t
 adds and the guest's 43 ms audio steps enlarge. With 21 ms steps (`default.clock.max-quantum = 1024`)
 and the helper telling PipeWire the output's delay, the start is at most 18 ms late and it settles near
 zero, with no sound lost: guests with our tools (r56) have both. The first play after a boot still
-starts up to 46 ms late, while the helper learns the delay. Next: what a guest without our tools can
-get.
+starts up to 46 ms late, while the helper learns the delay. A guest without
+our tools can get both through SMBIOS strings that systemd reads (measured, `spikes/av-sync/RESULTS.md`).
+Next: decide whether limina may write in a stock guest that way, and how much.
 
 ### Chromium's sound is 27 to 47 ms early once the guest is told the output's delay
 It was level with the picture before `limina-agent-session` told PipeWire of the host's 28 ms on

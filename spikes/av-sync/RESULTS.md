@@ -112,6 +112,27 @@ the step is `pw-metadata -n settings 0 clock.max-quantum <n>`. Ranges are over t
 - Clear the guest's `/tmp` between runs: `guest.sh` leaves a browser profile each time, and a full
   `/tmp` reads as "no sound was played".
 
+## A guest without our tools
+
+Both settings reach a stock guest with nothing installed in it: systemd takes `tmpfiles.extra` as a
+credential from an SMBIOS string and writes the files before anyone logs in. Measured 2026-12-25 on a
+clone of the F45 stock image (enforcing, PipeWire 1.6.11), booted with `--smbios-oem-string
+io.systemd.credential.binary:tmpfiles.extra=<base64>`, Firefox as above, 3 runs each:
+
+| the strings write | latest sound, first 8 s | settled |
+|---|---|---|
+| nothing | 104 to 110 | 39 to 43 |
+| the delay (`latency.internal.ns`, a WirePlumber rule on the sink) | 71 to 75 | 13 to 16 |
+| the delay and the 21 ms step | 1 to 15 | -7 to -9 |
+
+No sound was lost. The first run with both had one beep 114 ms early in its first seconds.
+
+- **The delay is the one at boot.** Going to a headset leaves it wrong, and `limina-agent-session`
+  yields to a sink whose latency is already set, so the rule must not outlive the tools' arrival.
+- **The step cannot be set by the device.** PipeWire caps it at half the guest's buffer, which the
+  driver sizes from its own 160 ms and the format; ours is already the smallest format we offer.
+- It needs systemd in the guest and an EFI boot, and it writes in the guest's `/etc`.
+
 ## Not measured
 
 - Chromium with hardware decode: its runs asked for it and used the software decoder.
