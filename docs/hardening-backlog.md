@@ -1674,15 +1674,23 @@ It was level with the picture before `limina-agent-session` told PipeWire of the
 speakers (`spikes/av-sync/RESULTS.md`); Firefox gains by the same amount. Next: find which part of the
 delay Chromium already allowed for, before changing what the helper reports.
 
-### A stock guest can take minutes to power off: Fedora's package daemon
-Measured 2026-12-26 on clones of the F45 stock image. One shutdown in 18 took 63 s, the others 2 to
-9 s; Escape on its splash showed `Job dnf5daemon-server.service/stop running (48s / 5min)` as the only
-job left, after `Stopped firewalld`. That guest had been resumed from a suspend. Two others, after
-Firefox had played a video, were still up after one minute and after four, and the journal of the
-second also ends after `firewalld`: probably the same wait, not proven. The setting for sound steps
-was on in one of the three. Next: catch `dnf5daemon-server` while it stops (`systemd-analyze`, its
-stack, its open connections: the network is already down by then) and see whether bare Fedora does it
-too, which would make it Fedora's to fix.
+### A Fedora guest can take minutes to power off: `dnf5daemon-server` finishes its download first
+The fault is Fedora's: bug 2362415 in Red Hat's Bugzilla, still NEW on 2026-12-26. The daemon answers
+SIGTERM only when the metadata fetch it is in has ended, and its unit allows five minutes
+(`TimeoutStopSec=5min`, where Fedora's default is 45 s). GNOME Software starts it at login. Measured on
+`dnf5daemon-server` 5.4.8 (`spikes/dnf5daemon-shutdown`), stopping it: idle 1 s, fetching 7 s, fetching with the guest's network cut
+301 s, ended by SIGABRT.
+
+A resume makes it worse. Connections open at the suspend are dead after it, and nothing tells the
+guest: they stay ESTAB until curl gives up at 30 s. A guest suspended in the middle of a fetch and shut
+down right after its resume took 27, 29 and 35 s, against 7 to 8 s without the suspend. Every program in the
+guest waits the same way after a resume, as after a sleep on a laptop. What held up the guest that took more
+than four minutes without a resume is not known; a fetch that stalled fits.
+
+Not a fix: a shorter `TimeoutStopSec` from our guest tools, because the same daemon installs packages
+and five minutes is there to let a transaction end. Next: have the host answer a segment of a
+connection it does not know with a reset after a resume (`limina-netd` can; on vmnet the NAT is
+macOS's), so that the guest's programs reconnect at once.
 
 ### Force Stop just after Start says the machine failed to start
 The control center then shows "… failed to start" with a page of log, though the user asked for the
