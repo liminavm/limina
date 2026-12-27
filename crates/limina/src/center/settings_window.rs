@@ -1195,9 +1195,18 @@ impl SettingsWindow {
         if let Err(e) = reset {
             alert(mtm, "Could not reset the TPM", &format!("{e:#}"));
         }
-        // Re-read either way: a disk that grew before a failure shows its new size.
-        self.reload();
-        outcome == s::GrowSave::Done
+        if outcome == s::GrowSave::Done {
+            self.reload();
+            return true;
+        }
+        // Nothing was written, so what was typed stays for another try. Only the disks are
+        // looked at again: one that grew before the failure is its new size, and is not asked
+        // to grow a second time.
+        if let Some(o) = self.ivars().opened.borrow_mut().as_mut() {
+            o.disks = s::DiskView::of(bundle, &o.cfg);
+        }
+        self.update();
+        false
     }
 
     /// Make the new blank disks, then write `vm.toml`; a disk made for a configuration that

@@ -414,7 +414,8 @@ disabled. Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only 
 field disabled and says why under it. A disk that cannot grow leaves the rest unsaved: change the
 name too, type "4G", hold the image (`python3 -c 'import fcntl,time; f=open("disks/root.raw"); fcntl.flock(f,
 fcntl.LOCK_EX); time.sleep(60)'` in a shell) and Save: the
-alert says nothing was changed, and `vm.toml` still has the old name.
+alert says nothing was changed, `vm.toml` still has the old name, and the window still shows
+the name and the size as typed, Save enabled for another try.
 
 **C12. Attach and detach disks.** Stopped, Disks ▸ New Disk… asks for a size (32G offered); type
 "10G", Add: a "New disk" row names `data.raw`, "new, 10 GB — made when you save", with Remove. Add
