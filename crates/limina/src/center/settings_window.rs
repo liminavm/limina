@@ -272,7 +272,7 @@ define_class!(
 
         #[unsafe(method(cdromAddClicked:))]
         fn cdrom_add_clicked(&self, _sender: &AnyObject) {
-            if let Some(path) = self.pick_cdrom_image() {
+            if let Some(path) = self.pick_cdrom_image(None) {
                 self.ivars().cdroms.borrow_mut().push(path);
                 self.cdroms_changed();
             }
@@ -284,7 +284,7 @@ define_class!(
             // SAFETY: only NSButtons send this action, and `tag` is an NSControl property.
             let tag: NSInteger = unsafe { msg_send![sender, tag] };
             let Ok(i) = usize::try_from(tag) else { return };
-            if let Some(path) = self.pick_cdrom_image()
+            if let Some(path) = self.pick_cdrom_image(Some(i))
                 && let Some(slot) = self.ivars().cdroms.borrow_mut().get_mut(i)
             {
                 *slot = path;
@@ -874,7 +874,8 @@ impl SettingsWindow {
         // A size that cannot be saved holds up Save like any other value.
         Some(
             form.apply(&o.cfg, caps)
-                .and_then(|cfg| form.grows(&o.disks, caps).map(|_| cfg)),
+                .and_then(|cfg| form.grows(&o.disks, caps).map(|_| cfg))
+                .and_then(|cfg| s::attached_once(&self.ivars().bundle, &o.cfg, &cfg).map(|()| cfg)),
         )
     }
 
@@ -1158,8 +1159,9 @@ impl SettingsWindow {
         true
     }
 
-    /// Save once disks are to grow and that was confirmed: the configuration, a TPM reset, then
-    /// the disks, each held stopped.
+    /// Save once disks are to grow and that was confirmed, held stopped throughout: the disks
+    /// first, then the configuration, then a TPM reset. Growing is the step that can fail and
+    /// cannot be undone, so nothing else is written until every disk has grown.
     fn save_and_grow(&self, opened: &VmConfig, cfg: &VmConfig, grows: &[(PathBuf, u64)]) -> bool {
         let mtm = self.mtm();
         let bundle = &self.ivars().bundle;
@@ -1179,58 +1181,23 @@ impl SettingsWindow {
             );
             return false;
         }
-        if let Err(e) = self.write_config(opened, cfg) {
-            drop(held);
-            alert(mtm, "Could not save the settings", &format!("{e:#}"));
-            return false;
-        }
-        let reset = match self.ivars().tpm_reset_armed.get() {
+        let outcome = s::grow_then_write(grows, crate::vmlib::disk_image::grow, || {
+            self.write_config(opened, cfg)
+        });
+        let reset = match outcome == s::GrowSave::Done && self.ivars().tpm_reset_armed.get() {
             true => bundle.reset_tpm().map(drop),
             false => Ok(()),
         };
         drop(held);
+        if let Some(problem) = outcome.problem() {
+            alert(mtm, "Could not save the settings", &problem);
+        }
         if let Err(e) = reset {
             alert(mtm, "Could not reset the TPM", &format!("{e:#}"));
         }
-        let grown = self.grow_disks(grows);
+        // Re-read either way: a disk that grew before a failure shows its new size.
         self.reload();
-        grown
-    }
-
-    /// Grow the disks the Disks section asks for, the confirmation given. Held stopped, like a
-    /// save; then the window re-reads the disks as they now are.
-    fn grow_disks(&self, grows: &[(PathBuf, u64)]) -> bool {
-        let mtm = self.mtm();
-        let bundle = &self.ivars().bundle;
-        let held = match crate::vmlib::runtime::hold_stopped(bundle) {
-            Ok(held) => held,
-            Err(e) => {
-                alert(mtm, "Could not grow the disks", &format!("{e:#}"));
-                return false;
-            }
-        };
-        if crate::vmlib::runtime::state_told(bundle, |_| Default::default()).is_up() {
-            drop(held);
-            alert(
-                mtm,
-                "The disks cannot be grown now",
-                &why_locked(&bundle.shown_name(), self.ivars().state.get(), true),
-            );
-            return false;
-        }
-        let failed: Vec<String> = grows
-            .iter()
-            .filter_map(|(path, to)| {
-                crate::vmlib::disk_image::grow(path, *to)
-                    .err()
-                    .map(|e| format!("{e:#}"))
-            })
-            .collect();
-        drop(held);
-        if !failed.is_empty() {
-            alert(mtm, "Could not grow every disk", &failed.join("\n\n"));
-        }
-        failed.is_empty()
+        outcome == s::GrowSave::Done
     }
 
     /// Make the new blank disks, then write `vm.toml`; a disk made for a configuration that
@@ -1259,9 +1226,10 @@ impl SettingsWindow {
             .inspect_err(|_| undo(&done))
     }
 
-    /// Every image the VM will have attached as its disks after Save, as they are on this Mac:
-    /// the ones it keeps and the ones it adds.
-    fn attached_disks(&self) -> Vec<PathBuf> {
+    /// Every image the VM will have attached after Save, as they are on this Mac: the disks it
+    /// keeps, the ones it adds, and its CD-ROMs but the one in drive `but_drive` (the drive
+    /// whose image is being chosen).
+    fn attached_images(&self, but_drive: Option<usize>) -> Vec<PathBuf> {
         let iv = self.ivars();
         let detached = iv.detached.borrow();
         let mut out: Vec<PathBuf> = iv
@@ -1283,6 +1251,14 @@ impl SettingsWindow {
                 .iter()
                 .map(|d| iv.bundle.resolve_path(d.path())),
         );
+        out.extend(
+            iv.cdroms
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != but_drive)
+                .map(|(_, path)| iv.bundle.resolve_path(path)),
+        );
         out
     }
 
@@ -1303,7 +1279,7 @@ impl SettingsWindow {
         else {
             return;
         };
-        match s::existing_disk(&path, &self.attached_disks()) {
+        match s::existing_disk(&path, &self.attached_images(None)) {
             Ok(disk) => {
                 self.ivars().added.borrow_mut().push(disk);
                 self.added_changed();
@@ -1345,12 +1321,12 @@ impl SettingsWindow {
             }
         };
         let iv = self.ivars();
-        let taken: Vec<PathBuf> = iv
-            .added
-            .borrow()
-            .iter()
-            .map(|d| d.path().to_path_buf())
-            .collect();
+        // Every disk the definition names counts, its file there or not; so do the detached,
+        // which Keep can bring back.
+        let mut taken = self.attached_images(None);
+        if let Some(o) = iv.opened.borrow().as_ref() {
+            taken.extend(o.disks.iter().map(|d| d.path.clone()));
+        }
         let path = s::blank_disk_path(&iv.bundle, &taken);
         iv.added.borrow_mut().push(NewDisk::Blank { path, size });
         self.added_changed();
@@ -1428,7 +1404,9 @@ impl SettingsWindow {
     }
 
     /// An image for a CD-ROM drive, from an open panel.
-    fn pick_cdrom_image(&self) -> Option<PathBuf> {
+    /// Ask for a CD-ROM image for drive `drive` (`None`: a new drive). One the VM already has
+    /// attached is refused here, since Save would not write it.
+    fn pick_cdrom_image(&self, drive: Option<usize>) -> Option<PathBuf> {
         let panel = NSOpenPanel::openPanel(self.mtm());
         panel.setCanChooseFiles(true);
         panel.setCanChooseDirectories(false);
@@ -1437,10 +1415,21 @@ impl SettingsWindow {
         if panel.runModal() != NSModalResponseOK {
             return None;
         }
-        panel
+        let path = panel
             .URL()
             .and_then(|u| u.path())
-            .map(|p| PathBuf::from(p.to_string()))
+            .map(|p| PathBuf::from(p.to_string()))?;
+        match s::cdrom_choice(&path, &self.attached_images(drive)) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                alert(
+                    self.mtm(),
+                    "This image cannot be attached",
+                    &format!("{e:#}"),
+                );
+                None
+            }
+        }
     }
 
     fn cdroms_changed(&self) {

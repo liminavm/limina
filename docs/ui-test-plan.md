@@ -393,6 +393,8 @@ row and pick another ISO: the same row now names it, and Save replaces the path.
 reopened, the row says "Not found" in red, and the card says "Cannot start: cdrom … is not
 usable". Eject and Save: the `[[cdrom]]` section is gone, comments and the other sections of
 `vm.toml` are as they were, and the machine starts again. With no drive the page says "None".
+Add CD-ROM… with an ISO a drive already has, or with one of the VM's disks: an alert says it is
+already attached and no row appears. Choose… on a row with its own ISO again is accepted.
 
 **C11. Grow a disk.** Stopped, on a machine with a raw disk (`--blank 2G` will do): Disks ▸ Disk
 shows "2G" and "… used on this Mac". Type "1G": Save is disabled and the status line says a disk
@@ -400,12 +402,16 @@ can only be made bigger; "lots" says it is not a size. Type "3G", Save: it asks 
 3 GB?"; Cancel writes nothing (`stat -f %z disks/root.raw` is unchanged, the edit stays). Grow:
 the file is 3221225472 bytes, `du -h` shows it still sparse, the field reads "3G" and Save is
 disabled. Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only disk has its size
-field disabled and says why under it.
+field disabled and says why under it. A disk that cannot grow leaves the rest unsaved: change the
+name too, type "4G", hold the image (`python3 -c 'import fcntl,time; f=open("disks/root.raw"); fcntl.flock(f,
+fcntl.LOCK_EX); time.sleep(60)'` in a shell) and Save: the
+alert says nothing was changed, and `vm.toml` still has the old name.
 
 **C12. Attach and detach disks.** Stopped, Disks ▸ New Disk… asks for a size (32G offered); type
 "10G", Add: a "New disk" row names `data.raw`, "new, 10 GB — made when you save", with Remove. Add
 Disk Image… and pick a raw image elsewhere: a second row names it with its size; picking it again
-says it is already attached, and a qcow2 image's row says "qcow2". A qcow2 image that names a
+says it is already attached, as does picking an ISO that is in a CD-ROM drive, and a qcow2
+image's row says "qcow2". A qcow2 image that names a
 backing or data file is refused, with the file it names and the `format = "qcow2"` line to write
 by hand. Save: `disks/data.raw` exists at 10737418240 bytes and still sparse (`du -h`), `vm.toml`
 has a `[[disk]]` for each after the first, none with a `format` (a qcow2 image chosen here is not
@@ -413,7 +419,8 @@ vouched for), and the next start does not ask (a change made here).
 The rows are now Disk 2 and Disk 3, each with Detach; Disk 1 has none. Detach Disk 3: it says
 "Detached when you save", its size field is disabled, the button reads Keep, and Save takes its
 `[[disk]]` out while the image stays where it was. Started, the guest's `lsblk` shows the empty
-10G disk. Suspended, the buttons are disabled with the lock note, as in C9.
+10G disk. Suspended, the buttons are disabled with the lock note, as in C9. With a `[[disk]]`
+in `vm.toml` whose `disks/data.raw` is missing, New Disk… names `data-2.raw`.
 
 ### D. Broken machines
 

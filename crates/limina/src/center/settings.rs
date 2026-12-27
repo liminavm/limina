@@ -348,15 +348,142 @@ impl DiskView {
 }
 
 /// Where a new blank disk goes in the bundle, as `vm.toml` writes it: `disks/data.raw`, then
-/// `disks/data-2.raw` and up, past any file already there and any path in `taken`.
+/// `disks/data-2.raw` and up, past any file already there and any image in `taken`. `taken` is
+/// every image the VM will have attached, written either way (inside the bundle or as it is on
+/// this Mac): a disk the definition names is taken even while its file is missing.
 pub fn blank_disk_path(bundle: &VmBundle, taken: &[PathBuf]) -> PathBuf {
+    let key = |p: &Path| crate::vmlib::preflight::canonical_key(&bundle.resolve_path(p));
+    let taken: Vec<PathBuf> = taken.iter().map(|p| key(p)).collect();
     (1..)
         .map(|n| match n {
             1 => PathBuf::from("disks/data.raw"),
             n => PathBuf::from(format!("disks/data-{n}.raw")),
         })
-        .find(|p| !taken.contains(p) && !bundle.resolve_path(p).exists())
+        .find(|p| !taken.contains(&key(p)) && !bundle.resolve_path(p).exists())
         .expect("an unbounded range has a free name")
+}
+
+/// The first image `cfg` attaches more than once, across its disks and CD-ROMs, compared as the
+/// start path compares them (`build_disk_args`): as they are on this Mac, links followed. A VM
+/// with one refuses to start, so Save refuses to write it.
+pub fn attached_twice(bundle: &VmBundle, cfg: &VmConfig) -> Option<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    cfg.disks
+        .iter()
+        .map(|d| &d.path)
+        .chain(cfg.cdroms.iter().map(|c| &c.path))
+        .find(|p| {
+            !seen.insert(crate::vmlib::preflight::canonical_key(
+                &bundle.resolve_path(p),
+            ))
+        })
+        .cloned()
+}
+
+/// Refuse `cfg` when it attaches an image twice. One that `opened` (the definition as it was
+/// read) already attached twice is let through: that is someone's own `vm.toml`, and refusing
+/// would hold up every other setting.
+pub fn attached_once(bundle: &VmBundle, opened: &VmConfig, cfg: &VmConfig) -> anyhow::Result<()> {
+    match attached_twice(bundle, cfg) {
+        Some(path) if attached_twice(bundle, opened).is_none() => anyhow::bail!(
+            "{} is attached more than once, as a disk or a CD-ROM. A VM does not start with one              image attached twice: remove one of them.",
+            path.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse `path` when it is one of `attached` (every image the VM will have, as they are on this
+/// Mac), links followed.
+fn not_attached(path: &Path, attached: &[PathBuf]) -> anyhow::Result<()> {
+    let key = crate::vmlib::preflight::canonical_key(path);
+    anyhow::ensure!(
+        !attached
+            .iter()
+            .any(|a| crate::vmlib::preflight::canonical_key(a) == key),
+        "{} is already attached to this VM.",
+        path.display()
+    );
+    Ok(())
+}
+
+/// `path`, chosen as a CD-ROM's image: refused when the VM already has it attached, as a disk or
+/// in another drive.
+pub fn cdrom_choice(path: &Path, attached: &[PathBuf]) -> anyhow::Result<()> {
+    not_attached(path, attached)
+}
+
+/// What a Save that grows disks came to. Growing cannot be undone, so each failure says what
+/// was grown before it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GrowSave {
+    Done,
+    /// A disk did not grow. The ones before it did; nothing else was written.
+    GrowFailed {
+        grown: Vec<PathBuf>,
+        error: String,
+    },
+    /// Every disk grew, and then the definition could not be written.
+    WriteFailed {
+        grown: Vec<PathBuf>,
+        error: String,
+    },
+}
+
+impl GrowSave {
+    /// What to tell the user, or `None` when it all went through.
+    pub fn problem(&self) -> Option<String> {
+        let names = |grown: &[PathBuf]| {
+            grown
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            GrowSave::Done => None,
+            GrowSave::GrowFailed { grown, error } if grown.is_empty() => Some(format!(
+                "{error}\n\nNothing was changed: no disk was grown and no setting was saved."
+            )),
+            GrowSave::GrowFailed { grown, error } => Some(format!(
+                "{error}\n\nAlready grown, which cannot be undone: {}. No other disk was grown \
+                 and no setting was saved.",
+                names(grown)
+            )),
+            GrowSave::WriteFailed { grown, error } => Some(format!(
+                "The disks were grown ({}), which cannot be undone, but the settings could not \
+                 be saved: {error}",
+                names(grown)
+            )),
+        }
+    }
+}
+
+/// Grow `grows` in order, stopping at the first that fails, and only then `write` the
+/// definition. So a disk that cannot grow leaves the definition as it was, and nothing is
+/// written that the disks do not match.
+pub fn grow_then_write(
+    grows: &[(PathBuf, u64)],
+    mut grow: impl FnMut(&Path, u64) -> anyhow::Result<()>,
+    write: impl FnOnce() -> anyhow::Result<()>,
+) -> GrowSave {
+    let mut grown = Vec::new();
+    for (path, to) in grows {
+        if let Err(e) = grow(path, *to) {
+            return GrowSave::GrowFailed {
+                grown,
+                error: format!("{e:#}"),
+            };
+        }
+        grown.push(path.clone());
+    }
+    match write() {
+        Ok(()) => GrowSave::Done,
+        Err(e) => GrowSave::WriteFailed {
+            grown,
+            error: format!("{e:#}"),
+        },
+    }
 }
 
 /// `path`, chosen to attach, as a [`NewDisk`]: refused when it is not an image this VM can use,
@@ -371,14 +498,7 @@ pub fn blank_disk_path(bundle: &VmBundle, taken: &[PathBuf]) -> PathBuf {
 pub fn existing_disk(path: &Path, attached: &[PathBuf]) -> anyhow::Result<NewDisk> {
     crate::vmlib::preflight::validate_disk_path(path)
         .map_err(|e| anyhow::anyhow!("{e:#}").context("This image cannot be attached"))?;
-    let key = crate::vmlib::preflight::canonical_key(path);
-    anyhow::ensure!(
-        !attached
-            .iter()
-            .any(|a| crate::vmlib::preflight::canonical_key(a) == key),
-        "{} is already attached to this VM.",
-        path.display()
-    );
+    not_attached(path, attached)?;
     if let Some(named) = crate::vmlib::approval::named_file(path) {
         anyhow::bail!(
             "{} is a qcow2 image that needs another file, {named}. Limina opens such a file only \
@@ -1298,6 +1418,15 @@ mod tests {
             blank_disk_path(&bundle, &["disks/data-2.raw".into()]),
             PathBuf::from("disks/data-3.raw")
         );
+        // A disk the definition already names is taken even while its file is missing, and
+        // however the caller spells it.
+        assert_eq!(
+            blank_disk_path(
+                &bundle,
+                &[bundle.resolve_path(Path::new("disks/data-2.raw"))]
+            ),
+            PathBuf::from("disks/data-3.raw")
+        );
         std::fs::remove_dir_all(&lib).ok();
     }
 
@@ -1349,6 +1478,129 @@ mod tests {
             "a folder is not an image"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_definition_that_attaches_an_image_twice_is_not_saved() {
+        let lib = std::env::temp_dir().join(format!("limina-twice-{}", std::process::id()));
+        let bundle = VmBundle::new(lib.join("Twice.liminavm"));
+        std::fs::create_dir_all(bundle.path.join("disks")).unwrap();
+        let root = bundle.path.join("disks/root.raw");
+        std::fs::write(&root, b"").unwrap();
+        let iso = lib.join("install.iso");
+        std::fs::write(&iso, b"").unwrap();
+        let entry = |path: &str| schema::DiskEntry {
+            path: path.into(),
+            ro: false,
+            format: None,
+        };
+        let mut opened = created("Twice");
+        opened.disks = vec![entry("disks/root.raw")];
+        assert_eq!(attached_twice(&bundle, &opened), None);
+
+        // One image in two drives.
+        let mut cfg = opened.clone();
+        cfg.cdroms = vec![
+            schema::CdromEntry { path: iso.clone() },
+            schema::CdromEntry { path: iso.clone() },
+        ];
+        assert_eq!(attached_twice(&bundle, &cfg), Some(iso.clone()));
+        // A disk that is also a CD-ROM, one named inside the bundle and one as it is on this Mac.
+        let mut cfg = opened.clone();
+        cfg.cdroms = vec![schema::CdromEntry { path: root.clone() }];
+        assert_eq!(attached_twice(&bundle, &cfg), Some(root.clone()));
+        let refused = format!("{:#}", attached_once(&bundle, &opened, &cfg).unwrap_err());
+        assert!(refused.contains("more than once"), "{refused}");
+        // The same disk twice, one of them missing: the start path refuses that too.
+        let mut cfg = opened.clone();
+        cfg.disks = vec![
+            entry("disks/root.raw"),
+            entry("disks/gone.raw"),
+            entry("disks/gone.raw"),
+        ];
+        assert_eq!(
+            attached_twice(&bundle, &cfg),
+            Some(PathBuf::from("disks/gone.raw"))
+        );
+        // A definition that came that way is someone's own: its other settings still save.
+        assert!(attached_once(&bundle, &cfg, &cfg).is_ok());
+        assert!(attached_once(&bundle, &opened, &opened).is_ok());
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn a_cdrom_image_the_vm_already_has_is_refused() {
+        let dir = std::env::temp_dir().join(format!("limina-cd-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let iso = dir.join("install.iso");
+        std::fs::write(&iso, b"").unwrap();
+        let link = dir.join("same.iso");
+        std::os::unix::fs::symlink(&iso, &link).unwrap();
+        assert!(cdrom_choice(&iso, &[]).is_ok());
+        assert!(cdrom_choice(&iso, &[dir.join("other.iso")]).is_ok());
+        let twice = format!(
+            "{:#}",
+            cdrom_choice(&iso, std::slice::from_ref(&iso)).unwrap_err()
+        );
+        assert!(twice.contains("already attached"), "{twice}");
+        // By what it is, not how it is spelled.
+        assert!(cdrom_choice(&link, std::slice::from_ref(&iso)).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_disk_that_does_not_grow_leaves_the_definition_unwritten() {
+        let grows = [
+            (PathBuf::from("/vm/a.raw"), 2u64),
+            (PathBuf::from("/vm/b.raw"), 4),
+            (PathBuf::from("/vm/c.raw"), 8),
+        ];
+        let mut tried = Vec::new();
+        let wrote = std::cell::Cell::new(false);
+        let outcome = grow_then_write(
+            &grows,
+            |path, _| {
+                tried.push(path.to_path_buf());
+                anyhow::ensure!(!path.ends_with("b.raw"), "b.raw is in use");
+                Ok(())
+            },
+            || {
+                wrote.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            outcome,
+            GrowSave::GrowFailed {
+                grown: vec!["/vm/a.raw".into()],
+                error: "b.raw is in use".into()
+            }
+        );
+        assert!(!wrote.get(), "the definition was written all the same");
+        assert_eq!(tried.len(), 2, "a disk after the failure was grown");
+        let told = outcome.problem().unwrap();
+        assert!(
+            told.contains("/vm/a.raw") && told.contains("cannot be undone"),
+            "{told}"
+        );
+
+        // The first to fail changed nothing, and says so.
+        let outcome = grow_then_write(&grows, |_, _| anyhow::bail!("locked"), || Ok(()));
+        assert!(outcome.problem().unwrap().contains("Nothing was changed"));
+
+        // All grown, the write failing: the disks are named, since they stay grown.
+        let outcome = grow_then_write(&grows, |_, _| Ok(()), || anyhow::bail!("disk full"));
+        let told = outcome.problem().unwrap();
+        assert!(
+            told.contains("/vm/c.raw") && told.contains("disk full"),
+            "{told}"
+        );
+
+        assert_eq!(
+            grow_then_write(&grows, |_, _| Ok(()), || Ok(())),
+            GrowSave::Done
+        );
+        assert_eq!(GrowSave::Done.problem(), None);
     }
 
     fn disk(name: &str, kind: Kind, len: u64, ro: bool) -> DiskView {
