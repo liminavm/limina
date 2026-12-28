@@ -2050,8 +2050,9 @@ impl<'a> SectionBuilder<'a> {
             "",
             &[&boot_cdrom],
             "A system installed on the disk otherwise always starts first, and the CD-ROM is \
-             only reached when the disk has nothing to start. Applies to the next start that \
-             is not a resume, once.",
+             only reached when the disk has nothing to start. Ticking this takes effect at \
+             once, with nothing to save: it applies to the next start that is not a resume, \
+             and clears itself.",
             None,
         );
 
