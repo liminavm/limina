@@ -491,6 +491,14 @@ before the guest's next frame. virglrs keeps no such unit log, so it has to be b
 keyframe interval of bitstream per live codec, and the AV1 serializer's held-frame state has to
 travel with it.
 
+### A KDE notification on screen loses its text across a suspend and resume
+Every line of text goes, the title, body and button labels; the panel, its lines and the close icon
+stay. 6 of 6 on the enhanced KDE image (2026-12-28, F45, Plasma on virgl, `limina suspend` and a
+start), with nothing in the worker log to name it. Reproduce with `notify-send -t 0 -u critical
+-A yes=Accept Title Body`, a suspend and a resume, and compare two window captures. The shapes
+surviving points at the texture Qt keeps its glyphs in; not confirmed. Next: record which textures
+the snapshot captures and restores for plasmashell's context, and read that one back on both sides.
+
 ### A suspend asked for while GNOME starts is lost
 `gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
 A press in between reaches nobody: the guest never sleeps, and the suspend is refused after 75 s
@@ -801,16 +809,6 @@ Linux runs nVHE, and Cardea uses the EL1 virtual timer at EL1 and polls at EL2
 both tables from `hv_gic_get_intid` when EL2 is on, and the test with them.
 
 ---
-
-## GPU correctness in the guest's own drivers
-
-### The guest's KosmicKrisp lacks the fence after an image read
-
-A shader that reads a texel of a read-write image and then writes it can read its own later write:
-Metal reorders the two. The host driver fences after such a read (KK_WORKAROUND_21,
-`limina-kk`); the guest's branch, `metal-native-context`, does not carry it, and an application on
-the Metal transport compiles its shaders there. Take the commit, rebuild the vendor drivers and
-deliver them with the next guest-tools round.
 
 ## GPU robustness — guest-reachable aborts & containment
 
@@ -1805,6 +1803,14 @@ The unixgram net backend's local `krun-net-<pid>-N.sock` in `$TMPDIR` is removed
 drops, when an open fails, and on the VMM's exit (`Vmm::stop` runs an exit observer before `_exit`).
 A worker that crashes or is killed still leaves its file. Do not sweep by the embedded pid — pids
 are recycled; a safe sweep needs proof the owner is gone (a lock the worker holds, say).
+
+### Two machines started together can pick the same SSH port
+
+`allocate_ssh_port` (`crates/limina/src/forward.rs`) finds a free port by binding it and letting it
+go; the worker binds it for real a little later. Two machines started in the same second both get
+2222, and the second worker exits with `Address already in use (os error 48)`: the machine does not
+start. A port the user did not ask for should be picked again when the worker finds it taken, as
+`repick_if_taken` does for a resume, or the supervisor could keep the listener and hand it over.
 
 ### vmnet interfaces leak until the host refuses new ones
 InternetSharing's own leak, triggered when two vmnet clients claim one subnet. Measured 2026-10-22

@@ -57,12 +57,12 @@ produced/refreshed. All images live in the repo root and are **gitignored** (`*.
 memories before anyone noticed. Verify by reading an image's rpmdb directly (loop-mount the btrfs
 root offline → `btrfs restore -r 256` the `root` subvol → `rpm --dbpath … -q`), or in a booted
 guest with `rpm -q`; the GPU drivers by `/opt/limina/<wire>/MESA_REV` and `dkms status`. The
-enhanced rows are what the payload installs (r56) and what `deliver-payload.sh`
+enhanced rows are what the payload installs (r57) and what `deliver-payload.sh`
 verifies on each image (agent hashes, the drivers' `MESA_REV`, no limina mesa RPM or
 driver-selection file, the 16k kernel's virtio-gpu resolving to DKMS's module). The F45 rows were
 read with `rpm -q`, `dkms status` and `MESA_REV` in clones of the images 2026-11-24, the kernel on
-the images themselves 2026-11-27, the GPU drivers and DKMS module as r56's delivery verified them
-2026-12-25; the dogfood row on the dev VM 2026-12-23. Every enhanced image
+the images themselves 2026-11-27, the GPU drivers and DKMS module as r57's delivery verified them
+2026-12-28; the dogfood row on the dev VM 2026-12-28. Every enhanced image
 boots `7.3.6-limina16k` as its permanent default.
 The synoik image never reaches `multi-user.target` (its `plymouth-quit-wait` hangs), so
 `limina-kernel-promote.service` never fires there: after its trial boot, promote by hand with the
@@ -70,9 +70,9 @@ unit's own two steps (`grubby --set-default=/boot/vmlinuz-<KREL>`, then disable 
 
 | Tier / images | Kernel | Page | Mesa | Mutter | GNOME Shell |
 |---|---|---|---|---|---|
-| **F45 stock + freeworld VA** (`accessible`, `stock.test`, `tpm.test`, `metal.test`) | `7.3.4-300.fc45` (`7.2.11-300.fc45`, the release kernel, kept as the fallback; on `metal.test` virtio-gpu is limina's DKMS module `cac73a25f1d2`, with the vendor drivers under `/opt/limina/5` at `4a4da788ea4`) | 4 KiB | `26.2.7-1.fc45` + `mesa-va-drivers-freeworld-26.2.7-1.fc45` | `51.1-1.fc45` | `51.1` |
-| **F45 enhanced** (`enhanced`, `enhanced.test`, `enhanced.synoik`, `enhanced.kde`) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; `7.3.5-1.fc45` and the stock kernels kept as fallbacks; virtio-gpu is limina's DKMS module `cac73a25f1d2`) | 16 KiB | **stock** `26.2.7-1.fc45` (+ freeworld), plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `4a4da788ea4`) | `51.1-1.fc45` (stock) | `51.1` (stock) |
-| **F45 dogfood deployment** (the user's dev VM, boots systemd-boot) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; the default; `7.1.13-2.fc44` and `7.1.13-1.fc44` kept as fallbacks; virtio-gpu is limina's DKMS module `f3b49212c4fc`, built for `7.3.6` and `7.1.13-2`) | 16 KiB | **stock** `26.3.2-2.fc45`, plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `9c4b6c71633`) | `51.1-1.fc45` | `51.1` |
+| **F45 stock + freeworld VA** (`accessible`, `stock.test`, `tpm.test`, `metal.test`) | `7.3.4-300.fc45` (`7.2.11-300.fc45`, the release kernel, kept as the fallback; on `metal.test` virtio-gpu is limina's DKMS module `b48bb115282a`, with the vendor drivers under `/opt/limina/5` at `8aa68702535`) | 4 KiB | `26.2.7-1.fc45` + `mesa-va-drivers-freeworld-26.2.7-1.fc45` | `51.1-1.fc45` | `51.1` |
+| **F45 enhanced** (`enhanced`, `enhanced.test`, `enhanced.synoik`, `enhanced.kde`) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; `7.3.5-1.fc45` and the stock kernels kept as fallbacks; virtio-gpu is limina's DKMS module `b48bb115282a`) | 16 KiB | **stock** `26.2.7-1.fc45` (+ freeworld), plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `8aa68702535`) | `51.1-1.fc45` (stock) | `51.1` (stock) |
+| **F45 dogfood deployment** (the user's dev VM, boots systemd-boot) | `limina-kernel-16k-7.3.6-1.fc45` (+ `-devel`; the default; `7.1.13-2.fc44` and `7.1.13-1.fc44` kept as fallbacks; virtio-gpu is limina's DKMS module `b48bb115282a`, built for `7.3.6` and `7.1.13-2`) | 16 KiB | **stock** `26.3.2-2.fc45`, plus the vendor drivers under `/opt/limina/5` (`[kosmickrisp-guest]` `8aa68702535`) | `51.1-1.fc45` | `51.1` |
 
 The F45 sessions on top: systemd `262.1-1.fc45` on every image; KWin and Plasma `6.8.3-1.fc45` on
 `enhanced.kde`; synoik `9e5bf3ca` on `enhanced.synoik`.
@@ -81,15 +81,15 @@ Two facts the table cannot show:
 
 - **The guest agents are not RPMs and so are not in the table.** Every enhanced image carries
   **`limina-agent` 0.6.3** and **`limina-agent-session` 0.1.6**, installed to `/usr/local/bin` with
-  their units (payload r56, delivered and verified 2026-12-25). The
-  dogfood guest:
-  - is current on `limina-agent`: 0.6.3, r54's, installed 2026-12-23, with 0.6.2 and 0.6.1 kept
-    beside it as `limina-agent.0.6.2.bak` / `.0.6.1.bak`;
-  - is one behind on `limina-agent-session`: 0.1.5, r54's, installed 2026-12-23, with 0.1.4 to 0.1.1
-    kept beside it as `limina-agent-session.0.1.4.bak` and so on.
+  their units (payload r57, delivered and verified 2026-12-28). The
+  dogfood guest has the same two, installed 2026-12-28:
+  - the `limina-agent` 0.6.3 it replaced is kept beside it as `limina-agent.r54.bak`, with 0.6.2
+    and 0.6.1 as `limina-agent.0.6.2.bak` / `.0.6.1.bak`;
+  - `limina-agent-session` 0.1.5 to 0.1.1 are kept as `limina-agent-session.0.1.5.bak` and so on;
+  - the sound step setting below is installed there too.
 
-  0.1.6 tells PipeWire how long the host's sound output takes (`sound_delay.rs`). r56 adds, beside
-  the agents, `/usr/share/pipewire/pipewire.conf.d/90-limina.conf`: sound in steps of 21 ms at most.
+  0.1.6 tells PipeWire how long the host's sound output takes (`sound_delay.rs`). Beside the
+  agents the payload installs `/usr/share/pipewire/pipewire.conf.d/90-limina.conf`: sound in steps of 21 ms at most.
   0.1.4 lets only the uid holding seat0 (`ACTIVE_UID` in logind's seat file) report the
   arrangement, and re-sends when the seat changed between polls. 0.1.3 reads idle inhibitors from
   every source the desktop offers (the compositor through ext-idle-notify-v1, gnome-session,
@@ -163,15 +163,15 @@ which `install-enhanced.sh` applies inside a running stock or enhanced guest. Th
 distro's Mesa; nothing of the distro's is replaced, locked or shadowed.
 
 **Current payload**, with the GPU drivers `/opt/limina/5` at `[kosmickrisp-guest]`
-`4a4da788ea4`, DKMS `limina-virtio-gpu` `cac73a25f1d2` (series 6.19 and 7.2 from stable tags, 7.1
+`8aa68702535`, DKMS `limina-virtio-gpu` `b48bb115282a` (series 6.19 and 7.2 from stable tags, 7.1
 and 7.3 from the `[linux]` fork, whose 7.3 sources also serve stock 7.3 kernels), `limina-agent`
 0.6.3 and `limina-agent-session` 0.1.6; its `manifest.txt` lists the exact contents and
 hashes:
 
-- **F45: `payload/limina-guest-tools-f45-r56.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
+- **F45: `payload/limina-guest-tools-f45-r57.tar.zst`**, `limina-kernel-16k-7.3.6-1.fc45`
   (+ `-devel`, r51's RPMs), with GPU drivers that import a two-plane decode target.
-  Applied to the four F45 enhanced images (`.bak-pre-r56.raw` CoW backups). Its GPU drivers are
-  r55's, which `metal.test` has alone. The DKMS version is the limina commit the module was packaged at, so it
+  Applied to the four F45 enhanced images (`.bak-pre-r57.raw` CoW backups). `metal.test` has
+  its GPU drivers alone. The DKMS version is the limina commit the module was packaged at, so it
   moves with every payload whose drivers are repackaged even when the module sources do not, and
   each guest rebuilds it.
 

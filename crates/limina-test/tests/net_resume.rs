@@ -6,6 +6,9 @@
 //! within seconds, not after its own timeout. A connection to the Mac itself went through no NAT;
 //! on vmnet it is still there, and must stay.
 //!
+//! The Mac's name server on vmnet ignores what it is asked in the first seconds after the guest is
+//! back, so the worker repeats a lookup for it: one asked once, right at the wake, is answered.
+//!
 //! The guest holds an idle connection to an SSH server on the Internet, which waits two minutes for
 //! a client that says nothing, and one to a listener in this process.
 //!
@@ -20,10 +23,28 @@ use limina_test::{Boot, Guest, GuestConfig, test_mac};
 /// Opens the connections, waits for the wake (the wall clock runs ahead of the monotonic one across
 /// a suspend), then says what became of them.
 const PROBE: &str = r#"
-import select, socket, subprocess, sys, time
+import select, socket, subprocess, sys, threading, time
 far = socket.create_connection(("github.com", 22), 20)
 far.recv(200)
 near = None
+def lookup(server):
+    query = bytes.fromhex("4c4d01000001000000000000") + b"\7example\3com\0\0\1\0\1"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(10)
+    while True:
+        try:
+            s.sendto(query, (server, 53))
+            break
+        except OSError:
+            time.sleep(0.02)
+    asked = time.monotonic()
+    try:
+        ok = s.recv(2048)[:2] == query[:2]
+        said = "answered" if ok else "garbled"
+    except OSError:
+        said = "silent"
+    print("lookup: %s, asked %.2f s after the wake, waited %.2f s"
+          % (said, asked - woke, time.monotonic() - asked), flush=True)
 if len(sys.argv) > 1:
     via = subprocess.check_output(["ip", "route", "show", "default"], text=True).split()[2]
     near = socket.create_connection((via, int(sys.argv[1])), 20)
@@ -33,6 +54,9 @@ while time.time() - time.monotonic() - ahead < 1:
     if select.select([far], [], [], 0.1)[0]:
         sys.exit("the far end closed before the suspend")
 woke = time.monotonic()
+asking = threading.Thread(target=lookup, args=(via,)) if near else None
+if asking:
+    asking.start()
 if not select.select([far], [], [], 25)[0]:
     print("far: silent")
 else:
@@ -42,6 +66,7 @@ else:
         print("far: reset")
 print("after", round(time.monotonic() - woke, 1))
 if near:
+    asking.join()
     # Past the last question the worker asks.
     time.sleep(10)
     near.settimeout(10)
@@ -175,6 +200,10 @@ fn resume(name: &str, nic: fn(GuestConfig) -> GuestConfig, near: bool) {
         "the guest was not told its connection is gone:\n{said}\n{log}"
     );
     if near {
+        assert!(
+            said.contains("lookup: answered"),
+            "a lookup asked right after the wake was lost:\n{said}\n{log}"
+        );
         assert!(
             said.contains("near: still here?"),
             "the connection to the Mac did not outlive the resume:\n{said}\n{log}"

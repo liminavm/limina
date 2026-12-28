@@ -20,12 +20,12 @@ re-derives the commit counts.
 | series | commits | base | tracker |
 |---|---|---|---|
 | linux | 3 | `v7.3.5` (`gregkh/linux` stable mirror) | lore.kernel.org |
-| kosmickrisp (host KK, `limina-kk`) | 143 | mesa main `3be3a5b0` | gitlab.fd.o (Anubis) |
-| kosmickrisp-guest (`metal-native-context`; KK bridge + guest venus/virgl/zink fixes) | 28 | `limina-kk` pin `d847212e` | gitlab.fd.o (Anubis) |
+| kosmickrisp (host KK, `limina-kk`) | 144 | mesa main `c2ebefca` | gitlab.fd.o (Anubis) |
+| kosmickrisp-guest (`metal-native-context`; KK bridge + guest venus/virgl/zink fixes) | 30 | `limina-kk` pin `a3b19917` | gitlab.fd.o (Anubis) |
 | imago | 1 | `478898b` (0.2.6+18) | gitlab.com |
 | mutter | RETIRED | — | series removed 2026-08-03 (own compositor) |
 | virglrenderer (C; pinned by virglrs) | 181 C-tree (616 with the Rust rewrite) | upstream main `aafa9bd2` | gitlab.fd.o (Anubis) |
-| libkrun | 355 | `35010041` (2.0.0) | github.com/libkrun/libkrun |
+| libkrun | 366 | `04d1f052` (2.0.0 + 4) | github.com/libkrun/libkrun |
 | mlx | 2 | `ml-explore/mlx` main `dc5ea6e` | github.com/ml-explore/mlx |
 | **total** | **713** | | |
 

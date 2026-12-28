@@ -28,8 +28,8 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "3237b9f4223af06e89c4ec00553af76b8dbd5089"
-base = "35010041be248e17d662730b1869d249151918e2"
+rev = "638d4f0cee1fe850aca320600359d34c8525cb87"
+base = "04d1f05277f7f14d3f2f1a9bcc8c85df5458e374"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
 # Vendored like any tree; scripts/build-firmware.sh builds it natively into target/firmware/.
@@ -53,8 +53,8 @@ base = "478898bc9e6f489cd33f6a5104025a1e2f23b1fc"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "limina-kk"
-rev = "372ef9d95e5fd3de18db61c2330b50d564fc85c7"
-base = "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
+rev = "a3b199179070f625e053b0b3ad7050066481b6bd"
+base = "c2ebefca4442424139ee59c81d806b2be3d48db9"
 tree = "/Volumes/mesa-cs/mesa"
 
 # limina's guest GPU drivers (the vendor build, -Dlimina-vendor=true): KosmicKrisp on the
@@ -66,8 +66,8 @@ tree = "/Volumes/mesa-cs/mesa"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "metal-native-context"
-rev = "4a4da788ea42230edda99a42d301f863e37d9824"
-base = "d847212e97b4c07923d9e54c4240db826636555d"
+rev = "8aa6870253516948687d6c112681278ca778dee4"
+base = "a3b199179070f625e053b0b3ad7050066481b6bd"
 tree = "/Volumes/mesa-cs/mesa-metal-guest"
 
 # The host GPU renderer, consumed by rutabaga as a Rust crate — nothing here is loaded at

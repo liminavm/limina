@@ -337,6 +337,14 @@ one outside it is dropped by the guest's firewall. The guest hears within 0.2 s 
 own addresses and vmnet's subnet are left alone; everything netd carried is ended, the SSH forward's
 connections included.
 
+The same wrapper repeats lookups (`crates/limina-vmm/src/krun/lookups.rs`). vmnet's bridge goes when the
+last guest on it is suspended, and once a resume brings it back the Mac's name server at the gateway
+ignores what it is asked for 1.1–2.2 s (measured 2026-12-26; with another guest keeping the bridge up
+it loses nothing). systemd-resolved asks again after 5 s. For 4 s from the guest's first frame the
+worker keeps what the guest asks the gateway, and sends each question again every 250 ms, for up to
+5 s, until its answer passes. A server beyond the subnet, netd's own, and lookups over TCP or IPv6 are
+left alone.
+
 Not covered: a guest that resumes with another address, since nothing sent to the old one reaches its
 sockets, and a move between vmnet and netd or onto a fresh interface (§3.4, §3.5), which cuts
 connections the same way.
