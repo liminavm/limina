@@ -434,8 +434,9 @@ disc swapped while mounted leaves the guest with what it cached, so unmount firs
 
 **C15. Starting from the CD-ROM.** Needs a machine with a system installed on its disk and a
 bootable arm64 ISO in a CD-ROM drive. Started as it is, it boots the installed system. Stopped,
-Disks: tick **Start from the CD-ROM next time** (greyed without a drive). Save stays greyed, as
-its note says: the bundle already holds `boot-cdrom.next`. Start: the ISO's loader comes up (its menu, not the installed system),
+Disks: tick **Start from the CD-ROM next time** (greyed without a drive). Save stays greyed and
+the line beside it reads "<name> will start from the CD-ROM next time. Nothing to save.": the
+bundle already holds `boot-cdrom.next`. Unticked, the line is the usual one again. Start: the ISO's loader comes up (its menu, not the installed system),
 `logs/supervisor.log` says `this boot tries the CD-ROM before the installed system`, and the
 file is gone; reopened, the box is clear. Shut down and start again: the installed system.
 `limina start <name> --boot-cdrom` does the same for one start.

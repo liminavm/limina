@@ -1100,22 +1100,14 @@ impl SettingsWindow {
                     status.setTextColor(Some(&NSColor::systemRedColor()));
                 }
                 None => {
-                    let growing = !self.grows().is_empty();
-                    let text = match (armed, growing) {
-                        (true, true) => {
-                            "The TPM is reset and the disks grown when you save. Changes apply \
-                             the next time the VM starts."
-                        }
-                        (true, false) => {
-                            "The TPM is reset when you save. Changes apply the next time the VM \
-                             starts."
-                        }
-                        (false, true) => {
-                            "The disks are grown when you save. Changes apply the next time the \
-                             VM starts."
-                        }
-                        (false, false) => "Changes apply the next time the VM starts.",
-                    };
+                    let text = status_note(
+                        &name,
+                        armed,
+                        !self.grows().is_empty(),
+                        dirty,
+                        iv.bundle.boot_cdrom_next().exists(),
+                    );
+                    let text = text.as_str();
                     status.setStringValue(&NSString::from_str(text));
                     status.setTextColor(Some(&NSColor::secondaryLabelColor()));
                 }
@@ -2504,6 +2496,32 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
+/// The line beside Save while nothing is wrong: what saving will do, and, with `boot_cdrom`, that
+/// the next start is from the CD-ROM. That request is recorded when ticked, so with no edits
+/// (`dirty`) the line says there is nothing to save, which a greyed Save alone does not.
+fn status_note(name: &str, armed: bool, growing: bool, dirty: bool, boot_cdrom: bool) -> String {
+    let saving = match (armed, growing) {
+        (true, true) => {
+            "The TPM is reset and the disks grown when you save. Changes apply the next time the \
+             VM starts."
+        }
+        (true, false) => {
+            "The TPM is reset when you save. Changes apply the next time the VM starts."
+        }
+        (false, true) => {
+            "The disks are grown when you save. Changes apply the next time the VM starts."
+        }
+        (false, false) => "Changes apply the next time the VM starts.",
+    };
+    match (boot_cdrom, dirty || armed || growing) {
+        (false, _) => saving.to_string(),
+        (true, false) => {
+            format!("{name} will start from the CD-ROM next time. Nothing to save.")
+        }
+        (true, true) => format!("{name} will start from the CD-ROM next time. {saving}"),
+    }
+}
+
 /// Why the settings of a machine that is up cannot be changed, and what to do about it. `dirty`:
 /// there are changes waiting in the window.
 fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
@@ -2533,6 +2551,24 @@ fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_line_says_a_cdrom_start_is_recorded_and_needs_no_save() {
+        let plain = "Changes apply the next time the VM starts.";
+        assert_eq!(status_note("debian", false, false, false, false), plain);
+        assert_eq!(status_note("debian", false, false, true, false), plain);
+        assert_eq!(
+            status_note("debian", false, false, false, true),
+            "debian will start from the CD-ROM next time. Nothing to save."
+        );
+        // With edits waiting there is something to save, and the line still says both.
+        let both = status_note("debian", false, true, true, true);
+        assert!(both.starts_with("debian will start from the CD-ROM next time. "));
+        assert!(both.ends_with(
+            "The disks are grown when you save. Changes apply the next time the VM starts."
+        ));
+        assert!(!both.contains("Nothing to save"));
+    }
 
     #[test]
     fn the_lock_note_says_what_the_machine_is_doing() {
