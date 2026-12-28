@@ -42,7 +42,9 @@ What is built says so; the rest are plans.
   Planned: limina reading and editing the store offline (host-set `BootOrder`,
   factory reset).
 - **Boot policy from the host.** Built: the VMM can ask for the text console and the loader's menu
-  (`libkrun,boot-menu`). Planned: boot order, one-shot boot and boot-to-recovery set by the host,
+  (`libkrun,boot-menu`), and for the disc ahead of the installed system's boot options, once
+  (`libkrun,boot-disc`: `limina start --boot-cdrom`, or Settings ▸ Disks). Planned: boot order
+  and boot-to-recovery set by the host,
   and boot progress and failures reported to it (an unreadable ESP as an error the UI shows).
 - **Display from the first frame.** Built: Cardea draws our logo, or a per-VM one, from the start.
   Planned: reading the host EDID and driving every head at native resolution and scale, to end the

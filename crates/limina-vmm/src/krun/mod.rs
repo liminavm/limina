@@ -364,6 +364,7 @@ fn build_resources(
     }));
     vmr.efi_vars = spec.efi_vars.clone();
     vmr.boot_menu = spec.boot_menu;
+    vmr.boot_disc = spec.boot_disc;
     if let Some(path) = &spec.boot_logo {
         vmr.boot_logo = Some(
             std::fs::read(path).with_context(|| format!("reading boot logo {}", path.display()))?,
@@ -1706,6 +1707,7 @@ mod tests {
             efi_vars: None,
             boot_logo: None,
             boot_menu: false,
+            boot_disc: false,
             acpi: false,
             acpi_spcr: false,
             extra_bootargs: None,

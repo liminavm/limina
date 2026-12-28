@@ -342,6 +342,11 @@ struct Cli {
     #[arg(long, conflicts_with = "kernel")]
     boot_menu: bool,
 
+    /// Ask the firmware to boot from a read-only disk (a CD-ROM) ahead of the boot options an
+    /// installed system left, this boot only. **EFI boot only.**
+    #[arg(long, conflicts_with = "kernel")]
+    boot_cdrom: bool,
+
     /// Describe the machine to the OS with ACPI tables instead of a device tree: libkrun writes
     /// them, and the firmware installs them and withholds the tree (docs/design/
     /// firmware-and-acpi.md). **EFI boot only**, since an arm64 OS finds ACPI only through a
@@ -1041,6 +1046,7 @@ fn run(cli: Cli) -> Result<()> {
         efi_vars: cli.efi_vars.clone(),
         boot_logo: cli.boot_logo.clone(),
         boot_menu: cli.boot_menu,
+        boot_disc: cli.boot_cdrom,
         acpi: cli.acpi,
         acpi_spcr: cli.acpi_spcr,
         extra_bootargs: cli.extra_bootargs.clone(),

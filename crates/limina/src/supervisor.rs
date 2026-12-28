@@ -217,6 +217,25 @@ pub fn suspend_requested_externally() -> bool {
 /// failed start never inherits it, and a resume, which runs no firmware, drops it.
 pub static BOOT_MENU: AtomicBool = AtomicBool::new(false);
 
+/// The next worker that runs the firmware asks it to boot from the CD-ROM ahead of the installed
+/// system (`--boot-cdrom`). One boot only, as [`BOOT_MENU`], with one difference: asked through
+/// the bundle's marker ([`boot_cdrom_from`]), it waits out a resume, which runs no firmware, and
+/// is taken by the next start that does.
+pub static BOOT_CDROM: AtomicBool = AtomicBool::new(false);
+
+/// The marker a bundle's request to boot from the CD-ROM was read from, removed once a boot
+/// took it.
+static BOOT_CDROM_MARKER: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+
+/// Ask the next cold boot for the CD-ROM because `marker` exists (Settings wrote it).
+pub fn boot_cdrom_from(marker: std::path::PathBuf) {
+    if marker.exists() {
+        BOOT_CDROM.store(true, Ordering::SeqCst);
+        *BOOT_CDROM_MARKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(marker);
+    }
+}
+
 /// Set by [`request_reset`]; observed by [`monitor`], which kills the worker and reports the exit
 /// as a guest reboot, so the relaunch loop that already handles a guest's own `reboot` (the
 /// headless [`run`] and the windowed session alike) cold-boots a fresh worker behind the same
@@ -797,6 +816,29 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             log::info!("no boot menu: this start resumes a suspended guest, so no firmware runs");
         } else {
             args.push("--boot-menu".into());
+        }
+    }
+    if BOOT_CDROM.swap(false, Ordering::SeqCst) {
+        let marker = BOOT_CDROM_MARKER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if resumed {
+            log::info!(
+                "not booting from the CD-ROM: this start resumes a suspended guest, so no \
+                 firmware runs{}",
+                if marker.is_some() {
+                    "; the next start that boots will"
+                } else {
+                    ""
+                }
+            );
+        } else {
+            log::info!("this boot tries the CD-ROM before the installed system");
+            args.push("--boot-cdrom".into());
+            if let Some(marker) = marker {
+                let _ = std::fs::remove_file(marker);
+            }
         }
     }
     let record = lock_run().taken.as_ref().and_then(|f| f.record().cloned());
@@ -1409,6 +1451,21 @@ fn report_exit(status: ExitStatus) -> i32 {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a_bundles_marker_asks_the_next_boot_for_the_cdrom_only_while_it_exists() {
+        let dir = std::env::temp_dir().join(format!("limina-bootcd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("boot-cdrom.next");
+        boot_cdrom_from(marker.clone());
+        assert!(!BOOT_CDROM.load(Ordering::SeqCst), "asked with no marker");
+        std::fs::write(&marker, "").unwrap();
+        boot_cdrom_from(marker.clone());
+        assert!(BOOT_CDROM.swap(false, Ordering::SeqCst));
+        let kept = BOOT_CDROM_MARKER.lock().unwrap().take();
+        assert_eq!(kept, Some(marker));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_fresh_worker_binds_the_forward_where_it_is_now() {

@@ -85,6 +85,11 @@ struct Cli {
     #[arg(long, conflicts_with = "kernel")]
     boot_menu: bool,
 
+    /// Boot from the CD-ROM this once, ahead of the system installed on the disk (which
+    /// otherwise always wins). A reboot goes back to the disk. Needs a `--cdrom`.
+    #[arg(long, conflicts_with = "kernel", requires = "cdrom")]
+    boot_cdrom: bool,
+
     /// Raw aarch64 kernel Image for direct kernel boot (the fast L1 path).
     #[arg(long)]
     kernel: Option<PathBuf>,
@@ -911,6 +916,9 @@ struct StartOverrides {
     /// Open on the firmware's console and show the loader's boot menu, for this boot only.
     #[arg(long)]
     boot_menu: bool,
+    /// Boot from the VM's CD-ROM this once, ahead of the system installed on its disk.
+    #[arg(long)]
+    boot_cdrom: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1193,6 +1201,14 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     supervisor::set_held(&cfg_with_overrides(&cfg, &args.overrides));
     vmlib::runtime::write_pidfile(&bundle)?;
     runtime_ctl::keep_history(bundle.usage_history());
+    anyhow::ensure!(
+        !(args.overrides.boot_cdrom && cfg.cdroms.is_empty()),
+        "{} has no CD-ROM drive to boot from: add one in its Settings",
+        bundle.dir_name()
+    );
+    if !cfg.cdroms.is_empty() {
+        supervisor::boot_cdrom_from(bundle.boot_cdrom_next());
+    }
     std::mem::forget(lock);
     run_vm(cli)
 }
@@ -1917,6 +1933,7 @@ fn cli_from_definition(
         snapshot_file: Some(snapshot_bin),
         discard_suspend: ov.discard_suspend,
         boot_menu: ov.boot_menu,
+        boot_cdrom: ov.boot_cdrom,
         suspend_state_file: Some(state_toml),
         on_window_close: cfg.display.on_window_close,
         virtio_console: None,
@@ -2196,6 +2213,9 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         .map(window::bootlogo::load)
         .transpose()?;
     supervisor::BOOT_MENU.store(cli.boot_menu, std::sync::atomic::Ordering::SeqCst);
+    if cli.boot_cdrom {
+        supervisor::BOOT_CDROM.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     // Boot source. clap guarantees firmware and kernel don't both appear; we resolve the
     // rest: an explicit --firmware is honored, and a windowed boot with neither given
     // defaults to the GOP firmware so EFI/GRUB/early-kernel render in the window (M2.5

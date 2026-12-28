@@ -133,6 +133,7 @@ struct Controls {
     cdrom_list: Retained<NSStackView>,
     cdrom_add: Retained<NSButton>,
     cdrom_lock: Retained<NSTextField>,
+    boot_cdrom: Retained<NSButton>,
 }
 
 /// What the controls were built from, needed to read them back.
@@ -330,6 +331,27 @@ define_class!(
                 }
             }
             self.added_changed();
+        }
+
+        // Acts at once, with or without unsaved edits: it is a request to the next start, kept
+        // beside `vm.toml`, not in it.
+        #[unsafe(method(bootCdromClicked:))]
+        fn boot_cdrom_clicked(&self, sender: &AnyObject) {
+            // SAFETY: only the checkbox sends this action, and `state` is an NSButton property.
+            let state: NSInteger = unsafe { msg_send![sender, state] };
+            let marker = self.ivars().bundle.boot_cdrom_next();
+            let done = if state == NSControlStateValueOn {
+                std::fs::write(&marker, "").map_err(|e| e.to_string())
+            } else {
+                match std::fs::remove_file(&marker) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                    _ => Ok(()),
+                }
+            };
+            if let Err(e) = done {
+                alert(self.mtm(), "Could not note that for the next start", &e);
+            }
+            self.update();
         }
 
         #[unsafe(method(cdromEjectClicked:))]
@@ -1039,6 +1061,14 @@ impl SettingsWindow {
                 b.setToolTip(tip.as_deref());
             }
             c.cdrom_lock.setHidden(!suspended);
+            // By the drives the definition has, which are the ones the next start gets.
+            c.boot_cdrom.setEnabled(!o.cfg.cdroms.is_empty());
+            c.boot_cdrom
+                .setState(if iv.bundle.boot_cdrom_next().exists() {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
         }
 
         let name = self
@@ -2005,6 +2035,26 @@ impl<'a> SectionBuilder<'a> {
             Some(&cdrom_lock),
         );
 
+        // Not a setting: it is asked of the next start and gone once that start took it.
+        // SAFETY: standard checkbox constructor and target/action wiring.
+        let boot_cdrom = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Start from the CD-ROM next time"),
+                Some(self.owner.as_ref()),
+                Some(sel!(bootCdromClicked:)),
+                mtm,
+            )
+        };
+        self.row(
+            &pages[DISKS],
+            "",
+            &[&boot_cdrom],
+            "A system installed on the disk otherwise always starts first, and the CD-ROM is \
+             only reached when the disk has nothing to start. Applies to the next start that \
+             is not a resume, once.",
+            None,
+        );
+
         // Security.
         let tpm = self.checkbox("Enabled", form.tpm);
         tpm.setToolTip(Some(&NSString::from_str(
@@ -2137,6 +2187,7 @@ impl<'a> SectionBuilder<'a> {
             cdrom_list,
             cdrom_add,
             cdrom_lock,
+            boot_cdrom,
         };
         (views, controls)
     }

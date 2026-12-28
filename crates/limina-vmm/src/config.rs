@@ -348,6 +348,8 @@ pub struct VmSpec {
     pub boot_logo: Option<PathBuf>,
     /// Ask the firmware for its console and the loader's boot menu (firmware boots only).
     pub boot_menu: bool,
+    /// Ask the firmware to try its read-only disks' loaders first (firmware boots only).
+    pub boot_disc: bool,
     /// Describe the machine to the OS with ACPI instead of a device tree. See `--acpi`.
     pub acpi: bool,
     /// Name the serial port in an ACPI SPCR, making it the OS's only console. See `--acpi-spcr`.
