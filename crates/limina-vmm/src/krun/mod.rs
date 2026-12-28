@@ -15,6 +15,7 @@ mod connections;
 mod console;
 mod display_update;
 mod lease;
+mod lookups;
 pub(crate) mod metal_ext;
 mod netd;
 mod switch;
