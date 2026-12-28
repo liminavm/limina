@@ -2,13 +2,13 @@
 // Copyright © 2026 Gustavo Noronha Silva
 
 //! A VM's Settings window: a sidebar of sections (General, Processors & Memory, Display,
-//! Network, Security, Advanced) and, beside it, the selected section's settings, each with its
+//! Network, Disks, Security, Advanced) and, beside it, the selected section's settings, each with its
 //! explanation written out underneath rather than behind a "?".
 //!
 //! One window per VM, opened from the control center and kept by it (the center holds the
 //! only strong reference; AppKit's delegate and data-source links are weak). Nothing is written
 //! until Save, Save checks the values the way the CLI does, every change applies the next time
-//! the VM starts, and a TPM reset is only carried out by the Save that follows it. While the VM runs the window shows
+//! the VM starts, and a TPM reset or a disk grown is only carried out by the Save that follows it. While the VM runs the window shows
 //! the settings but does not let them change; the center tells it when that flips
 //! ([`SettingsWindow::set_state`]).
 //!
@@ -16,6 +16,7 @@
 //! have written when the window opened, so there is no per-control bookkeeping to forget.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -24,9 +25,9 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSBackingStoreType, NSBox,
     NSBoxType, NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
     NSControlTextEditingDelegate, NSFont, NSImage, NSImageView, NSLayoutAttribute,
-    NSLayoutConstraint, NSPopUpButton, NSScrollView, NSStackView, NSStackViewGravity,
-    NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
+    NSLayoutConstraint, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView,
+    NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField, NSTextFieldDelegate,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -35,13 +36,13 @@ use objc2_foundation::{
 };
 
 use super::model::VmRow;
-use super::settings::{self as s, Caps, Form, NicChoice};
+use super::settings::{self as s, Caps, DiskView, Form, NewDisk, NicChoice};
 use crate::vmlib::bundle::VmBundle;
 use crate::vmlib::runtime::MachineState;
 use crate::vmlib::schema::{DisplayResolution, VmConfig};
 
 /// The sidebar's sections: title, SF symbol, and the line under the section's title.
-const SECTIONS: [(&str, &str, &str); 6] = [
+const SECTIONS: [(&str, &str, &str); 7] = [
     ("General", "gearshape", "What this VM is called."),
     (
         "Processors & Memory",
@@ -58,6 +59,11 @@ const SECTIONS: [(&str, &str, &str); 6] = [
         "network",
         "How the guest reaches the network, and how you reach it.",
     ),
+    (
+        "Disks",
+        "internaldrive",
+        "The VM's disks and CD-ROM drives.",
+    ),
     ("Security", "lock.shield", "The VM's virtual TPM."),
     (
         "Advanced",
@@ -69,8 +75,9 @@ const GENERAL: usize = 0;
 const PROCESSORS: usize = 1;
 const DISPLAY: usize = 2;
 const NETWORK: usize = 3;
-const SECURITY: usize = 4;
-const ADVANCED: usize = 5;
+const DISKS: usize = 4;
+const SECURITY: usize = 5;
+const ADVANCED: usize = 6;
 
 const SIDEBAR_W: f64 = 200.0;
 const LABEL_W: f64 = 130.0;
@@ -111,6 +118,22 @@ struct Controls {
     nested_lock: Retained<NSTextField>,
     short_steps_lock: Retained<NSTextField>,
     display_lock: Retained<NSTextField>,
+    /// Each disk's size, in `vm.toml` order, and the note that locks it.
+    disk_sizes: Vec<Retained<NSTextField>>,
+    disk_locks: Vec<Retained<NSTextField>>,
+    /// Detach/Keep for each disk but the first, and the note a detached one shows.
+    disk_detach: Vec<Option<Retained<NSButton>>>,
+    disk_detached_notes: Vec<Retained<NSTextField>>,
+    /// Holds one row per disk to be attached, rebuilt as they are added and removed.
+    added_list: Retained<NSStackView>,
+    disk_attach: Retained<NSButton>,
+    disk_new: Retained<NSButton>,
+    disk_attach_lock: Retained<NSTextField>,
+    /// Holds one row per CD-ROM drive, rebuilt as they are attached and ejected.
+    cdrom_list: Retained<NSStackView>,
+    cdrom_add: Retained<NSButton>,
+    cdrom_lock: Retained<NSTextField>,
+    boot_cdrom: Retained<NSButton>,
 }
 
 /// What the controls were built from, needed to read them back.
@@ -123,6 +146,8 @@ struct Opened {
     cpu_values: Vec<u8>,
     /// The VM had a saved TPM state to reset.
     tpm_has_state: bool,
+    /// The VM's disks as they were when the window opened.
+    disks: Vec<DiskView>,
 }
 
 pub struct SettingsIvars {
@@ -142,6 +167,15 @@ pub struct SettingsIvars {
     revert: RefCell<Option<Retained<NSButton>>>,
     state: Cell<MachineState>,
     tpm_reset_armed: Cell<bool>,
+    /// The CD-ROM images as they will be saved, as `vm.toml` writes them.
+    cdroms: RefCell<Vec<PathBuf>>,
+    /// The Choose…/Eject buttons of the CD-ROM rows, enabled with the VM's state.
+    cdrom_buttons: RefCell<Vec<Retained<NSButton>>>,
+    /// The VM's disks Save takes out of `vm.toml`, by place, and those it adds.
+    detached: RefCell<Vec<bool>>,
+    added: RefCell<Vec<NewDisk>>,
+    /// The Remove buttons of the rows of disks to be added.
+    added_buttons: RefCell<Vec<Retained<NSButton>>>,
     selected: Cell<usize>,
     /// The window was closed; the center drops this controller on its next refresh.
     closed: Cell<bool>,
@@ -236,6 +270,107 @@ define_class!(
         fn reset_tpm_clicked(&self, _sender: &AnyObject) {
             self.arm_tpm_reset();
         }
+
+        #[unsafe(method(cdromAddClicked:))]
+        fn cdrom_add_clicked(&self, _sender: &AnyObject) {
+            if let Some(path) = self.pick_cdrom_image(None) {
+                self.ivars().cdroms.borrow_mut().push(path);
+                self.cdroms_changed();
+            }
+        }
+
+        // The button's tag is the drive's place in the list.
+        #[unsafe(method(cdromChooseClicked:))]
+        fn cdrom_choose_clicked(&self, sender: &AnyObject) {
+            // SAFETY: only NSButtons send this action, and `tag` is an NSControl property.
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            let Ok(i) = usize::try_from(tag) else { return };
+            if let Some(pid) = self.running_pid() {
+                self.change_disc_now(pid, i, true);
+                return;
+            }
+            if let Some(path) = self.pick_cdrom_image(Some(i))
+                && let Some(slot) = self.ivars().cdroms.borrow_mut().get_mut(i)
+            {
+                *slot = path;
+            }
+            self.cdroms_changed();
+        }
+
+        // Detach, or Keep once detached: the tag is the disk's place.
+        #[unsafe(method(diskDetachClicked:))]
+        fn disk_detach_clicked(&self, sender: &AnyObject) {
+            // SAFETY: only NSButtons send this action, and `tag` is an NSControl property.
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            let Ok(i) = usize::try_from(tag) else { return };
+            if let Some(d) = self.ivars().detached.borrow_mut().get_mut(i) {
+                *d = !*d;
+            }
+            self.update();
+        }
+
+        #[unsafe(method(diskAttachClicked:))]
+        fn disk_attach_clicked(&self, _sender: &AnyObject) {
+            self.attach_existing_disk();
+        }
+
+        #[unsafe(method(diskNewClicked:))]
+        fn disk_new_clicked(&self, _sender: &AnyObject) {
+            self.add_blank_disk();
+        }
+
+        #[unsafe(method(diskRemoveClicked:))]
+        fn disk_remove_clicked(&self, sender: &AnyObject) {
+            // SAFETY: as for Detach.
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            let Ok(i) = usize::try_from(tag) else { return };
+            {
+                let mut added = self.ivars().added.borrow_mut();
+                if i < added.len() {
+                    added.remove(i);
+                }
+            }
+            self.added_changed();
+        }
+
+        // Acts at once, with or without unsaved edits: it is a request to the next start, kept
+        // beside `vm.toml`, not in it.
+        #[unsafe(method(bootCdromClicked:))]
+        fn boot_cdrom_clicked(&self, sender: &AnyObject) {
+            // SAFETY: only the checkbox sends this action, and `state` is an NSButton property.
+            let state: NSInteger = unsafe { msg_send![sender, state] };
+            let marker = self.ivars().bundle.boot_cdrom_next();
+            let done = if state == NSControlStateValueOn {
+                std::fs::write(&marker, "").map_err(|e| e.to_string())
+            } else {
+                match std::fs::remove_file(&marker) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                    _ => Ok(()),
+                }
+            };
+            if let Err(e) = done {
+                alert(self.mtm(), "Could not note that for the next start", &e);
+            }
+            self.update();
+        }
+
+        #[unsafe(method(cdromEjectClicked:))]
+        fn cdrom_eject_clicked(&self, sender: &AnyObject) {
+            // SAFETY: as for Choose….
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            let Ok(i) = usize::try_from(tag) else { return };
+            if let Some(pid) = self.running_pid() {
+                self.change_disc_now(pid, i, false);
+                return;
+            }
+            {
+                let mut cdroms = self.ivars().cdroms.borrow_mut();
+                if i < cdroms.len() {
+                    cdroms.remove(i);
+                }
+            }
+            self.cdroms_changed();
+        }
     }
 );
 
@@ -259,6 +394,11 @@ impl SettingsWindow {
             revert: RefCell::new(None),
             state: Cell::new(row.state),
             tpm_reset_armed: Cell::new(false),
+            cdroms: RefCell::new(Vec::new()),
+            cdrom_buttons: RefCell::new(Vec::new()),
+            detached: RefCell::new(Vec::new()),
+            added: RefCell::new(Vec::new()),
+            added_buttons: RefCell::new(Vec::new()),
             selected: Cell::new(PROCESSORS),
             closed: Cell::new(false),
         });
@@ -364,6 +504,18 @@ impl SettingsWindow {
                 } else {
                     NSControlStateValueOff
                 });
+            for (field, disk) in c.disk_sizes.iter().zip(&o.disks) {
+                field.setStringValue(&NSString::from_str(&disk.size_text()));
+            }
+        }
+        if suspended && let Some(o) = iv.opened.borrow().as_ref() {
+            *iv.cdroms.borrow_mut() = o.cfg.cdroms.iter().map(|c| c.path.clone()).collect();
+        }
+        if suspended {
+            iv.detached.borrow_mut().iter_mut().for_each(|d| *d = false);
+            iv.added.borrow_mut().clear();
+            self.rebuild_cdroms();
+            self.rebuild_added();
         }
         if self.is_dirty() {
             self.update();
@@ -615,11 +767,15 @@ impl SettingsWindow {
         let max_cpus = s::host_cpus().max(cfg.hardware.cpus).max(1);
         let cpu_values: Vec<u8> = (1..=max_cpus).collect();
         let tpm_has_state = iv.bundle.tpm_state().exists();
+        let disks = DiskView::of(&iv.bundle, &cfg);
         let form = Form::from_config(&cfg, &nic_choices);
+        *iv.cdroms.borrow_mut() = form.cdroms.clone();
+        *iv.detached.borrow_mut() = vec![false; disks.len()];
+        iv.added.borrow_mut().clear();
 
         let mut built = SectionBuilder::new(self, mtm);
         let (sections, controls) =
-            built.build(&cfg, &form, &nic_choices, &resolutions, &cpu_values);
+            built.build(&cfg, &form, &nic_choices, &resolutions, &cpu_values, &disks);
 
         if let Some(pane) = iv.pane.borrow().as_ref() {
             for old in iv.sections.borrow().iter() {
@@ -648,7 +804,10 @@ impl SettingsWindow {
             resolutions,
             cpu_values,
             tpm_has_state,
+            disks,
         });
+        self.rebuild_cdroms();
+        self.rebuild_added();
         // The baseline is what Save would write from the controls as built, not the file as
         // read: a value the controls can only show approximately (an old edge-hold encoding)
         // then does not mark a window nobody touched as edited.
@@ -725,6 +884,14 @@ impl SettingsWindow {
             notch: s::notch_from_index(c.notch.indexOfSelectedItem()),
             edge_hold: s::hold_from_index(c.hold.indexOfSelectedItem(), current_hold),
             metal: c.metal.state() == NSControlStateValueOn,
+            cdroms: self.ivars().cdroms.borrow().clone(),
+            disk_sizes: c
+                .disk_sizes
+                .iter()
+                .map(|f| f.stringValue().to_string())
+                .collect(),
+            detached: self.ivars().detached.borrow().clone(),
+            added: self.ivars().added.borrow().clone(),
         })
     }
 
@@ -733,11 +900,29 @@ impl SettingsWindow {
         let form = self.read_form()?;
         let opened = self.ivars().opened.borrow();
         let o = opened.as_ref()?;
-        Some(form.apply(&o.cfg, self.caps_now()))
+        let caps = self.caps_now();
+        // A size that cannot be saved holds up Save like any other value.
+        Some(
+            form.apply(&o.cfg, caps)
+                .and_then(|cfg| form.grows(&o.disks, caps).map(|_| cfg))
+                .and_then(|cfg| s::attached_once(&self.ivars().bundle, &o.cfg, &cfg).map(|()| cfg)),
+        )
+    }
+
+    /// The disks Save grows, and to what.
+    fn grows(&self) -> Vec<(PathBuf, u64)> {
+        let Some(form) = self.read_form() else {
+            return Vec::new();
+        };
+        let opened = self.ivars().opened.borrow();
+        let Some(o) = opened.as_ref() else {
+            return Vec::new();
+        };
+        form.grows(&o.disks, self.caps_now()).unwrap_or_default()
     }
 
     fn is_dirty(&self) -> bool {
-        if self.ivars().tpm_reset_armed.get() {
+        if self.ivars().tpm_reset_armed.get() || !self.grows().is_empty() {
             return true;
         }
         let baseline = match self.ivars().opened.borrow().as_ref() {
@@ -833,6 +1018,57 @@ impl SettingsWindow {
             c.short_steps_lock
                 .setHidden(!suspended || !o.cfg.hardware.snd);
             c.display_lock.setHidden(!suspended);
+            let detached = iv.detached.borrow();
+            let gone = |i: usize| detached.get(i).copied().unwrap_or(false);
+            for (i, ((field, lock), disk)) in c
+                .disk_sizes
+                .iter()
+                .zip(&c.disk_locks)
+                .zip(&o.disks)
+                .enumerate()
+            {
+                field.setEnabled(may("disk.path") && disk.growable().is_ok() && !gone(i));
+                lock.setHidden(!suspended);
+            }
+            for (i, (button, note)) in c.disk_detach.iter().zip(&c.disk_detached_notes).enumerate()
+            {
+                note.setHidden(!gone(i));
+                if let Some(b) = button {
+                    b.setEnabled(may("disk.path"));
+                    b.setTitle(&NSString::from_str(if gone(i) { "Keep" } else { "Detach" }));
+                }
+            }
+            drop(detached);
+            let disks_free = may("disk.path");
+            c.disk_attach.setEnabled(disks_free);
+            c.disk_new.setEnabled(disks_free);
+            c.disk_attach_lock.setHidden(!suspended);
+            for b in iv.added_buttons.borrow().iter() {
+                b.setEnabled(disks_free);
+            }
+            let cdroms_free = may("cdrom.path");
+            c.cdrom_add.setEnabled(cdroms_free);
+            // A running VM's drives take another disc as they are (`crate::media`); with edits
+            // waiting, the rows are not the drives it has.
+            let swap_now = self.running_pid().is_some() && !dirty;
+            let tip = swap_now.then(|| {
+                NSString::from_str(
+                    "Changes the disc now, while the VM runs. Unmount it in the guest first.",
+                )
+            });
+            for b in iv.cdrom_buttons.borrow().iter() {
+                b.setEnabled(cdroms_free || swap_now);
+                b.setToolTip(tip.as_deref());
+            }
+            c.cdrom_lock.setHidden(!suspended);
+            // By the drives the definition has, which are the ones the next start gets.
+            c.boot_cdrom.setEnabled(!o.cfg.cdroms.is_empty());
+            c.boot_cdrom
+                .setState(if iv.bundle.boot_cdrom_next().exists() {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
         }
 
         let name = self
@@ -864,11 +1100,14 @@ impl SettingsWindow {
                     status.setTextColor(Some(&NSColor::systemRedColor()));
                 }
                 None => {
-                    let text = if armed {
-                        "The TPM is reset when you save. Changes apply the next time the VM starts."
-                    } else {
-                        "Changes apply the next time the VM starts."
-                    };
+                    let text = status_note(
+                        &name,
+                        armed,
+                        !self.grows().is_empty(),
+                        dirty,
+                        iv.bundle.boot_cdrom_next().exists(),
+                    );
+                    let text = text.as_str();
                     status.setStringValue(&NSString::from_str(text));
                     status.setTextColor(Some(&NSColor::secondaryLabelColor()));
                 }
@@ -931,7 +1170,16 @@ impl SettingsWindow {
         let Some(opened) = self.ivars().opened.borrow().as_ref().map(|o| o.cfg.clone()) else {
             return false;
         };
-        if let Err(e) = bundle.save_changes(&opened, &cfg) {
+        let grows = self.grows();
+        if !grows.is_empty() {
+            // Let go while asking: the alert can stay up, and the VM could not start under it.
+            drop(held);
+            if !confirm_grows(mtm, &grows) {
+                return false;
+            }
+            return self.save_and_grow(&opened, &cfg, &grows);
+        }
+        if let Err(e) = self.write_config(&opened, &cfg) {
             drop(held);
             alert(mtm, "Could not save the settings", &format!("{e:#}"));
             return false;
@@ -948,6 +1196,415 @@ impl SettingsWindow {
         }
         self.reload();
         true
+    }
+
+    /// Save once disks are to grow and that was confirmed, held stopped throughout: the disks
+    /// first, then the configuration, then a TPM reset. Growing is the step that can fail and
+    /// cannot be undone, so nothing else is written until every disk has grown.
+    fn save_and_grow(&self, opened: &VmConfig, cfg: &VmConfig, grows: &[(PathBuf, u64)]) -> bool {
+        let mtm = self.mtm();
+        let bundle = &self.ivars().bundle;
+        let held = match crate::vmlib::runtime::hold_stopped(bundle) {
+            Ok(held) => held,
+            Err(e) => {
+                alert(mtm, "Could not save the settings", &format!("{e:#}"));
+                return false;
+            }
+        };
+        if crate::vmlib::runtime::state_told(bundle, |_| Default::default()).is_up() {
+            drop(held);
+            alert(
+                mtm,
+                "These settings cannot be saved now",
+                &why_locked(&bundle.shown_name(), self.ivars().state.get(), true),
+            );
+            return false;
+        }
+        let outcome = s::grow_then_write(grows, crate::vmlib::disk_image::grow, || {
+            self.write_config(opened, cfg)
+        });
+        let reset = match outcome == s::GrowSave::Done && self.ivars().tpm_reset_armed.get() {
+            true => bundle.reset_tpm().map(drop),
+            false => Ok(()),
+        };
+        drop(held);
+        if let Some(problem) = outcome.problem() {
+            alert(mtm, "Could not save the settings", &problem);
+        }
+        if let Err(e) = reset {
+            alert(mtm, "Could not reset the TPM", &format!("{e:#}"));
+        }
+        // Re-read either way: a disk that grew before a failure shows its new size.
+        self.reload();
+        outcome == s::GrowSave::Done
+    }
+
+    /// Make the new blank disks, then write `vm.toml`; a disk made for a configuration that
+    /// could not be written is removed again, so nothing is left that no definition names.
+    fn write_config(&self, opened: &VmConfig, cfg: &VmConfig) -> anyhow::Result<()> {
+        let bundle = &self.ivars().bundle;
+        let made = match self.read_form() {
+            Some(form) => form.creations(bundle, self.caps_now()),
+            None => Vec::new(),
+        };
+        let mut done: Vec<PathBuf> = Vec::new();
+        let undo = |done: &[PathBuf]| {
+            for path in done {
+                let _ = std::fs::remove_file(path);
+            }
+        };
+        for (path, size) in &made {
+            if let Err(e) = crate::vmlib::disk_image::create_blank(path, *size) {
+                undo(&done);
+                return Err(e);
+            }
+            done.push(path.clone());
+        }
+        bundle
+            .save_changes(opened, cfg)
+            .inspect_err(|_| undo(&done))
+    }
+
+    /// Every image the VM will have attached after Save, as they are on this Mac: the disks it
+    /// keeps, the ones it adds, and its CD-ROMs but the one in drive `but_drive` (the drive
+    /// whose image is being chosen).
+    fn attached_images(&self, but_drive: Option<usize>) -> Vec<PathBuf> {
+        let iv = self.ivars();
+        let detached = iv.detached.borrow();
+        let mut out: Vec<PathBuf> = iv
+            .opened
+            .borrow()
+            .as_ref()
+            .map(|o| {
+                o.disks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !detached.get(*i).copied().unwrap_or(false))
+                    .map(|(_, d)| d.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.extend(
+            iv.added
+                .borrow()
+                .iter()
+                .map(|d| iv.bundle.resolve_path(d.path())),
+        );
+        out.extend(
+            iv.cdroms
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != but_drive)
+                .map(|(_, path)| iv.bundle.resolve_path(path)),
+        );
+        out
+    }
+
+    fn attach_existing_disk(&self) {
+        let mtm = self.mtm();
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setTitle(Some(&NSString::from_str("Choose a Disk Image")));
+        if panel.runModal() != NSModalResponseOK {
+            return;
+        }
+        let Some(path) = panel
+            .URL()
+            .and_then(|u| u.path())
+            .map(|p| PathBuf::from(p.to_string()))
+        else {
+            return;
+        };
+        match s::existing_disk(&path, &self.attached_images(None)) {
+            Ok(disk) => {
+                self.ivars().added.borrow_mut().push(disk);
+                self.added_changed();
+            }
+            Err(e) => alert(mtm, "This disk cannot be attached", &format!("{e:#}")),
+        }
+    }
+
+    fn add_blank_disk(&self) {
+        let mtm = self.mtm();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("New Disk"));
+        alert.setInformativeText(&NSString::from_str(
+            "How big the new disk is: \"32G\", \"64GiB\" or \"1T\". It is made in this VM's \
+             folder when you save, and takes room on this Mac only as the guest fills it. The guest \
+             sees it empty: partition and format it there before use.",
+        ));
+        alert.addButtonWithTitle(&NSString::from_str("Add"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let field = NSTextField::textFieldWithString(&NSString::from_str("32G"), mtm);
+        field.setFrame(rect(0.0, 0.0, 240.0, 24.0));
+        alert.setAccessoryView(Some(&field));
+        if alert.runModal() != NSAlertFirstButtonReturn {
+            return;
+        }
+        let typed = field.stringValue().to_string();
+        let size = match crate::vmlib::disk_image::parse_size(&typed) {
+            Ok(size) => crate::vmlib::disk_image::round_up_mib(size),
+            Err(_) => {
+                self::alert(
+                    mtm,
+                    "This is not a size",
+                    &format!(
+                        "{:?} is not a size. Use \"32G\", \"64GiB\" or \"1T\".",
+                        typed.trim()
+                    ),
+                );
+                return;
+            }
+        };
+        let iv = self.ivars();
+        // Every disk the definition names counts, its file there or not; so do the detached,
+        // which Keep can bring back.
+        let mut taken = self.attached_images(None);
+        if let Some(o) = iv.opened.borrow().as_ref() {
+            taken.extend(o.disks.iter().map(|d| d.path.clone()));
+        }
+        let path = s::blank_disk_path(&iv.bundle, &taken);
+        iv.added.borrow_mut().push(NewDisk::Blank { path, size });
+        self.added_changed();
+    }
+
+    fn added_changed(&self) {
+        self.rebuild_added();
+        self.update();
+    }
+
+    /// One row per disk Save attaches: what it is, and Remove.
+    fn rebuild_added(&self) {
+        let mtm = self.mtm();
+        let iv = self.ivars();
+        let controls = iv.controls.borrow();
+        let Some(c) = controls.as_ref() else {
+            return;
+        };
+        for view in c.added_list.views().iter() {
+            c.added_list.removeView(&view);
+        }
+        let builder = SectionBuilder::new(self, mtm);
+        let mut buttons = Vec::new();
+        let added = iv.added.borrow().clone();
+        for (i, disk) in added.iter().enumerate() {
+            let name = disk
+                .path()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| disk.path().display().to_string());
+            let image = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+            image.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+            image
+                .widthAnchor()
+                .constraintLessThanOrEqualToConstant(220.0)
+                .setActive(true);
+            let what = match disk {
+                NewDisk::Blank { size, .. } => {
+                    format!("new, {} — made when you save", human_bytes(*size))
+                }
+                NewDisk::Existing { path, format } => {
+                    // What the image is by its own bytes, which is how the worker opens it.
+                    match crate::vmlib::disk_image::inspect(path, *format) {
+                        Ok(i) if i.kind == crate::vmlib::disk_image::Kind::Qcow2 => {
+                            format!("qcow2, {}", human_bytes(i.len))
+                        }
+                        Ok(i) => human_bytes(i.len),
+                        Err(_) => String::new(),
+                    }
+                }
+            };
+            let note = small_label(mtm, &what);
+            // SAFETY: standard target/action wiring; the owner outlives its window's controls.
+            let remove = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str("Remove"),
+                    Some(self.as_ref()),
+                    Some(sel!(diskRemoveClicked:)),
+                    mtm,
+                )
+            };
+            remove.setTag(i as NSInteger);
+            buttons.push(remove.clone());
+            let shown = iv.bundle.resolve_path(disk.path()).display().to_string();
+            builder.row(
+                &c.added_list,
+                "New disk",
+                &[&image, &note, &remove],
+                &format!("{shown}. Attached when you save."),
+                None,
+            );
+        }
+        drop(controls);
+        *iv.added_buttons.borrow_mut() = buttons;
+    }
+
+    /// An image for a CD-ROM drive, from an open panel.
+    /// Ask for a CD-ROM image for drive `drive` (`None`: a new drive). One the VM already has
+    /// attached is refused here, since Save would not write it.
+    fn pick_cdrom_image(&self, drive: Option<usize>) -> Option<PathBuf> {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setTitle(Some(&NSString::from_str("Choose a CD-ROM Image")));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel
+            .URL()
+            .and_then(|u| u.path())
+            .map(|p| PathBuf::from(p.to_string()))?;
+        match s::cdrom_choice(&path, &self.attached_images(drive)) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                alert(
+                    self.mtm(),
+                    "This image cannot be attached",
+                    &format!("{e:#}"),
+                );
+                None
+            }
+        }
+    }
+
+    fn cdroms_changed(&self) {
+        self.rebuild_cdroms();
+        self.update();
+    }
+
+    /// The supervisor of the VM while it runs: not while it is suspended or shutting down.
+    fn running_pid(&self) -> Option<u32> {
+        match self.ivars().state.get() {
+            MachineState::Running { pid } => u32::try_from(pid).ok(),
+            _ => None,
+        }
+    }
+
+    /// Choose… or Eject on a running VM: change the disc in drive `i` now. A disc put in is also
+    /// the one the settings name from here on; an ejected one stays named, because the drive
+    /// stays in the machine until it is shut down.
+    fn change_disc_now(&self, pid: u32, i: usize, insert: bool) {
+        let mtm = self.mtm();
+        let bundle = &self.ivars().bundle;
+        let image = match insert {
+            true => match self.pick_cdrom_image(Some(i)) {
+                Some(path) => Some(bundle.resolve_path(&path)),
+                None => return,
+            },
+            false => None,
+        };
+        let change = crate::media::Change {
+            drive: i + 1,
+            image: image.clone(),
+        };
+        if let Err(e) = crate::runtime_ctl::cdrom(pid, Some(&change)) {
+            alert(mtm, "The disc could not be changed", &format!("{e:#}"));
+            return;
+        }
+        let Some(image) = image else {
+            alert(
+                mtm,
+                "The disc was ejected",
+                &format!(
+                    "The drive is empty until {name} stops. Its settings still name the disc, \
+                     so it is back in the drive at the next start: to remove the drive, eject \
+                     it here once {name} is shut down.",
+                    name = bundle.shown_name()
+                ),
+            );
+            return;
+        };
+        let Some(from) = self.ivars().opened.borrow().as_ref().map(|o| o.cfg.clone()) else {
+            return;
+        };
+        let mut to = from.clone();
+        if let Some(drive) = to.cdroms.get_mut(i) {
+            drive.path = image;
+        }
+        if let Err(e) = bundle.save_changes(&from, &to) {
+            alert(
+                mtm,
+                "The disc was changed, but not the settings",
+                &format!(
+                    "The guest has the new disc until it stops. The settings still name the \
+                     old one: {e:#}"
+                ),
+            );
+        }
+        self.reload();
+    }
+
+    /// One row per CD-ROM drive in the list Save would write: its image, whether it is there,
+    /// and Choose…/Eject.
+    fn rebuild_cdroms(&self) {
+        let mtm = self.mtm();
+        let iv = self.ivars();
+        let controls = iv.controls.borrow();
+        let Some(c) = controls.as_ref() else {
+            return;
+        };
+        for view in c.cdrom_list.views().iter() {
+            c.cdrom_list.removeView(&view);
+        }
+        let builder = SectionBuilder::new(self, mtm);
+        let mut buttons = Vec::new();
+        let cdroms = iv.cdroms.borrow().clone();
+        if cdroms.is_empty() {
+            let none = small_label(mtm, "None");
+            builder.row(
+                &c.cdrom_list,
+                "CD-ROM",
+                &[&none],
+                "No CD-ROM drive: the guest boots from its disk.",
+                None,
+            );
+        }
+        for (i, path) in cdroms.iter().enumerate() {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let image = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+            image.setToolTip(Some(&NSString::from_str(&path.display().to_string())));
+            image.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+            image
+                .widthAnchor()
+                .constraintLessThanOrEqualToConstant(220.0)
+                .setActive(true);
+            let mut row: Vec<Retained<NSView>> =
+                vec![Retained::into_super(Retained::into_super(image))];
+            if let Some(problem) = s::cdrom_problem(&iv.bundle, path) {
+                let note = small_label(mtm, problem);
+                note.setTextColor(Some(&NSColor::systemRedColor()));
+                row.push(Retained::into_super(Retained::into_super(note)));
+            }
+            for (title, action) in [
+                ("Choose…", sel!(cdromChooseClicked:)),
+                ("Eject", sel!(cdromEjectClicked:)),
+            ] {
+                // SAFETY: standard target/action wiring; the owner outlives its window's controls.
+                let b = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &NSString::from_str(title),
+                        Some(self.as_ref()),
+                        Some(action),
+                        mtm,
+                    )
+                };
+                b.setTag(i as NSInteger);
+                buttons.push(b.clone());
+                row.push(Retained::into_super(Retained::into_super(b)));
+            }
+            let views: Vec<&NSView> = row.iter().map(|v| &**v).collect();
+            let shown = iv.bundle.resolve_path(path).display().to_string();
+            builder.row(&c.cdrom_list, "CD-ROM", &views, &shown, None);
+        }
+        drop(controls);
+        *iv.cdrom_buttons.borrow_mut() = buttons;
     }
 
     /// Closing with edits: Save, Don't Save or Cancel. `true` lets the window close.
@@ -1018,6 +1675,7 @@ impl<'a> SectionBuilder<'a> {
         nic_choices: &[NicChoice],
         resolutions: &[(u32, u32)],
         cpu_values: &[u8],
+        disks: &[DiskView],
     ) -> (Vec<Retained<NSView>>, Controls) {
         let mtm = self.mtm;
         let mut pages: Vec<Retained<NSStackView>> = SECTIONS
@@ -1243,6 +1901,153 @@ impl<'a> SectionBuilder<'a> {
             None,
         );
 
+        // Disks.
+        let mut disk_sizes = Vec::new();
+        let mut disk_locks = Vec::new();
+        let mut disk_detach = Vec::new();
+        let mut disk_detached_notes = Vec::new();
+        if disks.is_empty() {
+            let none = small_label(mtm, "None");
+            self.row(&pages[DISKS], "Disk", &[&none], "", None);
+        }
+        for (i, disk) in disks.iter().enumerate() {
+            let label = if disks.len() == 1 {
+                "Disk".to_string()
+            } else {
+                format!("Disk {}", i + 1)
+            };
+            let size = self.field(&disk.size_text(), 90.0);
+            size.setToolTip(Some(&NSString::from_str(
+                "\"64G\", \"64GiB\" or \"1T\". A disk can only be made bigger.",
+            )));
+            let used = match disk.image {
+                Some(img) if img.kind != crate::vmlib::disk_image::Kind::Device => {
+                    format!("{} used on this Mac", human_bytes(img.allocated))
+                }
+                Some(_) => "a block device".to_string(),
+                None => "not found".to_string(),
+            };
+            let note = small_label(mtm, &used);
+            if disk.image.is_none() {
+                note.setTextColor(Some(&NSColor::systemRedColor()));
+            }
+            let mut help = disk.shown.clone();
+            if disk.ro {
+                help.push_str(" (read-only)");
+            }
+            help.push_str(match disk.growable() {
+                Ok(()) => {
+                    ". Type a bigger size to grow it when you save. The guest then has to grow its \
+                     partition and file system into the new space."
+                }
+                Err(_) if disk.image.is_none() => ".",
+                Err(_) => "",
+            });
+            if let (Err(why), Some(_)) = (disk.growable(), disk.image) {
+                help.push_str(&format!(". It cannot be grown here: {why}."));
+            }
+            let lock = lock_note(mtm, "Locked while the VM is suspended.");
+            let detached_note = small_label(mtm, "Detached when you save");
+            detached_note.setTextColor(Some(&NSColor::systemOrangeColor()));
+            detached_note.setHidden(true);
+            // The first disk is the one the VM starts from.
+            let detach = (i > 0).then(|| {
+                // SAFETY: standard target/action wiring; the owner outlives its window's controls.
+                let b = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &NSString::from_str("Detach"),
+                        Some(self.owner.as_ref()),
+                        Some(sel!(diskDetachClicked:)),
+                        mtm,
+                    )
+                };
+                b.setTag(i as NSInteger);
+                b.setToolTip(Some(&NSString::from_str(
+                    "Takes the disk out of this VM when you save. Its image stays where it is.",
+                )));
+                b
+            });
+            let mut line: Vec<&NSView> = vec![&size, &note];
+            if let Some(b) = &detach {
+                line.push(b);
+            }
+            line.push(&detached_note);
+            self.row(&pages[DISKS], &label, &line, &help, Some(&lock));
+            disk_sizes.push(size);
+            disk_locks.push(lock);
+            disk_detach.push(detach);
+            disk_detached_notes.push(detached_note);
+        }
+        let added_list = vstack(mtm, 14.0);
+        pages[DISKS].addView_inGravity(&added_list, NSStackViewGravity::Top);
+        // SAFETY: standard target/action wiring; the owner outlives its window's controls.
+        let (disk_attach, disk_new) = unsafe {
+            (
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str("Add Disk Image…"),
+                    Some(self.owner.as_ref()),
+                    Some(sel!(diskAttachClicked:)),
+                    mtm,
+                ),
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str("New Disk…"),
+                    Some(self.owner.as_ref()),
+                    Some(sel!(diskNewClicked:)),
+                    mtm,
+                ),
+            )
+        };
+        let attach_lock = lock_note(mtm, "Locked while the VM is suspended.");
+        self.row(
+            &pages[DISKS],
+            "",
+            &[&disk_attach, &disk_new],
+            "Attach a disk image you already have, or make a new, empty one in this VM's folder. \
+             Either is attached when you save.",
+            Some(&attach_lock),
+        );
+        let cdrom_list = vstack(mtm, 14.0);
+        pages[DISKS].addView_inGravity(&cdrom_list, NSStackViewGravity::Top);
+        // SAFETY: standard target/action wiring; the owner outlives its window's controls.
+        let cdrom_add = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Add CD-ROM…"),
+                Some(self.owner.as_ref()),
+                Some(sel!(cdromAddClicked:)),
+                mtm,
+            )
+        };
+        let cdrom_lock = lock_note(mtm, "Locked while the VM is suspended.");
+        self.row(
+            &pages[DISKS],
+            "",
+            &[&cdrom_add],
+            "An installer or other disk image, which the guest sees as a CD in a drive of its own. \
+             It is attached read-only.",
+            Some(&cdrom_lock),
+        );
+
+        // Not a setting: it is asked of the next start and gone once that start took it.
+        // SAFETY: standard checkbox constructor and target/action wiring.
+        let boot_cdrom = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Start from the CD-ROM next time"),
+                Some(self.owner.as_ref()),
+                Some(sel!(bootCdromClicked:)),
+                mtm,
+            )
+        };
+        self.row(
+            &pages[DISKS],
+            "",
+            &[&boot_cdrom],
+            "A system installed on the disk otherwise always starts first, and the CD-ROM is \
+             only reached when the disk has nothing to start. Ticking this takes effect at \
+             once, with nothing to save: it applies to the next start that is not a resume, \
+             and clears itself.",
+            None,
+        );
+
         // Security.
         let tpm = self.checkbox("Enabled", form.tpm);
         tpm.setToolTip(Some(&NSString::from_str(
@@ -1364,6 +2169,18 @@ impl<'a> SectionBuilder<'a> {
             nested_lock,
             short_steps_lock,
             display_lock,
+            disk_sizes,
+            disk_locks,
+            disk_detach,
+            disk_detached_notes,
+            added_list,
+            disk_attach,
+            disk_new,
+            disk_attach_lock: attach_lock,
+            cdrom_list,
+            cdrom_add,
+            cdrom_lock,
+            boot_cdrom,
         };
         (views, controls)
     }
@@ -1402,7 +2219,12 @@ impl<'a> SectionBuilder<'a> {
     ) {
         let mtm = self.mtm;
         let row = hstack(mtm, 12.0, NSLayoutAttribute::FirstBaseline);
-        let l = NSTextField::labelWithString(&NSString::from_str(&format!("{label}:")), mtm);
+        let text = if label.is_empty() {
+            String::new()
+        } else {
+            format!("{label}:")
+        };
+        let l = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
         l.setAlignment(NSTextAlignment::Right);
         l.widthAnchor()
             .constraintEqualToConstant(LABEL_W)
@@ -1575,6 +2397,40 @@ fn swatch(i: usize) -> Option<Retained<objc2_app_kit::NSImage>> {
     )
 }
 
+/// Bytes as people read them: "1.5 GB", "320 MB".
+fn human_bytes(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        s::gb(bytes)
+    } else {
+        format!("{} MB", bytes >> 20)
+    }
+}
+
+/// Ask before growing disks: there is no making one smaller again.
+fn confirm_grows(mtm: MainThreadMarker, grows: &[(PathBuf, u64)]) -> bool {
+    let alert = NSAlert::new(mtm);
+    let list: Vec<String> = grows
+        .iter()
+        .map(|(path, to)| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            format!("{name} to {}", human_bytes(*to))
+        })
+        .collect();
+    alert.setMessageText(&NSString::from_str(&format!("Grow {}?", list.join(", "))));
+    alert.setInformativeText(&NSString::from_str(
+        "The new space is added, empty, at the end of the disk, and takes room on this Mac only as \
+         the guest fills it. A disk cannot be made smaller again. To use the space, grow the \
+         guest's partition and file system from inside it (GNOME Disks, or growpart followed by \
+         resize2fs or btrfs filesystem resize).",
+    ));
+    alert.addButtonWithTitle(&NSString::from_str("Grow"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
 fn small_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -1640,6 +2496,32 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
+/// The line beside Save while nothing is wrong: what saving will do, and, with `boot_cdrom`, that
+/// the next start is from the CD-ROM. That request is recorded when ticked, so with no edits
+/// (`dirty`) the line says there is nothing to save, which a greyed Save alone does not.
+fn status_note(name: &str, armed: bool, growing: bool, dirty: bool, boot_cdrom: bool) -> String {
+    let saving = match (armed, growing) {
+        (true, true) => {
+            "The TPM is reset and the disks grown when you save. Changes apply the next time the \
+             VM starts."
+        }
+        (true, false) => {
+            "The TPM is reset when you save. Changes apply the next time the VM starts."
+        }
+        (false, true) => {
+            "The disks are grown when you save. Changes apply the next time the VM starts."
+        }
+        (false, false) => "Changes apply the next time the VM starts.",
+    };
+    match (boot_cdrom, dirty || armed || growing) {
+        (false, _) => saving.to_string(),
+        (true, false) => {
+            format!("{name} will start from the CD-ROM next time. Nothing to save.")
+        }
+        (true, true) => format!("{name} will start from the CD-ROM next time. {saving}"),
+    }
+}
+
 /// Why the settings of a machine that is up cannot be changed, and what to do about it. `dirty`:
 /// there are changes waiting in the window.
 fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
@@ -1669,6 +2551,24 @@ fn why_locked(name: &str, state: MachineState, dirty: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_line_says_a_cdrom_start_is_recorded_and_needs_no_save() {
+        let plain = "Changes apply the next time the VM starts.";
+        assert_eq!(status_note("debian", false, false, false, false), plain);
+        assert_eq!(status_note("debian", false, false, true, false), plain);
+        assert_eq!(
+            status_note("debian", false, false, false, true),
+            "debian will start from the CD-ROM next time. Nothing to save."
+        );
+        // With edits waiting there is something to save, and the line still says both.
+        let both = status_note("debian", false, true, true, true);
+        assert!(both.starts_with("debian will start from the CD-ROM next time. "));
+        assert!(both.ends_with(
+            "The disks are grown when you save. Changes apply the next time the VM starts."
+        ));
+        assert!(!both.contains("Nothing to save"));
+    }
 
     #[test]
     fn the_lock_note_says_what_the_machine_is_doing() {

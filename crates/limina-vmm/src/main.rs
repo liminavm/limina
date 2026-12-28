@@ -113,6 +113,11 @@ struct Cli {
     #[arg(long, default_value_t = 4096)]
     ram_mib: usize,
 
+    /// Listen here for media changes: `change <disk id> <path>` swaps the image of a read-only
+    /// disk while the guest runs (inserting or ejecting a CD-ROM).
+    #[arg(long)]
+    media_control_socket: Option<PathBuf>,
+
     /// Guest vsock port for the guest agent (host listens on --vsock-socket).
     #[arg(long, requires = "vsock_socket")]
     vsock_port: Option<u32>,
@@ -336,6 +341,11 @@ struct Cli {
     /// **EFI boot only.**
     #[arg(long, conflicts_with = "kernel")]
     boot_menu: bool,
+
+    /// Ask the firmware to boot from a read-only disk (a CD-ROM) ahead of the boot options an
+    /// installed system left, this boot only. **EFI boot only.**
+    #[arg(long, conflicts_with = "kernel")]
+    boot_cdrom: bool,
 
     /// Describe the machine to the OS with ACPI tables instead of a device tree: libkrun writes
     /// them, and the firmware installs them and withholds the tree (docs/design/
@@ -1000,6 +1010,7 @@ fn run(cli: Cli) -> Result<()> {
         ipa_granule: cli.ipa_granule,
         nested_virt: cli.nested_virt,
         balloon_control_socket: listen_at(cli.balloon_control_socket, cli.balloon_control_fd),
+        media_control_socket: cli.media_control_socket,
         boot,
         disks,
         shares,
@@ -1035,6 +1046,7 @@ fn run(cli: Cli) -> Result<()> {
         efi_vars: cli.efi_vars.clone(),
         boot_logo: cli.boot_logo.clone(),
         boot_menu: cli.boot_menu,
+        boot_disc: cli.boot_cdrom,
         acpi: cli.acpi,
         acpi_spcr: cli.acpi_spcr,
         extra_bootargs: cli.extra_bootargs.clone(),

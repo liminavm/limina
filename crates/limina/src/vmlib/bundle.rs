@@ -81,6 +81,12 @@ impl VmBundle {
     /// The firmware's UEFI variables (boot entries; later Secure Boot keys), mapped into the
     /// guest as its variable store. Beside the disks for the same reason as `tpm_state`: the boot
     /// entries name partitions on them.
+    /// Present while the next cold boot is to try the CD-ROM before the installed system
+    /// (Settings writes it; the start that takes it removes it).
+    pub fn boot_cdrom_next(&self) -> PathBuf {
+        self.path.join("boot-cdrom.next")
+    }
+
     pub fn efi_vars(&self) -> PathBuf {
         self.path.join("efi.vars")
     }

@@ -383,6 +383,63 @@ are disabled, each page with "Locked while the VM is suspended", and show the sa
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).
+The Disks page is locked the same way: each disk's size and the CD-ROM buttons (Choose…, Eject,
+Add CD-ROM…) are disabled with the note, and show the saved disk sizes and drives.
+
+**C10. CD-ROMs.** Stopped, Disks ▸ Add CD-ROM… and pick an ISO: a CD-ROM row names the file (the
+full path in its tooltip and under it), Save is enabled, and Save writes a `[[cdrom]]` with that
+path to `vm.toml` and does not ask before the next start (B13: a change made here). Choose… on the
+row and pick another ISO: the same row now names it, and Save replaces the path. Move the ISO away:
+reopened, the row says "Not found" in red, and the card says "Cannot start: cdrom … is not
+usable". Eject and Save: the `[[cdrom]]` section is gone, comments and the other sections of
+`vm.toml` are as they were, and the machine starts again. With no drive the page says "None".
+Add CD-ROM… with an ISO a drive already has, or with one of the VM's disks: an alert says it is
+already attached and no row appears. Choose… on a row with its own ISO again is accepted.
+
+**C11. Grow a disk.** Stopped, on a machine with a raw disk (`--blank 2G` will do): Disks ▸ Disk
+shows "2G" and "… used on this Mac". Type "1G": Save is disabled and the status line says a disk
+can only be made bigger; "lots" says it is not a size. Type "3G", Save: it asks "Grow root.raw to
+3 GB?"; Cancel writes nothing (`stat -f %z disks/root.raw` is unchanged, the edit stays). Grow:
+the file is 3221225472 bytes, `du -h` shows it still sparse, the field reads "3G" and Save is
+disabled. Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only disk has its size
+field disabled and says why under it. A disk that cannot grow leaves the rest unsaved: change the
+name too, type "4G", hold the image (`python3 -c 'import fcntl,time; f=open("disks/root.raw"); fcntl.flock(f,
+fcntl.LOCK_EX); time.sleep(60)'` in a shell) and Save: the
+alert says nothing was changed, and `vm.toml` still has the old name.
+
+**C12. Attach and detach disks.** Stopped, Disks ▸ New Disk… asks for a size (32G offered); type
+"10G", Add: a "New disk" row names `data.raw`, "new, 10 GB — made when you save", with Remove. Add
+Disk Image… and pick a raw image elsewhere: a second row names it with its size; picking it again
+says it is already attached, as does picking an ISO that is in a CD-ROM drive, and a qcow2
+image's row says "qcow2". A qcow2 image that names a
+backing or data file is refused, with the file it names and the `format = "qcow2"` line to write
+by hand. Save: `disks/data.raw` exists at 10737418240 bytes and still sparse (`du -h`), `vm.toml`
+has a `[[disk]]` for each after the first, none with a `format` (a qcow2 image chosen here is not
+vouched for), and the next start does not ask (a change made here).
+The rows are now Disk 2 and Disk 3, each with Detach; Disk 1 has none. Detach Disk 3: it says
+"Detached when you save", its size field is disabled, the button reads Keep, and Save takes its
+`[[disk]]` out while the image stays where it was. Started, the guest's `lsblk` shows the empty
+10G disk. Suspended, the buttons are disabled with the lock note, as in C9. With a `[[disk]]`
+in `vm.toml` whose `disks/data.raw` is missing, New Disk… names `data-2.raw`.
+
+**C14. A running VM's disc is changed.** Needs a machine with a CD-ROM drive, running, and a
+second image. In Settings ▸ Disks the banner says the VM is running and everything is greyed
+but the drive's **Choose…** and **Eject** (their tooltip says the disc changes now). Choose the
+second image: no restart, the row names it, and in the guest `lsblk -b /dev/vdb` (the drive)
+shows its size and `mount -o ro` its files. Eject: an alert says the drive is empty until the
+VM stops and that the settings still name the disc; `lsblk` shows size 0. `limina cdrom <name>`
+prints `cdrom 1 empty`, and `limina cdrom <name> --insert <image>` puts a disc back. Suspended,
+or with unsaved edits in the window, the two buttons are greyed. The guest is never asked: a
+disc swapped while mounted leaves the guest with what it cached, so unmount first.
+
+**C15. Starting from the CD-ROM.** Needs a machine with a system installed on its disk and a
+bootable arm64 ISO in a CD-ROM drive. Started as it is, it boots the installed system. Stopped,
+Disks: tick **Start from the CD-ROM next time** (greyed without a drive). Save stays greyed and
+the line beside it reads "<name> will start from the CD-ROM next time. Nothing to save.": the
+bundle already holds `boot-cdrom.next`. Unticked, the line is the usual one again. Start: the ISO's loader comes up (its menu, not the installed system),
+`logs/supervisor.log` says `this boot tries the CD-ROM before the installed system`, and the
+file is gone; reopened, the box is clear. Shut down and start again: the installed system.
+`limina start <name> --boot-cdrom` does the same for one start.
 
 ### D. Broken machines
 

@@ -318,6 +318,41 @@ mod tests {
         assert!(apply(&out, &from, &other).is_err());
     }
 
+    /// The Disks section attaches, replaces and ejects CD-ROMs; what else is in the file stays.
+    #[test]
+    fn cdroms_come_and_go_with_the_rest_as_written() {
+        use crate::vmlib::schema::CdromEntry;
+        let from = definition();
+        let text = format!("# mine\n{}", toml::to_string_pretty(&from).unwrap());
+        let mut to = from.clone();
+        to.cdroms.push(CdromEntry {
+            path: "/isos/debian.iso".into(),
+        });
+        let attached = apply(&text, &from, &to).unwrap();
+        assert!(attached.starts_with("# mine\n"), "{attached}");
+        assert_eq!(
+            read(&attached).cdroms[0].path.to_str(),
+            Some("/isos/debian.iso")
+        );
+
+        let mut other = to.clone();
+        other.cdroms[0].path = "/isos/fedora.iso".into();
+        let replaced = apply(&attached, &to, &other).unwrap();
+        assert_eq!(read(&replaced).cdroms.len(), 1);
+        assert_eq!(
+            read(&replaced).cdroms[0].path.to_str(),
+            Some("/isos/fedora.iso")
+        );
+
+        let ejected = apply(&replaced, &other, &from).unwrap();
+        assert!(read(&ejected).cdroms.is_empty());
+        assert!(!ejected.contains("[[cdrom]]"), "{ejected}");
+        assert_eq!(
+            toml::to_string(&read(&ejected)).unwrap(),
+            toml::to_string(&from).unwrap()
+        );
+    }
+
     /// Turning the network off and on moves the entry as it is written, and never over an edit
     /// made meanwhile.
     #[test]

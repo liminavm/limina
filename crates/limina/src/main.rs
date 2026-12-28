@@ -29,6 +29,7 @@ mod hostmods;
 mod hosttrackpad;
 mod inject;
 mod lifecycle;
+mod media;
 mod moc;
 mod nested_virt;
 mod no_throttle;
@@ -83,6 +84,11 @@ struct Cli {
     /// guest.
     #[arg(long, conflicts_with = "kernel")]
     boot_menu: bool,
+
+    /// Boot from the CD-ROM this once, ahead of the system installed on the disk (which
+    /// otherwise always wins). A reboot goes back to the disk. Needs a `--cdrom`.
+    #[arg(long, conflicts_with = "kernel", requires = "cdrom")]
+    boot_cdrom: bool,
 
     /// Raw aarch64 kernel Image for direct kernel boot (the fast L1 path).
     #[arg(long)]
@@ -627,6 +633,10 @@ enum Cmd {
     /// Print the address a running VM's guest holds on its NIC, as its DHCP acknowledgement gave
     /// it: the way to reach a bridged guest, whose address the LAN hands out.
     Address(AddressArgs),
+    /// Change the disc in a running VM's CD-ROM drive, or eject it, without restarting: with
+    /// neither, say what each drive holds. The guest is not asked, so unmount the disc in it
+    /// first. The change lasts until the VM stops; its Settings name the disc it starts with.
+    Cdrom(CdromArgs),
     /// Move a running VM's `--net-auto` NIC to vmnet or limina-netd, as a VPN taking vmnet's
     /// route would. Off by default: the VM refuses until its net-switch lever is on
     /// (LIMINA_NET_SWITCH=1, the Debug menu, or `limina debug <vm> lever net-switch on`).
@@ -684,6 +694,22 @@ struct SshPortArgs {
     vm: String,
     /// The host port to move the forward to; omitted, the current one is printed.
     port: Option<u16>,
+}
+
+#[derive(clap::Args, Debug)]
+struct CdromArgs {
+    /// VM name, .liminavm bundle path, the boot-disk path of a flat `--disk` run, or a
+    /// supervisor pid.
+    vm: String,
+    /// Put this image in the drive.
+    #[arg(long, conflicts_with = "eject")]
+    insert: Option<PathBuf>,
+    /// Leave the drive empty.
+    #[arg(long)]
+    eject: bool,
+    /// Which CD-ROM drive, for a VM with more than one: the first is 1.
+    #[arg(long, default_value_t = 1)]
+    drive: usize,
 }
 
 #[derive(clap::Args, Debug)]
@@ -890,6 +916,9 @@ struct StartOverrides {
     /// Open on the firmware's console and show the loader's boot menu, for this boot only.
     #[arg(long)]
     boot_menu: bool,
+    /// Boot from the VM's CD-ROM this once, ahead of the system installed on its disk.
+    #[arg(long)]
+    boot_cdrom: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1038,6 +1067,7 @@ fn main() -> Result<()> {
         Some(Cmd::Debug(args)) => cmd_debug(args),
         Some(Cmd::SshPort(args)) => cmd_ssh_port(args),
         Some(Cmd::Address(args)) => cmd_address(args),
+        Some(Cmd::Cdrom(args)) => cmd_cdrom(args),
         Some(Cmd::Console(args)) => cmd_console(args),
         Some(Cmd::NetSwitch(args)) => {
             let pid = debug_target_pid(&args.vm)?;
@@ -1171,6 +1201,14 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     supervisor::set_held(&cfg_with_overrides(&cfg, &args.overrides));
     vmlib::runtime::write_pidfile(&bundle)?;
     runtime_ctl::keep_history(bundle.usage_history());
+    anyhow::ensure!(
+        !(args.overrides.boot_cdrom && cfg.cdroms.is_empty()),
+        "{} has no CD-ROM drive to boot from: add one in its Settings",
+        bundle.dir_name()
+    );
+    if !cfg.cdroms.is_empty() {
+        supervisor::boot_cdrom_from(bundle.boot_cdrom_next());
+    }
     std::mem::forget(lock);
     run_vm(cli)
 }
@@ -1686,6 +1724,34 @@ impl Drop for RawTerminal {
     }
 }
 
+/// `limina cdrom`: change the disc in a running VM's CD-ROM drive, and say what the drives hold.
+fn cmd_cdrom(args: CdromArgs) -> Result<()> {
+    let pid = debug_target_pid(&args.vm)?;
+    let image = match &args.insert {
+        Some(image) => Some(
+            image
+                .canonicalize()
+                .with_context(|| format!("{} is not there", image.display()))?,
+        ),
+        None => None,
+    };
+    let change = (image.is_some() || args.eject).then_some(media::Change {
+        drive: args.drive,
+        image,
+    });
+    let drives = runtime_ctl::cdrom(pid, change.as_ref())?;
+    if drives.is_empty() {
+        anyhow::bail!(
+            "{} has no CD-ROM drive: add one in its Settings while it is shut down",
+            args.vm
+        );
+    }
+    for line in drives {
+        answer(format_args!("{line}"))?;
+    }
+    Ok(())
+}
+
 /// `limina address`: ask the VM's supervisor which address its guest holds.
 fn cmd_address(args: AddressArgs) -> Result<()> {
     let pid = debug_target_pid(&args.vm)?;
@@ -1867,6 +1933,7 @@ fn cli_from_definition(
         snapshot_file: Some(snapshot_bin),
         discard_suspend: ov.discard_suspend,
         boot_menu: ov.boot_menu,
+        boot_cdrom: ov.boot_cdrom,
         suspend_state_file: Some(state_toml),
         on_window_close: cfg.display.on_window_close,
         virtio_console: None,
@@ -1949,6 +2016,7 @@ fn exit_cleanup() {
     control::cleanup();
     debug_ctl::cleanup();
     runtime_ctl::cleanup();
+    media::cleanup();
     window::frame_capture::finish_at_exit();
 }
 
@@ -2145,6 +2213,9 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         .map(window::bootlogo::load)
         .transpose()?;
     supervisor::BOOT_MENU.store(cli.boot_menu, std::sync::atomic::Ordering::SeqCst);
+    if cli.boot_cdrom {
+        supervisor::BOOT_CDROM.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     // Boot source. clap guarantees firmware and kernel don't both appear; we resolve the
     // rest: an explicit --firmware is honored, and a windowed boot with neither given
     // defaults to the GOP firmware so EFI/GRUB/early-kernel render in the window (M2.5
@@ -2233,6 +2304,15 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     }
     // Disks (M10): repeatable `--disk PATH[:ro][:create=SIZE]` + `--cdrom PATH`. See build_disk_args.
     args.extend(build_disk_args(&cli.disk, cli.read_only, &cli.cdrom)?);
+    args.extend(media::set(
+        std::env::temp_dir().join(format!("limina-media-{}.sock", std::process::id())),
+        cli.disk
+            .iter()
+            .filter_map(|spec| parse_disk(spec).ok())
+            .map(|d| d.path)
+            .collect(),
+        &cli.cdrom,
+    ));
     {
         let mut tags = std::collections::HashSet::new();
         for spec in &cli.share {
@@ -3326,25 +3406,7 @@ fn build_disk_args(disks: &[String], read_only: bool, cdroms: &[PathBuf]) -> Res
 
 /// Parse a disk size into bytes. `50G`/`512M`/`1T`/`100K` (binary, ×1024); bare = bytes.
 fn parse_disk_size(s: &str) -> Result<u64> {
-    let s = s.trim();
-    let (num, mult): (&str, u64) = if let Some(n) = s.strip_suffix(['T', 't']) {
-        (n, 1024 * 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['G', 'g']) {
-        (n, 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['M', 'm']) {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['K', 'k']) {
-        (n, 1024)
-    } else {
-        (s, 1)
-    };
-    let v: u64 = num
-        .trim()
-        .parse()
-        .with_context(|| format!("invalid disk size {s:?}"))?;
-    anyhow::ensure!(v > 0, "disk size must be greater than zero: {s:?}");
-    v.checked_mul(mult)
-        .with_context(|| format!("disk size overflows u64: {s:?}"))
+    vmlib::disk_image::parse_size(s)
 }
 
 /// Create a blank sparse raw image of `size` bytes at `path` if it doesn't exist. Idempotent

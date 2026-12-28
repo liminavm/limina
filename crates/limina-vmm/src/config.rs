@@ -285,6 +285,9 @@ pub struct VmSpec {
     /// Where the worker listens for balloon control (newline `target <bytes>` / `stats`), driven by
     /// the supervisor's dynamic-memory policy (M6). `None` = no runtime balloon control.
     pub balloon_control_socket: Option<ListenAt>,
+    /// Where to listen for media changes: the supervisor swaps the image of a read-only disk (a
+    /// CD-ROM drive) while the guest runs. None = media stay what they were at boot.
+    pub media_control_socket: Option<PathBuf>,
     /// How the guest boots (EFI firmware or a direct kernel).
     pub boot: BootSource,
     /// Disks to attach, in order.
@@ -345,6 +348,8 @@ pub struct VmSpec {
     pub boot_logo: Option<PathBuf>,
     /// Ask the firmware for its console and the loader's boot menu (firmware boots only).
     pub boot_menu: bool,
+    /// Ask the firmware to try its read-only disks' loaders first (firmware boots only).
+    pub boot_disc: bool,
     /// Describe the machine to the OS with ACPI instead of a device tree. See `--acpi`.
     pub acpi: bool,
     /// Name the serial port in an ACPI SPCR, making it the OS's only console. See `--acpi-spcr`.
