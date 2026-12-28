@@ -284,6 +284,10 @@ define_class!(
             // SAFETY: only NSButtons send this action, and `tag` is an NSControl property.
             let tag: NSInteger = unsafe { msg_send![sender, tag] };
             let Ok(i) = usize::try_from(tag) else { return };
+            if let Some(pid) = self.running_pid() {
+                self.change_disc_now(pid, i, true);
+                return;
+            }
             if let Some(path) = self.pick_cdrom_image(Some(i))
                 && let Some(slot) = self.ivars().cdroms.borrow_mut().get_mut(i)
             {
@@ -333,6 +337,10 @@ define_class!(
             // SAFETY: as for Choose….
             let tag: NSInteger = unsafe { msg_send![sender, tag] };
             let Ok(i) = usize::try_from(tag) else { return };
+            if let Some(pid) = self.running_pid() {
+                self.change_disc_now(pid, i, false);
+                return;
+            }
             {
                 let mut cdroms = self.ivars().cdroms.borrow_mut();
                 if i < cdroms.len() {
@@ -1018,8 +1026,17 @@ impl SettingsWindow {
             }
             let cdroms_free = may("cdrom.path");
             c.cdrom_add.setEnabled(cdroms_free);
+            // A running VM's drives take another disc as they are (`crate::media`); with edits
+            // waiting, the rows are not the drives it has.
+            let swap_now = self.running_pid().is_some() && !dirty;
+            let tip = swap_now.then(|| {
+                NSString::from_str(
+                    "Changes the disc now, while the VM runs. Unmount it in the guest first.",
+                )
+            });
             for b in iv.cdrom_buttons.borrow().iter() {
-                b.setEnabled(cdroms_free);
+                b.setEnabled(cdroms_free || swap_now);
+                b.setToolTip(tip.as_deref());
             }
             c.cdrom_lock.setHidden(!suspended);
         }
@@ -1435,6 +1452,68 @@ impl SettingsWindow {
     fn cdroms_changed(&self) {
         self.rebuild_cdroms();
         self.update();
+    }
+
+    /// The supervisor of the VM while it runs: not while it is suspended or shutting down.
+    fn running_pid(&self) -> Option<u32> {
+        match self.ivars().state.get() {
+            MachineState::Running { pid } => u32::try_from(pid).ok(),
+            _ => None,
+        }
+    }
+
+    /// Choose… or Eject on a running VM: change the disc in drive `i` now. A disc put in is also
+    /// the one the settings name from here on; an ejected one stays named, because the drive
+    /// stays in the machine until it is shut down.
+    fn change_disc_now(&self, pid: u32, i: usize, insert: bool) {
+        let mtm = self.mtm();
+        let bundle = &self.ivars().bundle;
+        let image = match insert {
+            true => match self.pick_cdrom_image(Some(i)) {
+                Some(path) => Some(bundle.resolve_path(&path)),
+                None => return,
+            },
+            false => None,
+        };
+        let change = crate::media::Change {
+            drive: i + 1,
+            image: image.clone(),
+        };
+        if let Err(e) = crate::runtime_ctl::cdrom(pid, Some(&change)) {
+            alert(mtm, "The disc could not be changed", &format!("{e:#}"));
+            return;
+        }
+        let Some(image) = image else {
+            alert(
+                mtm,
+                "The disc was ejected",
+                &format!(
+                    "The drive is empty until {name} stops. Its settings still name the disc, \
+                     so it is back in the drive at the next start: to remove the drive, eject \
+                     it here once {name} is shut down.",
+                    name = bundle.shown_name()
+                ),
+            );
+            return;
+        };
+        let Some(from) = self.ivars().opened.borrow().as_ref().map(|o| o.cfg.clone()) else {
+            return;
+        };
+        let mut to = from.clone();
+        if let Some(drive) = to.cdroms.get_mut(i) {
+            drive.path = image;
+        }
+        if let Err(e) = bundle.save_changes(&from, &to) {
+            alert(
+                mtm,
+                "The disc was changed, but not the settings",
+                &format!(
+                    "The guest has the new disc until it stops. The settings still name the \
+                     old one: {e:#}"
+                ),
+            );
+        }
+        self.reload();
     }
 
     /// One row per CD-ROM drive in the list Save would write: its image, whether it is there,

@@ -422,6 +422,16 @@ The rows are now Disk 2 and Disk 3, each with Detach; Disk 1 has none. Detach Di
 10G disk. Suspended, the buttons are disabled with the lock note, as in C9. With a `[[disk]]`
 in `vm.toml` whose `disks/data.raw` is missing, New Disk… names `data-2.raw`.
 
+**C14. A running VM's disc is changed.** Needs a machine with a CD-ROM drive, running, and a
+second image. In Settings ▸ Disks the banner says the VM is running and everything is greyed
+but the drive's **Choose…** and **Eject** (their tooltip says the disc changes now). Choose the
+second image: no restart, the row names it, and in the guest `lsblk -b /dev/vdb` (the drive)
+shows its size and `mount -o ro` its files. Eject: an alert says the drive is empty until the
+VM stops and that the settings still name the disc; `lsblk` shows size 0. `limina cdrom <name>`
+prints `cdrom 1 empty`, and `limina cdrom <name> --insert <image>` puts a disc back. Suspended,
+or with unsaved edits in the window, the two buttons are greyed. The guest is never asked: a
+disc swapped while mounted leaves the guest with what it cached, so unmount first.
+
 ### D. Broken machines
 
 Build one library of broken bundles (each a `--blank 2G` machine, then broken by hand), open a

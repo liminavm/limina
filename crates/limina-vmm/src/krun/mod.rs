@@ -20,6 +20,7 @@ mod netd;
 mod switch;
 mod uplink;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,7 +32,8 @@ use devices::virtio::gpu::timing::TimingPage;
 use devices::virtio::net::backend::ExternalBackend;
 use devices::virtio::net::vmnet::{Vmnet, VmnetConfig, VmnetMode as KrunVmnetMode, VmnetSubnet};
 use devices::virtio::{
-    BalloonControlHandle, DisplayResizeHandle, MemControlHandle, RendererCallbacks,
+    BalloonControlHandle, BlockMediaHandle, DisplayResizeHandle, MemControlHandle,
+    RendererCallbacks,
 };
 use krun_lib::vmm;
 use krun_lib::{
@@ -1068,6 +1070,17 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
         }
     }
 
+    if let Some(path) = spec.media_control_socket.as_ref() {
+        let vmm = vmm.lock().unwrap();
+        let drives: Vec<(String, BlockMediaHandle)> = spec
+            .disks
+            .iter()
+            .filter(|disk| disk.read_only)
+            .filter_map(|disk| Some((disk.id.clone(), vmm.block_media_handle(&disk.id)?)))
+            .collect();
+        install_media_listener(path, drives).context("installing the media control listener")?;
+    }
+
     // VM snapshot trigger (M9 suspend/resume): when a snapshot path was requested, install the
     // SIGUSR1 handler + a trigger thread. On signal it locks the Vmm, quiesces the vCPUs, writes
     // the snapshot, and exits 126 ("snapshotted") — the supervisor reports the VM suspended and,
@@ -1498,6 +1511,74 @@ fn task_compressed_and_footprint() -> (u64, u64) {
     (0, 0)
 }
 
+/// Listen at `path` for media changes to `drives`, the read-only disks by id.
+fn install_media_listener(path: &Path, drives: Vec<(String, BlockMediaHandle)>) -> Result<()> {
+    let _ = std::fs::remove_file(path);
+    let listener = std::os::unix::net::UnixListener::bind(path)
+        .with_context(|| format!("listening for media control at {}", path.display()))?;
+    log::info!(
+        "media: control listening at {} for {:?}",
+        path.display(),
+        drives.iter().map(|(id, _)| id).collect::<Vec<_>>()
+    );
+    std::thread::Builder::new()
+        .name("media-control".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                serve_media_conn(stream, &drives);
+            }
+        })
+        .context("spawning the media control listener thread")?;
+    Ok(())
+}
+
+/// One request of a media control connection, `change <disk id> <path>`, answered `ok` or
+/// `error: …`. The path is the rest of the line, so it may hold spaces.
+fn media_request(line: &str, drives: &[(String, BlockMediaHandle)]) -> Result<u64, String> {
+    let rest = line
+        .strip_prefix("change ")
+        .ok_or_else(|| format!("unknown request {line:?}"))?;
+    let (id, path) = rest
+        .split_once(' ')
+        .ok_or("change needs a disk id and a path")?;
+    let handle = drives
+        .iter()
+        .find_map(|(drive, handle)| (drive == id).then_some(handle))
+        .ok_or_else(|| format!("{id} is not a read-only disk of this VM"))?;
+    let path = Path::new(path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let sectors = handle
+        .change_media(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    log::info!(
+        "media: {id} now holds {} ({sectors} sectors)",
+        path.display()
+    );
+    Ok(sectors)
+}
+
+fn serve_media_conn(stream: std::os::unix::net::UnixStream, drives: &[(String, BlockMediaHandle)]) {
+    use std::io::{BufRead, Write};
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    for line in std::io::BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        let reply = match media_request(&line, drives) {
+            Ok(_) => "ok\n".to_string(),
+            Err(why) => {
+                log::warn!("media: {why}");
+                format!("error: {why}\n")
+            }
+        };
+        if writer.write_all(reply.as_bytes()).is_err() {
+            break;
+        }
+    }
+}
+
 /// Serve one balloon control connection: `target <bytes>` drives the live balloon, `stats` replies
 /// with `target=<bytes> actual=<bytes> reclaimed=<bytes> heals=<n> released=<bytes>
 /// remapped=<bytes> strays=<n>` (the commanded target vs the guest's self-reported size — a gap
@@ -1601,6 +1682,7 @@ mod tests {
             ipa_granule: None,
             nested_virt: false,
             balloon_control_socket: None,
+            media_control_socket: None,
             boot: BootSource::Firmware(PathBuf::from("/nonexistent/KRUN_EFI.fd")),
             disks: Vec::new(),
             shares: Vec::new(),

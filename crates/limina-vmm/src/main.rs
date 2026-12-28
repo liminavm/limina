@@ -113,6 +113,11 @@ struct Cli {
     #[arg(long, default_value_t = 4096)]
     ram_mib: usize,
 
+    /// Listen here for media changes: `change <disk id> <path>` swaps the image of a read-only
+    /// disk while the guest runs (inserting or ejecting a CD-ROM).
+    #[arg(long)]
+    media_control_socket: Option<PathBuf>,
+
     /// Guest vsock port for the guest agent (host listens on --vsock-socket).
     #[arg(long, requires = "vsock_socket")]
     vsock_port: Option<u32>,
@@ -1000,6 +1005,7 @@ fn run(cli: Cli) -> Result<()> {
         ipa_granule: cli.ipa_granule,
         nested_virt: cli.nested_virt,
         balloon_control_socket: listen_at(cli.balloon_control_socket, cli.balloon_control_fd),
+        media_control_socket: cli.media_control_socket,
         boot,
         disks,
         shares,

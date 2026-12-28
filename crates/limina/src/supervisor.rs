@@ -707,6 +707,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if let Some(port) = crate::runtime_ctl::forward_port_for_spawn() {
         forward_on(&mut args, port);
     }
+    crate::media::on_spawn(&mut args);
     // What the worker's environment adds to ours; applied the same way on either path.
     let mut env: Vec<(OsString, OsString)> = Vec::new();
 

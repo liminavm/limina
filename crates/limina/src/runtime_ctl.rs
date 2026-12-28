@@ -498,6 +498,7 @@ fn report() -> Vec<String> {
     if let Some(disk) = lock(&DISK).as_ref() {
         lines.push(format!("disk {}", disk.display()));
     }
+    lines.extend(crate::media::report());
     lines
 }
 
@@ -823,6 +824,20 @@ pub(crate) fn serve_client(stream: UnixStream) {
             crate::serial_console::attach(out);
             return;
         }
+        if let Some(rest) = line.strip_prefix(CDROM) {
+            // Not a `Request`: it carries a path, and those are `Copy`.
+            let result = crate::media::Change::parse(rest).and_then(|change| {
+                if PARKED.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("the guest is suspended: resume it to change its disc".to_string());
+                }
+                crate::media::change(&change)?;
+                Ok(crate::media::report())
+            });
+            if out.write_all(answer(result).as_bytes()).is_err() {
+                return;
+            }
+            continue;
+        }
         let req = Request::parse(&line);
         if req == Ok(Request::Watch) {
             // Answer and register under the lock the pushes take, so no change slips between
@@ -1011,6 +1026,23 @@ pub fn request_reset(pid: u32) -> Result<u32> {
         .iter()
         .find_map(|l| l.strip_prefix("worker-pid ")?.trim().parse().ok())
         .with_context(|| format!("reset: no worker pid in the answer {lines:?}"))
+}
+
+/// The request that changes a CD-ROM drive's disc ([`crate::media::Change`] follows it).
+const CDROM: &str = "cdrom ";
+
+/// `limina cdrom`: have the supervisor with this pid change a drive's disc (or, with no change,
+/// only say what the drives hold). Returns its `cdrom <n> <image>` lines.
+pub fn cdrom(pid: u32, change: Option<&crate::media::Change>) -> Result<Vec<String>> {
+    let stream = connect(pid)?;
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT * 2))?;
+    let line = change.map_or_else(|| Request::Info.to_line(), |c| c.to_line());
+    (&stream)
+        .write_all(format!("{line}\n").as_bytes())
+        .context("sending the request")?;
+    let lines =
+        wire::read_answer(&mut BufReader::new(&stream)).map_err(|why| anyhow::anyhow!("{why}"))?;
+    Ok(lines.into_iter().filter(|l| l.starts_with(CDROM)).collect())
 }
 
 /// Ask the supervisor with this pid one question (`info` or `ssh-port N`).

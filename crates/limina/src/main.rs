@@ -29,6 +29,7 @@ mod hostmods;
 mod hosttrackpad;
 mod inject;
 mod lifecycle;
+mod media;
 mod moc;
 mod nested_virt;
 mod no_throttle;
@@ -627,6 +628,10 @@ enum Cmd {
     /// Print the address a running VM's guest holds on its NIC, as its DHCP acknowledgement gave
     /// it: the way to reach a bridged guest, whose address the LAN hands out.
     Address(AddressArgs),
+    /// Change the disc in a running VM's CD-ROM drive, or eject it, without restarting: with
+    /// neither, say what each drive holds. The guest is not asked, so unmount the disc in it
+    /// first. The change lasts until the VM stops; its Settings name the disc it starts with.
+    Cdrom(CdromArgs),
     /// Move a running VM's `--net-auto` NIC to vmnet or limina-netd, as a VPN taking vmnet's
     /// route would. Off by default: the VM refuses until its net-switch lever is on
     /// (LIMINA_NET_SWITCH=1, the Debug menu, or `limina debug <vm> lever net-switch on`).
@@ -684,6 +689,22 @@ struct SshPortArgs {
     vm: String,
     /// The host port to move the forward to; omitted, the current one is printed.
     port: Option<u16>,
+}
+
+#[derive(clap::Args, Debug)]
+struct CdromArgs {
+    /// VM name, .liminavm bundle path, the boot-disk path of a flat `--disk` run, or a
+    /// supervisor pid.
+    vm: String,
+    /// Put this image in the drive.
+    #[arg(long, conflicts_with = "eject")]
+    insert: Option<PathBuf>,
+    /// Leave the drive empty.
+    #[arg(long)]
+    eject: bool,
+    /// Which CD-ROM drive, for a VM with more than one: the first is 1.
+    #[arg(long, default_value_t = 1)]
+    drive: usize,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1038,6 +1059,7 @@ fn main() -> Result<()> {
         Some(Cmd::Debug(args)) => cmd_debug(args),
         Some(Cmd::SshPort(args)) => cmd_ssh_port(args),
         Some(Cmd::Address(args)) => cmd_address(args),
+        Some(Cmd::Cdrom(args)) => cmd_cdrom(args),
         Some(Cmd::Console(args)) => cmd_console(args),
         Some(Cmd::NetSwitch(args)) => {
             let pid = debug_target_pid(&args.vm)?;
@@ -1686,6 +1708,34 @@ impl Drop for RawTerminal {
     }
 }
 
+/// `limina cdrom`: change the disc in a running VM's CD-ROM drive, and say what the drives hold.
+fn cmd_cdrom(args: CdromArgs) -> Result<()> {
+    let pid = debug_target_pid(&args.vm)?;
+    let image = match &args.insert {
+        Some(image) => Some(
+            image
+                .canonicalize()
+                .with_context(|| format!("{} is not there", image.display()))?,
+        ),
+        None => None,
+    };
+    let change = (image.is_some() || args.eject).then_some(media::Change {
+        drive: args.drive,
+        image,
+    });
+    let drives = runtime_ctl::cdrom(pid, change.as_ref())?;
+    if drives.is_empty() {
+        anyhow::bail!(
+            "{} has no CD-ROM drive: add one in its Settings while it is shut down",
+            args.vm
+        );
+    }
+    for line in drives {
+        answer(format_args!("{line}"))?;
+    }
+    Ok(())
+}
+
 /// `limina address`: ask the VM's supervisor which address its guest holds.
 fn cmd_address(args: AddressArgs) -> Result<()> {
     let pid = debug_target_pid(&args.vm)?;
@@ -1949,6 +1999,7 @@ fn exit_cleanup() {
     control::cleanup();
     debug_ctl::cleanup();
     runtime_ctl::cleanup();
+    media::cleanup();
     window::frame_capture::finish_at_exit();
 }
 
@@ -2233,6 +2284,15 @@ fn run_vm(mut cli: Cli) -> Result<()> {
     }
     // Disks (M10): repeatable `--disk PATH[:ro][:create=SIZE]` + `--cdrom PATH`. See build_disk_args.
     args.extend(build_disk_args(&cli.disk, cli.read_only, &cli.cdrom)?);
+    args.extend(media::set(
+        std::env::temp_dir().join(format!("limina-media-{}.sock", std::process::id())),
+        cli.disk
+            .iter()
+            .filter_map(|spec| parse_disk(spec).ok())
+            .map(|d| d.path)
+            .collect(),
+        &cli.cdrom,
+    ));
     {
         let mut tags = std::collections::HashSet::new();
         for spec in &cli.share {
