@@ -36,7 +36,7 @@ base = "04d1f05277f7f14d3f2f1a9bcc8c85df5458e374"
 [cardea]
 repo = "https://github.com/liminavm/cardea.git"
 branch = "main"
-rev = "cacaf8704b637b0d566ba34e1633ffce6862f424"
+rev = "60fbac04b558264783d35455152cb0463189e105"
 
 [imago]
 repo = "https://github.com/liminavm/imago.git"
