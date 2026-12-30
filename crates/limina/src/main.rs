@@ -1225,7 +1225,7 @@ fn ensure_startable(
     }
     report
         .ensure_startable()
-        .with_context(|| format!("{} cannot start", bundle.dir_name()))
+        .with_context(|| format!("{} cannot start", bundle.shown_name()))
 }
 
 /// Print a line of a command's answer. A reader that closes the pipe early has what it wanted, so
@@ -1256,10 +1256,10 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
         answer(format_args!("    {f}"))?;
     }
     if report.is_startable() {
-        answer(format_args!("{} can start.", bundle.dir_name()))?;
+        answer(format_args!("{} can start.", bundle.shown_name()))?;
         return Ok(());
     }
-    anyhow::bail!("{} cannot start", bundle.dir_name());
+    anyhow::bail!("{} cannot start", bundle.shown_name());
 }
 
 fn cmd_ls() -> Result<()> {
@@ -1304,7 +1304,7 @@ fn cmd_ls() -> Result<()> {
                 ))?;
             }
             Err(e) => {
-                answer(format_args!("{:<24} broken: {e:#}", bundle.dir_name()))?;
+                answer(format_args!("{:<24} broken: {e:#}", bundle.shown_name()))?;
             }
         }
     }
@@ -1330,7 +1330,7 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
     };
     let state = vmlib::runtime::state(&bundle);
     let Some(pid) = state.pid() else {
-        println!("{} is not running ({state})", bundle.dir_name());
+        println!("{} is not running ({state})", bundle.shown_name());
         return Ok(());
     };
     vmlib::runtime::signal_stop(pid, args.force)?;
@@ -1338,19 +1338,19 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
     // stop never kills the guest on its own, so overrunning this means the guest is still
     // running, not that anything is broken — say what ends it.
     if vmlib::runtime::wait_stopped(&bundle, timeout) {
-        println!("{} stopped", bundle.dir_name());
+        println!("{} stopped", bundle.shown_name());
         Ok(())
     } else if args.force {
         anyhow::bail!(
             "{} did not stop within {timeout:?} (supervisor pid {pid})",
-            bundle.dir_name()
+            bundle.shown_name()
         )
     } else {
         anyhow::bail!(
             "{} is still running after {timeout:?}: the guest has not powered off (supervisor \
              pid {pid}). A stop never kills a VM on its own — `limina stop --force {}` ends it.",
-            bundle.dir_name(),
-            bundle.dir_name()
+            bundle.shown_name(),
+            bundle.shown_name()
         )
     }
 }
@@ -1408,20 +1408,20 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
     use vmlib::runtime::MachineState;
     let pid = match vmlib::runtime::state(&bundle) {
         MachineState::Stopped => {
-            println!("{} is not running", bundle.dir_name());
+            println!("{} is not running", bundle.shown_name());
             return Ok(());
         }
         MachineState::Suspended | MachineState::Parked { .. } => {
-            println!("{} is already suspended", bundle.dir_name());
+            println!("{} is already suspended", bundle.shown_name());
             return Ok(());
         }
         MachineState::Stopping { .. } => {
-            anyhow::bail!("{} is shutting down", bundle.dir_name())
+            anyhow::bail!("{} is shutting down", bundle.shown_name())
         }
-        MachineState::Running { pid } => pid,
+        MachineState::Running { pid } | MachineState::Paused { pid } => pid,
     };
     vmlib::runtime::suspend_and_wait(&bundle, pid)?;
-    println!("{} suspended", bundle.dir_name());
+    println!("{} suspended", bundle.shown_name());
     Ok(())
 }
 
@@ -1439,17 +1439,17 @@ fn cmd_suspend_flat(disk: &Path) -> Result<()> {
     let pid = flat_supervisor_pid(disk, "suspend them individually with kill -TSTP")?;
 
     vmlib::runtime::signal_suspend(pid)?;
-    // Same bound as the managed path: quiesce ≤45s + save, supervisor teardown after. The
-    // SNAPSHOT is the success signal, published atomically (stream-to-.tmp + rename); then the
-    // supervisor settles, as it does for a managed VM ([`vmlib::runtime::suspend_and_wait`]).
-    use vmlib::runtime::{SETTLE_GRACE, SuspendVerdict, is_parked, suspend_verdict};
-    let deadline = std::time::Instant::now() + Duration::from_secs(75);
+    // Waited for as on the managed path. The SNAPSHOT is the success signal, published atomically
+    // (stream-to-.tmp + rename); then the supervisor settles, as it does for a managed VM
+    // ([`vmlib::runtime::suspend_and_wait`]).
+    use vmlib::runtime::{SETTLE_GRACE, SuspendVerdict, SuspendWait, is_parked, suspend_verdict};
+    let mut wait = SuspendWait::new();
     let mut landed_at = None;
     loop {
+        let expired = wait.expired(pid);
         // The supervisor first: the snapshot is there before it goes.
         let running = !lifecycle::exited(pid);
         let landed = snap.exists();
-        let expired = std::time::Instant::now() >= deadline;
         let settled = landed && {
             let since = *landed_at.get_or_insert_with(std::time::Instant::now);
             !running || since.elapsed() >= SETTLE_GRACE || is_parked(pid)
@@ -1471,7 +1471,7 @@ fn cmd_suspend_flat(disk: &Path) -> Result<()> {
                 snap.display()
             ),
             SuspendVerdict::NotSuspended => anyhow::bail!(
-                "the VM did not suspend within 75s — the guest could not quiesce (a virtiofs \
+                "the VM did not suspend — the guest could not quiesce (a virtiofs \
                  share or a guest ignoring the suspend button); it is still running"
             ),
             SuspendVerdict::Wait => std::thread::sleep(Duration::from_millis(200)),
@@ -1711,7 +1711,7 @@ fn debug_target_pid(vm: &str) -> Result<u32> {
             let state = vmlib::runtime::state(&bundle);
             return match state.pid() {
                 Some(pid) => Ok(pid as u32),
-                None => anyhow::bail!("{} is not running ({state})", bundle.dir_name()),
+                None => anyhow::bail!("{} is not running ({state})", bundle.shown_name()),
             };
         }
         Err(e) => e,
@@ -1732,13 +1732,13 @@ fn cmd_rm(args: RmArgs) -> Result<()> {
         anyhow::ensure!(
             args.force,
             "{} is running; stop it first or pass --force",
-            bundle.dir_name()
+            bundle.shown_name()
         );
         vmlib::runtime::signal_stop(pid, true)?;
         anyhow::ensure!(
             vmlib::runtime::wait_stopped(&bundle, Duration::from_secs(30)),
             "{} did not stop; not deleting",
-            bundle.dir_name()
+            bundle.shown_name()
         );
     }
     vmlib::import::remove(&bundle)?;
@@ -2493,7 +2493,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
                 forward::SSH_PORT_MIN
             );
         }
-        let port = forward::allocate_ssh_port(cli.ssh_port)?;
+        let (port, claim) = forward::allocate_ssh_port(cli.ssh_port)?;
         args.push("--net-forward".into());
         args.push(format!("127.0.0.1:{port}:22"));
         let link = worker_link(&mut links, "--net-control-fd");
@@ -2504,6 +2504,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         ssh_forward = Some(forward::SshForward::on_worker(
             port,
             cli.ssh_port.is_none(),
+            claim,
             link,
         ));
         println!("guest SSH forward ready: ssh -p {port} <user>@127.0.0.1");

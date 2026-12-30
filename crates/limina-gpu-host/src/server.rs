@@ -69,6 +69,9 @@ const HEAP_WARN: u64 = 1 << 30;
 /// leak the heap's bound cannot see.
 const OTHER_WARN: u64 = 8 << 30;
 
+/// The most arenas a context may have: four times the allocations our Vulkan driver offers.
+const MAX_ARENAS: usize = 16384;
+
 /// Metal places allocations on this boundary.
 const GRANULE: u64 = 0x8000;
 /// What an allocation takes beyond its size, before rounding up to [`GRANULE`]: a 16 KiB arena
@@ -419,8 +422,20 @@ impl Server {
 
     fn create_arena(&mut self, r: ipc::CreateArena) -> Result<(ipc::ArenaReply, mach::Port), i32> {
         let ctx = self.contexts.get(&r.ctx).ok_or(ipc::ERR_NO_CONTEXT)?;
-        if lock(&ctx.arenas).contains_key(&r.arena) {
-            return Err(ipc::ERR_EXISTS);
+        {
+            let arenas = lock(&ctx.arenas);
+            if arenas.contains_key(&r.arena) {
+                return Err(ipc::ERR_EXISTS);
+            }
+            if arenas.len() >= MAX_ARENAS || !metal::arenas_have_room(r.size) {
+                log::warn!(
+                    "context {}: no room for an arena of {} MiB beside its {}",
+                    r.ctx,
+                    r.size >> 20,
+                    arenas.len()
+                );
+                return Err(ipc::ERR_NO_MEMORY);
+            }
         }
         let arena = Arena::new(&self.device, r.size).ok_or(ipc::ERR_NO_MEMORY)?;
         self.file_arena(r.ctx, r.arena, arena)
@@ -582,6 +597,9 @@ impl Server {
         let mut arenas = ctx.arenas.lock().unwrap_or_else(|e| e.into_inner());
         if arenas.contains_key(&r.arena) {
             return Err(ipc::ERR_EXISTS);
+        }
+        if arenas.len() >= MAX_ARENAS {
+            return Err(ipc::ERR_NO_MEMORY);
         }
         let reply = ipc::ArenaReply {
             status: ipc::OK,

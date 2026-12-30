@@ -98,6 +98,21 @@ fn venus_enumerates_on_16k_kernel() {
     eprintln!("teardown outcome: {outcome:?}");
 }
 
+/// Prints how many configurations EGL offers for pbuffers to an application that names no API.
+const EGL_CONFIGS: &str = "\
+import ctypes as C
+E = C.CDLL('libEGL.so.1')
+P = C.c_void_p
+E.eglGetPlatformDisplay.restype = P
+E.eglGetPlatformDisplay.argtypes = [C.c_uint, P, P]
+E.eglInitialize.argtypes = [P, P, P]
+E.eglChooseConfig.argtypes = [P, P, P, C.c_int, P]
+d = E.eglGetPlatformDisplay(0x31DD, None, None)  # EGL_PLATFORM_SURFACELESS_MESA
+E.eglInitialize(d, None, None)
+n = C.c_int(0)
+E.eglChooseConfig(d, (C.c_int * 3)(0x3033, 1, 0x3038), None, 0, C.byref(n))
+print(n.value)";
+
 /// The **productized** enhanced tier: limina's GPU drivers (under `/opt/limina`, beside the distro's
 /// own Mesa) on the enhanced golden (`enhanced.test.raw`) must serve a live seated GNOME session.
 /// Where [`venus_enumerates_on_16k_kernel`] proves *stock* mesa's venus on an external 16k kernel,
@@ -192,6 +207,58 @@ fn our_drivers_serve_seated_desktop() {
             Duration::from_secs(180),
         )
         .expect("no gnome-shell maps our libgallium — the session is not on limina's drivers");
+
+    // An application that names no API asks EGL for configurations with OpenGL ES 1, the default of
+    // `eglChooseConfig`. GTK names none, and without one no GTK application had GL.
+    let egl = guest
+        .ssh_exec(&format!("python3 - <<'EOF'\n{EGL_CONFIGS}\nEOF"))
+        .expect("asking EGL for its configurations");
+    let configs: u32 = egl.trim().parse().unwrap_or(0);
+    assert!(
+        configs > 0,
+        "EGL has no configuration for an application that names no API: {egl:?}"
+    );
+
+    // Our VA driver's decoder hands out the picture it decoded, not the zeros of storage nothing
+    // filled. VP9 is exact, so the software decoder says what the bytes are.
+    let clip = "/tmp/limina-ours.webm";
+    let decode = |element: &str| {
+        format!(
+            "gst-launch-1.0 -q filesrc location={clip} ! matroskademux ! vp9parse ! {element} \
+             ! videoconvert ! video/x-raw,format=I420 ! fdsink fd=3 3>&1 >/dev/null 2>&1 \
+             | md5sum | cut -d' ' -f1"
+        )
+    };
+    let decoded = guest
+        .ssh_exec_timeout(
+            &format!(
+                "set -a; . /etc/environment.d/90-limina-va.conf; set +a; \
+                 ffmpeg -hide_banner -loglevel error -f lavfi \
+                   -i testsrc2=size=320x240:rate=25:duration=1 -c:v libvpx-vp9 -b:v 300k -y {clip}; \
+                 echo hw=$({}); echo sw=$({}); echo none=$(md5sum </dev/null | cut -d' ' -f1)",
+                decode("vavp9dec"),
+                decode("avdec_vp9"),
+            ),
+            Duration::from_secs(120),
+        )
+        .expect("decoding a clip in the guest");
+    let sum = |name: &str| {
+        decoded
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(str::trim)
+            .unwrap_or_else(|| panic!("no {name} in {decoded:?}"))
+    };
+    assert_ne!(
+        sum("sw="),
+        sum("none="),
+        "the software decoder gave nothing"
+    );
+    assert_eq!(
+        sum("hw="),
+        sum("sw="),
+        "our VA driver's picture is not the one in the clip"
+    );
 
     let outcome = guest
         .shutdown(Duration::from_secs(10))

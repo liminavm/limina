@@ -14,6 +14,8 @@
 //! A connection to the Mac itself, or to another guest on the same vmnet subnet, never went through
 //! a NAT and is still there after the resume: it is left alone. So is everything on a bridged NIC,
 //! which is not wrapped at all.
+//!
+//! The same wrapper repeats the name lookups the Mac ignores right after a resume (`lookups.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -30,12 +32,13 @@ use devices::virtio::net::backend::{
     ExternalBackend, NetBackend, ReadError, Reconnect, WriteError,
 };
 
+use super::lookups::Lookups;
 use super::switch::NETD_NET;
 
 /// The virtio-net header (`virtio_net_hdr_v1`) every frame starts with.
 const VNET_HDR_LEN: usize = 12;
-const ETH_LEN: usize = 14;
-const IP_LEN: usize = 20;
+pub(super) const ETH_LEN: usize = 14;
+pub(super) const IP_LEN: usize = 20;
 const TCP_LEN: usize = 20;
 
 const FIN: u8 = 0x01;
@@ -106,7 +109,7 @@ struct Segment {
     len: u32,
 }
 
-fn be16(b: &[u8], at: usize) -> Option<u16> {
+pub(super) fn be16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
@@ -114,7 +117,7 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn ip_at(b: &[u8], at: usize) -> Option<Ipv4Addr> {
+pub(super) fn ip_at(b: &[u8], at: usize) -> Option<Ipv4Addr> {
     be32(b, at).map(Ipv4Addr::from)
 }
 
@@ -260,6 +263,7 @@ struct State {
     ended: HashSet<Conn>,
     gateway: [u8; 6],
     out: VecDeque<Vec<u8>>,
+    lookups: Lookups,
 }
 
 impl State {
@@ -272,6 +276,7 @@ impl State {
             ended: HashSet::new(),
             gateway: SOME_MAC,
             out: VecDeque::new(),
+            lookups: Lookups::default(),
         }
     }
 
@@ -479,9 +484,10 @@ impl State {
 pub struct Connections {
     mac: [u8; 6],
     state: Mutex<State>,
-    /// Something is cut or waiting to go out, so frames and reads have more to do than note.
+    /// Something is cut, waiting to go out or to be asked again, so frames and reads have more to do
+    /// than note.
     telling: AtomicBool,
-    /// Rung to have the net worker read, and so ask.
+    /// Rung to have the net worker read, and so ask, and ask again.
     ring: UnixDatagram,
     rung: UnixDatagram,
 }
@@ -536,21 +542,19 @@ impl Connections {
         }
     }
 
-    /// Takes the connections of the session about to be restored from `snapshot`.
+    /// Takes the connections of the session about to be restored from `snapshot`, and looks out for
+    /// its first lookups.
     pub fn restore(self: &Arc<Self>, snapshot: &Path) {
-        let file = beside(snapshot);
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            // A session with none, or an older limina's.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) => {
-                log::warn!("network: reading the session's connections: {e}");
-                return;
+        let now = Instant::now();
+        {
+            let mut state = self.state();
+            state.lookups = Lookups::after_resume(now, PATIENCE);
+            match std::fs::read_to_string(beside(snapshot)) {
+                Ok(text) => state.load(&text, now),
+                // A session with none, or an older limina's.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => log::warn!("network: reading the session's connections: {e}"),
             }
-        };
-        self.state().load(&text, Instant::now());
-        if self.state().cut.is_empty() {
-            return;
         }
         self.telling.store(true, Ordering::Release);
         let conns = self.clone();
@@ -563,7 +567,9 @@ impl Connections {
                 }
             });
         if let Err(e) = ringer {
-            log::warn!("network: idle connections the suspend cut are not ended: {e}");
+            log::warn!(
+                "network: idle connections the suspend cut are not ended, nor lookups repeated: {e}"
+            );
         }
     }
 
@@ -577,24 +583,24 @@ impl Connections {
         }
     }
 
-    /// A frame from the guest; false to keep it from the network.
-    fn guest_sent(&self, frame: &[u8]) -> bool {
+    /// A frame from the guest, `hdr_len` bytes of virtio-net header first; false to keep it from
+    /// the network.
+    fn guest_sent(&self, buf: &[u8], hdr_len: usize) -> bool {
+        let Some(frame) = buf.get(hdr_len..) else {
+            return true;
+        };
         let telling = self.telling.load(Ordering::Acquire);
         let seg = segment(frame);
         if seg.is_none() && !telling {
             return true;
         }
         let mut state = self.state();
-        if telling
-            && !state.guest_sent(
-                frame,
-                seg.as_ref(),
-                self.mac,
-                Instant::now(),
-                host_addresses,
-            )
-        {
-            return false;
+        if telling {
+            let now = Instant::now();
+            state.lookups.guest_sent(buf, hdr_len, now);
+            if !state.guest_sent(frame, seg.as_ref(), self.mac, now, host_addresses) {
+                return false;
+            }
         }
         if let Some(s) = &seg {
             state.guest_said(s);
@@ -607,6 +613,17 @@ impl Connections {
         if let Some(s) = segment(frame).filter(|s| s.flags & (FIN | RST) != 0) {
             self.state().peer_said(&s);
         }
+        if self.telling.load(Ordering::Acquire) {
+            self.state().lookups.guest_gets(frame);
+        }
+    }
+
+    /// The lookups to send to the network again.
+    fn lookups_again(&self) -> Vec<Vec<u8>> {
+        if !self.telling.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.state().lookups.again(Instant::now())
     }
 
     /// The next frame made here for the guest.
@@ -617,23 +634,35 @@ impl Connections {
         let mut sink = [0u8; 8];
         while self.rung.recv(&mut sink).is_ok() {}
         let mut state = self.state();
+        let now = Instant::now();
         if state.out.is_empty() {
-            state.ask(self.mac, Instant::now());
+            state.ask(self.mac, now);
         }
         let frame = state.out.pop_front();
         if frame.is_none() && state.cut.is_empty() {
-            self.telling.store(false, Ordering::Release);
-            log::info!(
-                "network: connections the suspend cut, now ended: {}",
-                state.ended.len()
-            );
-            state.ended.clear();
+            if !state.ended.is_empty() {
+                log::info!(
+                    "network: connections the suspend cut, now ended: {}",
+                    state.ended.len()
+                );
+                state.ended.clear();
+            }
+            if state.lookups.done(now) {
+                self.telling.store(false, Ordering::Release);
+                if state.lookups.repeated > 0 {
+                    log::info!(
+                        "network: lookups repeated after the resume: {}",
+                        state.lookups.repeated
+                    );
+                }
+            }
         }
         frame
     }
 }
 
-/// A backend whose connections are noted, and ended when a suspend cut them.
+/// A backend whose connections are noted, and ended when a suspend cut them, and whose first
+/// lookups after it are repeated.
 struct Noted {
     inner: Box<dyn NetBackend + Send>,
     conns: Arc<Connections>,
@@ -641,6 +670,10 @@ struct Noted {
 
 impl NetBackend for Noted {
     fn read_frame(&mut self, buf: &mut [u8]) -> Result<usize, ReadError> {
+        for mut lookup in self.conns.lookups_again() {
+            // One that does not go out now goes out with the next.
+            let _ = self.inner.write_frame(VNET_HDR_LEN, &mut lookup);
+        }
         if let Some(frame) = self.conns.next() {
             let n = VNET_HDR_LEN + frame.len();
             if let Some(room) = buf.get_mut(..n) {
@@ -658,9 +691,10 @@ impl NetBackend for Noted {
     }
 
     fn write_frame(&mut self, hdr_len: usize, buf: &mut [u8]) -> Result<(), WriteError> {
-        match buf.get(hdr_len..) {
-            Some(frame) if !self.conns.guest_sent(frame) => Ok(()),
-            _ => self.inner.write_frame(hdr_len, buf),
+        if self.conns.guest_sent(buf, hdr_len) {
+            self.inner.write_frame(hdr_len, buf)
+        } else {
+            Ok(())
         }
     }
 

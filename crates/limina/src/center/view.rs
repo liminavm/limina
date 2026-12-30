@@ -11,12 +11,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont, NSImage, NSImageScaling,
+    NSBox, NSBoxType, NSButton, NSClipView, NSColor, NSEvent, NSFont, NSImage, NSImageScaling,
     NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLineBreakMode, NSMenu, NSResponder, NSStackView, NSStackViewDistribution, NSStackViewGravity,
     NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSObject, NSPoint, NSRect, NSSize, NSString};
 
 use super::cards::Segment;
 use super::controller::CenterController;
@@ -124,7 +124,14 @@ pub fn hold(b: &NSBox, content: &NSView, dx: f64, dy: f64) {
         .setActive(true);
 }
 
-/// How a card or a sidebar row looks when selected and when not.
+/// The border of a card's box, which its content is laid out inside of.
+const CARD_BORDER: f64 = 1.0;
+
+/// The width of what a card `width` points wide [`hold`]s `dx` from its edges.
+pub fn inside_card(width: f64, dx: f64) -> f64 {
+    (width - 2.0 * (dx + CARD_BORDER)).floor()
+}
+
 /// A card's box, and its selection ring. The ring is the layer's border, drawn over the box's
 /// own: a box inset its content by its border's width, so a thicker border for the selection
 /// moved everything in the card by a point.
@@ -132,7 +139,7 @@ pub fn style_card(card: &NSBox, selected: bool) {
     card.setCornerRadius(10.0);
     card.setFillColor(&NSColor::controlBackgroundColor());
     card.setBorderColor(&NSColor::separatorColor());
-    card.setBorderWidth(1.0);
+    card.setBorderWidth(CARD_BORDER);
     card.setWantsLayer(true);
     if let Some(layer) = card.layer() {
         layer.setCornerRadius(10.0);
@@ -225,6 +232,9 @@ const MORE_W: f64 = 22.0;
 const COLUMN_GAP: f64 = 8.0;
 const NAME_MIN: f64 = 118.0;
 
+/// Where a list row's note starts: under the machine's name, past its swatch.
+const NOTE_INDENT: f64 = 17.0;
+
 /// How many of the list's columns fit `width` points of the Machines view (its margins, the box
 /// and the rows' inset included): 3 for all of them, down to 1.
 pub fn list_level(width: f64, margins: f64) -> usize {
@@ -245,8 +255,8 @@ pub struct ListRow<'a> {
     pub name: &'a str,
     /// Its colour ([`tint`]).
     pub colour: usize,
-    /// A second line under the name: why a broken bundle cannot be read, or why a machine
-    /// cannot start (`note_alert`, drawn in red as on its card).
+    /// A line of its own under the row, as wide as the row: why a broken bundle cannot be read, or
+    /// why a machine cannot start (`note_alert`, drawn in red as on its card).
     pub note: Option<&'a str>,
     pub note_alert: bool,
     pub dot: &'a NSColor,
@@ -273,6 +283,8 @@ pub struct ListCells {
 fn cell(mtm: MainThreadMarker, views: &[&NSView], width: Option<f64>) -> Retained<NSView> {
     let c = stack(mtm, false, 6.0, views);
     c.setTranslatesAutoresizingMaskIntoConstraints(false);
+    // As tall as what it holds: one left to fill the row's height put its "…" button lower.
+    c.setHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Vertical);
     match width {
         Some(w) => {
             // Below the window's own resize priorities: the columns never hold the window wider
@@ -320,15 +332,6 @@ pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSBut
     swatch.setTextColor(Some(&tint(row.colour)));
     keep_whole(&swatch);
     let name = label(mtm, row.name, 13.0, true);
-    let lines = stack(mtm, true, 1.0, &[&name]);
-    if let Some(note) = row.note {
-        let n = secondary(mtm, note.lines().next().unwrap_or(note), 11.0);
-        n.setToolTip(Some(&NSString::from_str(note)));
-        if row.note_alert {
-            n.setTextColor(Some(&NSColor::systemRedColor()));
-        }
-        lines.addView_inGravity(&n, NSStackViewGravity::Leading);
-    }
     let dot = label(mtm, "●", 10.0, false);
     dot.setTextColor(Some(row.dot));
     keep_whole(&dot);
@@ -337,9 +340,9 @@ pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSBut
     let cpu = label(mtm, row.cpu, 12.0, false);
     let disk = label(mtm, row.disk, 12.0, false);
     let held = cell(mtm, &[&held_value], Some(Col::Memory.width()));
-    let view = line(
+    let cells = line(
         mtm,
-        cell(mtm, &[&swatch, &lines], None),
+        cell(mtm, &[&swatch, &name], None),
         level,
         |c| match c {
             Col::State => cell(mtm, &[&dot, &state], Some(c.width())),
@@ -355,6 +358,24 @@ pub fn list_row(mtm: MainThreadMarker, row: &ListRow, level: usize, more: &NSBut
         },
         cell(mtm, &[more], Some(MORE_W)),
     );
+    let view = stack(mtm, true, 1.0, &[&cells]);
+    same_width(&cells, &view, 0.0);
+    if let Some(note) = row.note {
+        let n = secondary(mtm, note.lines().next().unwrap_or(note), 11.0);
+        n.setToolTip(Some(&NSString::from_str(note)));
+        if row.note_alert {
+            n.setTextColor(Some(&NSColor::systemRedColor()));
+        }
+        let under = stack(mtm, false, 0.0, &[&n]);
+        under.setEdgeInsets(NSEdgeInsets {
+            top: 0.0,
+            left: NOTE_INDENT,
+            bottom: 0.0,
+            right: 0.0,
+        });
+        view.addView_inGravity(&under, NSStackViewGravity::Leading);
+        same_width(&under, &view, 0.0);
+    }
     ListCells {
         view: Retained::into_super(view),
         state,
@@ -474,6 +495,32 @@ pub fn equal_row(mtm: MainThreadMarker, spacing: f64, views: &[&NSView]) -> Reta
     s.setAlignment(NSLayoutAttribute::Top);
     s.setDistribution(NSStackViewDistribution::FillEqually);
     s
+}
+
+define_class!(
+    /// A scroll view's clip view that measures from its top. AppKit keeps a clip view's origin
+    /// through a resize, and measured from the bottom that keeps the bottom of the page still: a
+    /// window made taller, or a page that grew, then lost its top out of view.
+    // SAFETY: NSClipView has no subclassing requirements beyond its initializers'; the overridden
+    // method's signature matches NSView's.
+    #[unsafe(super(NSClipView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiminaTopClipView"]
+    pub struct TopClip;
+
+    impl TopClip {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl TopClip {
+    pub fn new(mtm: MainThreadMarker) -> Retained<TopClip> {
+        // SAFETY: NSView's plain initializer, on the main thread.
+        unsafe { msg_send![TopClip::alloc(mtm), init] }
+    }
 }
 
 /// Pin `v`'s width to `to`'s, less `inset`.
@@ -743,6 +790,14 @@ mod tests {
             "Suspended 365 days"
         );
         assert!(Col::Memory.width() >= 106.0 + 4.0, "1012 MB of 64 GB");
+    }
+
+    /// Measured with AppKit: a 500-point box with a 1-point border, its content held 16 points
+    /// from the edges, lays that out 466 wide. Two points more cut the legend's last item.
+    #[test]
+    fn a_cards_border_is_not_its_contents_to_use() {
+        assert_eq!(inside_card(500.0, 16.0), 466.0);
+        assert_eq!(inside_card(500.5, 16.0), 466.0);
     }
 
     /// The legend's items go on another line before any of them is cut.

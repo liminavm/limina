@@ -289,6 +289,8 @@ mod tests {
             disk: Some(PathBuf::from(disk)),
             parked,
             stopping: false,
+            disk_full: false,
+            suspending: false,
         };
         let found = vec![
             (10, id("/v/poke-enhanced.raw", false)),
@@ -300,6 +302,8 @@ mod tests {
                     disk: None,
                     parked: false,
                     stopping: false,
+                    disk_full: false,
+                    suspending: false,
                 },
             ),
             (14, id("/v/enhanced.raw", true)),

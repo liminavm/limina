@@ -124,6 +124,14 @@ unsafe extern "C" {
     fn fileport_makefd(port: mach_port_t) -> c_int;
 }
 
+/// `eprintln!` that cannot panic. The launcher's stderr is the supervisor's, often a terminal, and
+/// a write to one that was closed fails.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($arg)*);
+    }};
+}
+
 fn task() -> mach_port_t {
     // SAFETY: `mach_task_self()` returns this task's self port; always valid.
     unsafe { libc::mach_task_self() }
@@ -770,7 +778,7 @@ fn accept_handoff(label: &str, supervisor: libc::pid_t) -> io::Result<(Handoff, 
         };
         // Any same-user process can look the name up; only the supervisor's message counts.
         if msg.sender_pid != supervisor {
-            eprintln!(
+            say!(
                 "limina-launcher: ignoring a handoff from pid {} (expected {supervisor})",
                 msg.sender_pid
             );
@@ -818,11 +826,11 @@ pub fn launcher_main(argv: &[OsString]) -> i32 {
             .and_then(|p| p.to_str())
             .and_then(|p| p.parse::<libc::pid_t>().ok()),
     ) else {
-        eprintln!("usage: limina-vmm {LAUNCHER_FLAG} <label> <supervisor pid>");
+        say!("usage: limina-vmm {LAUNCHER_FLAG} <label> <supervisor pid>");
         return 2;
     };
     let code = run_launcher(label, supervisor).unwrap_or_else(|e| {
-        eprintln!("limina-launcher {label}: {e}");
+        say!("limina-launcher {label}: {e}");
         1
     });
     // Last act: the job is transient, and nothing else will unload it (see the module docs).
@@ -898,9 +906,9 @@ fn run_launcher(label: &str, supervisor: libc::pid_t) -> io::Result<i32> {
             let mut sink = [0u8; 64];
             while matches!(watch.read(&mut sink), Ok(n) if n > 0) {}
             if !reaped.load(Ordering::Acquire) {
-                eprintln!("limina-launcher: the supervisor is gone; killing worker {pid}");
                 // SAFETY: the worker leads its own process group and has not been reaped.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
+                say!("limina-launcher: the supervisor is gone; killed worker {pid}");
             }
         });
     }

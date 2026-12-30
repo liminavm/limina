@@ -568,8 +568,10 @@ mod tests {
     #[test]
     fn the_machines_already_in_the_library_do_not_ask() {
         let lib = Lib::new("already-there");
-        std::fs::remove_file(Store::path()).unwrap();
+        // In this order: a test beside this one can write a record at any moment, and that has to
+        // find the machine there already.
         let b = lib.stranger("[[share]]\npath = \"/usr/lib\"\n");
+        std::fs::remove_file(Store::path()).unwrap();
         begin().unwrap();
         assert_eq!(ask(&b), None);
         // The record is there now, and one that comes later is new.

@@ -40,6 +40,8 @@ pub(crate) enum Status {
     Free,
     /// Running, the pointer captured by the guest (a hard grab or fullscreen's).
     Captured,
+    /// The guest is stopped until the Mac has room for its disk.
+    DiskFull,
     /// A suspend is being saved.
     Suspending,
     /// Parked: the window shows the last frame and waits for a click.
@@ -49,10 +51,16 @@ pub(crate) enum Status {
 }
 
 /// The status for this tick. Lifecycle wins over input: a parked VM has no grab to speak of.
-pub(crate) fn status_of(phase: ParkPhase, suspending: bool, captured: bool) -> Status {
+pub(crate) fn status_of(
+    phase: ParkPhase,
+    disk_full: bool,
+    suspending: bool,
+    captured: bool,
+) -> Status {
     match phase {
         ParkPhase::Parked => Status::Suspended,
         ParkPhase::Resuming => Status::Resuming,
+        ParkPhase::Live if disk_full => Status::DiskFull,
         ParkPhase::Live if suspending => Status::Suspending,
         ParkPhase::Live if captured => Status::Captured,
         ParkPhase::Live => Status::Free,
@@ -65,6 +73,7 @@ impl Status {
         match self {
             Status::Free => ("cursorarrow", "Pointer free", "⌃⌘G captures"),
             Status::Captured => ("lock.fill", "Pointer captured", "⌃⌥ releases"),
+            Status::DiskFull => ("externaldrive.badge.exclamationmark", "Paused", "disk full"),
             Status::Suspending => ("pause.circle", "Suspending…", ""),
             Status::Suspended => ("pause.circle", "Suspended", "click to resume"),
             Status::Resuming => ("play.circle", "Resuming…", ""),
@@ -77,6 +86,10 @@ impl Status {
                 "⌃⌘G captures the pointer for the VM and ⌃⌥ releases it; full screen captures it \
                  too. Click for input and display options."
             }
+            Status::DiskFull => {
+                "The Mac has no room for what the VM writes to its disk. Free some space, and it \
+                 runs on."
+            }
             Status::Suspending => "Saving the VM's state.",
             Status::Suspended => "Click anywhere in the window, or Resume, to bring the VM back.",
             Status::Resuming => "Restoring the VM's state.",
@@ -86,6 +99,7 @@ impl Status {
     fn word(self) -> &'static str {
         match self {
             Status::Free | Status::Captured => "Running",
+            Status::DiskFull => "Paused, disk full",
             Status::Suspending => "Suspending",
             Status::Suspended => "Suspended",
             Status::Resuming => "Resuming",
@@ -442,14 +456,30 @@ mod tests {
 
     #[test]
     fn lifecycle_wins_over_capture() {
-        assert_eq!(status_of(ParkPhase::Parked, false, true), Status::Suspended);
         assert_eq!(
-            status_of(ParkPhase::Resuming, false, true),
+            status_of(ParkPhase::Parked, false, false, true),
+            Status::Suspended
+        );
+        assert_eq!(
+            status_of(ParkPhase::Resuming, false, false, true),
             Status::Resuming
         );
-        assert_eq!(status_of(ParkPhase::Live, true, true), Status::Suspending);
-        assert_eq!(status_of(ParkPhase::Live, false, true), Status::Captured);
-        assert_eq!(status_of(ParkPhase::Live, false, false), Status::Free);
+        assert_eq!(
+            status_of(ParkPhase::Live, false, true, true),
+            Status::Suspending
+        );
+        assert_eq!(
+            status_of(ParkPhase::Live, false, false, true),
+            Status::Captured
+        );
+        assert_eq!(
+            status_of(ParkPhase::Live, false, false, false),
+            Status::Free
+        );
+        assert_eq!(
+            status_of(ParkPhase::Live, true, false, true),
+            Status::DiskFull
+        );
     }
 
     #[test]

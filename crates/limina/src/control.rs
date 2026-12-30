@@ -263,6 +263,9 @@ struct Inner {
     /// was. Lets [`ControlPlane::restore_all_vcpus`] tell "all online and nothing asked of the
     /// guest since" (no wait needed) from "a shrink may still be in flight".
     last_cpu_target: Mutex<Option<u32>>,
+    /// The guest's vCPUs stay as they are ([`ControlPlane::hold_vcpus`]). Locked across every
+    /// answer to a report, so none is on its way once it is held.
+    vcpus_held: Mutex<bool>,
     /// Consecutive QGA vCPU failures. Fedora leaves every RPC enabled and gates the agent in
     /// SELinux instead (`virt_qemu_ga_t`), so a `guest-set-vcpus` that is refused looks like a
     /// normal error reply — and would otherwise be retried every tick forever. After
@@ -346,6 +349,7 @@ impl ControlPlane {
             shutdown_asked: Mutex::new(None),
             guest_vcpus_online: Mutex::new(None),
             last_cpu_target: Mutex::new(None),
+            vcpus_held: Mutex::new(false),
             agent_cpu_report_at: Mutex::new(None),
             qga_vcpu_failures: AtomicU64::new(0),
             agent_mem_report_at: Mutex::new(None),
@@ -503,6 +507,13 @@ impl ControlPlane {
         if let Some(policy) = &self.inner.vcpu_policy {
             policy.watch_worker(pid);
         }
+    }
+
+    /// Keep the vCPU policy from changing anything in the guest while `held`: from just before a
+    /// suspend's [`ControlPlane::restore_all_vcpus`] until the suspend is over. Its reports are
+    /// still read.
+    pub fn hold_vcpus(&self, held: bool) {
+        *self.inner.vcpus_held.lock().unwrap() = held;
     }
 
     /// Ask the guest to bring every vCPU back online, and wait (briefly) until it says it did.
@@ -940,6 +951,10 @@ impl Inner {
             return;
         }
 
+        let held = self.vcpus_held.lock().unwrap();
+        if *held {
+            return;
+        }
         let (vcpus, load1, load5) = match (qga.get_vcpus(), qga.load()) {
             (Ok(v), Ok((l1, l5, _))) => (v, l1, l5),
             (Err(e), _) | (_, Err(e)) => {
@@ -1565,7 +1580,9 @@ fn serve_loop(
                 let now = Instant::now();
                 *inner.guest_vcpus_online.lock().unwrap() = Some((now, p.online));
                 *inner.agent_cpu_report_at.lock().unwrap() = Some(now);
-                if let Some(policy) = &inner.vcpu_policy
+                let held = inner.vcpus_held.lock().unwrap();
+                if !*held
+                    && let Some(policy) = &inner.vcpu_policy
                     && let Some(target) = policy.on_pressure(&p)
                 {
                     reply(&Message::CpuTarget(target), CHANNEL_CONTROL)?;
@@ -2155,6 +2172,43 @@ mod tests {
         let started = Instant::now();
         assert!(!plane.restore_all_vcpus(Duration::from_millis(400)));
         assert!(started.elapsed() >= Duration::from_millis(400));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// While a suspend is under way nothing may shrink the guest: the snapshot does not record an
+    /// offline vCPU, and would restore it as online.
+    #[test]
+    fn a_held_guest_is_not_asked_to_change_its_vcpus() {
+        let path = std::env::temp_dir().join(format!(
+            "limina-ctl-heldvcpu-{}-{:?}.sock",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let policy =
+            crate::vcpu_policy::VcpuPolicy::new(10, crate::vcpu_policy::CpuReclaim::Moderate);
+        let plane = ControlPlane::start(&path, None, policy, None, false).unwrap();
+        let mut agent = vcpu_agent(&path);
+        // One the policy always answers: more to run than there are vCPUs online.
+        let busy = Message::CpuPressure(limina_proto::CpuPressure {
+            nr_running: 12,
+            online: 4,
+            present: 10,
+            ..Default::default()
+        });
+        agent
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+
+        plane.hold_vcpus(true);
+        write_message(&mut agent, CHANNEL_CONTROL, &busy).unwrap();
+        assert!(
+            read_message(&mut agent).is_err(),
+            "a held guest was asked for something"
+        );
+        plane.hold_vcpus(false);
+        write_message(&mut agent, CHANNEL_CONTROL, &busy).unwrap();
+        let (_, msg) = read_message(&mut agent).expect("no answer once it was let go");
+        assert!(matches!(msg, Message::CpuTarget(_)), "{msg:?}");
         let _ = std::fs::remove_file(&path);
     }
 

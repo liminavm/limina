@@ -8,12 +8,17 @@
 //! second waited for the first to finish (macOS 27.0.1, `spikes/fullscreen-title-bar`). Started the
 //! moment the first finishes, the second usually still missed its first push at the top edge; a
 //! little later it did not. So one window goes at a time, with a pause between ([`settled`]).
+//!
+//! Nor does a window closed on its way into fullscreen stay closed: AppKit finishes the change and
+//! puts it back on the desktop, on screen and with nothing left to close it
+//! (`spikes/fullscreen-title-bar/closing.swift`). So it is closed once the change is over ([`close`]).
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSWindow, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
@@ -45,10 +50,15 @@ impl Changes {
         self.last_end = Some(now);
     }
 
-    fn settled(&self, now: Instant) -> bool {
+    /// Whether `window` is still changing, as far as it is waited for.
+    fn changing(&self, window: usize, now: Instant) -> bool {
         self.under_way
             .iter()
-            .all(|&(_, since)| now.duration_since(since) >= PATIENCE)
+            .any(|&(w, since)| w == window && now.duration_since(since) < PATIENCE)
+    }
+
+    fn settled(&self, now: Instant) -> bool {
+        self.under_way.iter().all(|&(w, _)| !self.changing(w, now))
             && self
                 .last_end
                 .is_none_or(|end| now.duration_since(end) >= PAUSE)
@@ -57,6 +67,38 @@ impl Changes {
 
 thread_local! {
     static CHANGES: RefCell<Changes> = RefCell::default();
+    /// Windows to close when their change is over.
+    static CLOSING: RefCell<Vec<Retained<NSWindow>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn changing(window: &NSWindow) -> bool {
+    let key = window as *const NSWindow as usize;
+    CHANGES.with(|c| c.borrow().changing(key, Instant::now()))
+}
+
+/// Close `window`: now, or unseen until its change is over and then by [`close_due`].
+pub(super) fn close(window: &Retained<NSWindow>) {
+    if !changing(window) {
+        window.close();
+        return;
+    }
+    window.setAlphaValue(0.0);
+    CLOSING.with(|c| {
+        let mut closing = c.borrow_mut();
+        if !closing.contains(window) {
+            log::info!("window: closing once its fullscreen change is over");
+            closing.push(window.clone());
+        }
+    });
+}
+
+/// Close the windows whose change is over. Every tick.
+pub(super) fn close_due() {
+    // Out of the list first: closing one runs the observers below.
+    let due: Vec<_> = CLOSING.with(|c| c.borrow_mut().extract_if(.., |w| !changing(w)).collect());
+    for window in due {
+        window.close();
+    }
 }
 
 /// Whether the next window may go: none is on its way into or out of fullscreen, nor was just now.
@@ -77,7 +119,7 @@ pub(super) fn observe() {
         // SAFETY: the center passes a notification that is valid for the call.
         unsafe { n.as_ref() }
             .object()
-            .map(|w| objc2::rc::Retained::as_ptr(&w) as usize)
+            .map(|w| Retained::as_ptr(&w) as usize)
     };
     let began = RcBlock::new(move |n: NonNull<NSNotification>| {
         if let Some(w) = key(n) {
@@ -133,6 +175,20 @@ mod tests {
         c.began(1, t + Duration::from_millis(20));
         c.ended(1, t + Duration::from_millis(30));
         assert!(c.settled(t + Duration::from_millis(30) + PAUSE));
+    }
+
+    #[test]
+    fn a_window_is_closed_when_its_own_change_is_over() {
+        let t = Instant::now();
+        let mut c = Changes::default();
+        c.began(1, t);
+        c.began(2, t);
+        assert!(c.changing(1, t));
+        assert!(!c.changing(3, t));
+        c.ended(1, t);
+        assert!(!c.changing(1, t));
+        assert!(c.changing(2, t));
+        assert!(!c.changing(2, t + PATIENCE));
     }
 
     #[test]

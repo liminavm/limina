@@ -7,7 +7,7 @@
 //! either side of the NIC (`docs/design/multi-vm-networking.md` §3.5). The supervisor picks the
 //! port, distinct per VM, explicitly (`--ssh-port`) or as the first free one from
 //! [`DEFAULT_SSH_PORT`] up ([`allocate_ssh_port`]), so two VMs that both leave it unset still
-//! don't fight over 2222. It moves while the VM runs ([`SshForward::set`]) over the worker's
+//! don't fight over 2222, even started at the same moment ([`Claim`]). It moves while the VM runs ([`SshForward::set`]) over the worker's
 //! network control link, and every worker spawned after a move binds the moved port.
 
 use std::io::Write;
@@ -28,6 +28,8 @@ struct At {
     port: u16,
     /// limina chose the port, so it may choose another: nobody asked for this one.
     chosen: bool,
+    /// Keeps another limina from choosing it, also while no worker listens there.
+    claim: Option<Claim>,
 }
 
 /// The host end of the guest's SSH forward, shared between the run that started the worker and
@@ -42,9 +44,13 @@ pub struct SshForward {
 impl SshForward {
     /// The forward a worker holds, moved over its control `link`. `chosen` says limina picked the
     /// port rather than the user.
-    pub fn on_worker(port: u16, chosen: bool, link: Endpoint) -> Self {
+    pub fn on_worker(port: u16, chosen: bool, claim: Option<Claim>, link: Endpoint) -> Self {
         SshForward {
-            at: Arc::new(Mutex::new(At { port, chosen })),
+            at: Arc::new(Mutex::new(At {
+                port,
+                chosen,
+                claim,
+            })),
             link: Some(link),
         }
     }
@@ -56,6 +62,7 @@ impl SshForward {
             at: Arc::new(Mutex::new(At {
                 port,
                 chosen: false,
+                claim: None,
             })),
             link: None,
         }
@@ -78,12 +85,13 @@ impl SshForward {
         if !at.chosen || port_is_free(at.port) {
             return None;
         }
-        let port = allocate_ssh_port(None).ok()?;
+        let (port, claim) = allocate_ssh_port(None).ok()?;
         log::info!(
             "forward: port {} was taken meanwhile; using {port}",
             at.port
         );
         at.port = port;
+        at.claim = claim;
         Some(port)
     }
 
@@ -117,6 +125,7 @@ impl SshForward {
         *at = At {
             port,
             chosen: false,
+            claim: Claim::take(port),
         };
         Ok(())
     }
@@ -143,32 +152,62 @@ pub(crate) fn worker_request(link: &Endpoint, request: &str) -> Result<()> {
 // VMs can run in parallel without the caller hand-picking non-colliding ports.
 // ---------------------------------------------------------------------------
 
+/// A port one limina has picked, for as long as it runs. The worker binds the port some time after
+/// it is picked, and until then it looks free to the next machine that starts.
+///
+/// A lock on a file of the port's, which goes with the process. It only keeps liminas of this user
+/// from picking the same one: what else is on the Mac shows by the port not being free.
+#[derive(Debug)]
+pub struct Claim {
+    _lock: std::fs::File,
+}
+
+impl Claim {
+    fn take(port: u16) -> Option<Claim> {
+        Self::take_in(&std::env::temp_dir().join("limina-ssh-ports"), port)
+    }
+
+    /// `None` when another limina has it, or when nothing can be locked there.
+    fn take_in(dir: &std::path::Path, port: u16) -> Option<Claim> {
+        use std::os::fd::AsRawFd;
+        std::fs::create_dir_all(dir).ok()?;
+        let lock = std::fs::File::create(dir.join(port.to_string())).ok()?;
+        // SAFETY: a valid fd, held by the value this returns.
+        let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        (rc == 0).then_some(Claim { _lock: lock })
+    }
+}
+
 /// True if `port` can be bound on loopback right now (nothing else holds it). A transient probe:
-/// we bind then immediately drop the listener so the worker can take the port. Inherently TOCTOU,
-/// but VMs start seconds apart and a worker binds its forward early in its start, so in practice
-/// the next VM's scan already sees this one's port held.
+/// we bind then immediately drop the listener so the worker can take the port. A [`Claim`] covers
+/// the time in between.
 pub(crate) fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-/// First free port at or above `base` (scanning up to 65535) per the injected `is_free` probe.
+/// First port at or above `base` (scanning up to 65535) that `take` gets, with what it got.
 /// Pure (probe injected) so the scan policy is unit-tested without binding real sockets.
-fn first_free_port(base: u16, is_free: impl Fn(u16) -> bool) -> Option<u16> {
-    (base..=u16::MAX).find(|&p| is_free(p))
+fn first_port<T>(base: u16, take: impl Fn(u16) -> Option<T>) -> Option<(u16, T)> {
+    (base..=u16::MAX).find_map(|p| Some((p, take(p)?)))
 }
 
 /// Resolve a VM's host SSH-forward port: honor an explicit `requested` port (erroring early
 /// if it is already in use, so the user gets a clear message instead of a silently-dead forward),
 /// or auto-allocate the first free port from [`DEFAULT_SSH_PORT`] upward when `None` — what lets
 /// two VMs that both omit `--ssh-port` run in parallel without colliding on 2222.
-pub(crate) fn allocate_ssh_port(requested: Option<u16>) -> Result<u16> {
+pub(crate) fn allocate_ssh_port(requested: Option<u16>) -> Result<(u16, Option<Claim>)> {
     match requested {
-        Some(p) if port_is_free(p) => Ok(p),
+        // Asked for, so it is taken whoever has claimed it: a port limina chose can be chosen again.
+        Some(p) if port_is_free(p) => Ok((p, Claim::take(p))),
         Some(p) => bail!(
             "host port {p} is already in use; pick another --ssh-port or omit it to auto-allocate"
         ),
-        None => first_free_port(DEFAULT_SSH_PORT, port_is_free)
-            .with_context(|| format!("no free host port at or above {DEFAULT_SSH_PORT}")),
+        // Claimed first: free and then claimed could be another's that has bound it in between.
+        None => first_port(DEFAULT_SSH_PORT, |p| {
+            Claim::take(p).filter(|_| port_is_free(p))
+        })
+        .map(|(p, claim)| (p, Some(claim)))
+        .with_context(|| format!("no free host port at or above {DEFAULT_SSH_PORT}")),
     }
 }
 
@@ -205,8 +244,32 @@ mod tests {
         assert_eq!(forward.repick_if_taken(), None, "free again, so it stays");
     }
 
+    /// Two machines started in the same second both saw 2222 free, and the second one's worker then
+    /// found it taken and did not start.
     #[test]
-    fn first_free_port_returns_the_first_unused_from_the_base() {
+    fn a_port_is_picked_once_before_any_worker_listens_there() {
+        let (first, _held) = allocate_ssh_port(None).unwrap();
+        let (second, _also) = allocate_ssh_port(None).unwrap();
+        assert_ne!(first, second);
+        assert!(port_is_free(first) && port_is_free(second));
+    }
+
+    #[test]
+    fn a_claim_goes_with_its_holder() {
+        let dir = std::env::temp_dir().join(format!("limina-port-claims-{}", std::process::id()));
+        let held = Claim::take_in(&dir, 2222).expect("nobody has it");
+        assert!(Claim::take_in(&dir, 2222).is_none());
+        assert!(Claim::take_in(&dir, 2223).is_some());
+        drop(held);
+        assert!(Claim::take_in(&dir, 2222).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn first_port_returns_the_first_unused_from_the_base() {
+        let first_free_port = |base, free: fn(u16) -> bool| {
+            first_port(base, |p| free(p).then_some(())).map(|(p, _)| p)
+        };
         // Auto-allocation scans UP from the base, taking the first free port — so the first VM
         // gets the familiar 2222 and each later VM the next slot, with no manual port-picking.
         assert_eq!(

@@ -11,7 +11,8 @@
 //! Lifecycle:
 //! - spawn the worker in its **own process group** so a terminal Ctrl-C (SIGINT to
 //!   the foreground group) hits only us, not the worker; we forward shutdown explicitly.
-//! - on SIGINT/SIGTERM: ask the guest to power off (SIGTERM → worker → shutdown eventfd).
+//! - on SIGINT/SIGTERM, or SIGHUP when the terminal it runs in is closed: ask the guest to power
+//!   off (SIGTERM → worker → shutdown eventfd).
 //! - if the guest doesn't power off within the grace period, say so and keep waiting: an
 //!   ordinary stop never SIGKILLs a running guest. Only an explicit force does (a second stop
 //!   signal — double Ctrl-C, `limina stop --force` — or Force Stop in the window's menu).
@@ -62,6 +63,9 @@ pub const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
 /// control center reads the reason back (`center::spawn`).
 pub const NOT_RESUMED: &str = "the session was not resumed: ";
 
+/// Begins the log line of a forced stop: how the control center tells one from a start that failed.
+pub const FORCED: &str = "force stop requested";
+
 /// What a refused resume tells the user, in the log, the window and the control center alike.
 pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session could not be resumed, and \
     the session is kept. A disk or the SSH port it needs may be in use by another VM: stop that \
@@ -104,10 +108,73 @@ const MIN_HEALTHY_UPTIME: Duration = Duration::from_secs(5);
 /// Give up relaunching after this many back-to-back rapid reboots (boot-loop backstop).
 const MAX_RAPID_REBOOTS: u32 = 5;
 
-/// Bound on the whole M9.2 suspend bracket (worker: pulse suspend button → wait the guest to
-/// s2idle-quiesce [≤45s] → snapshot [seconds for a 1–2 GB image]). If the worker hasn't exited 126
-/// by now the guest could not quiesce; the supervisor gives up and the VM keeps running.
-pub(crate) const SUSPEND_BRACKET_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the worker has to say what becomes of a suspend (pulse the suspend button, then wait
+/// ≤45 s for the guest to s2idle-quiesce and 10 s more for one that does it late). It says so
+/// either way ([`Bracket`]); this is for a worker that cannot. The save itself has no bound: it
+/// takes as long as the guest's memory and the Mac's disk make it.
+const SUSPEND_BRACKET_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// [`SUSPEND_BRACKET_TIMEOUT`], or what a test asks for instead.
+fn suspend_bracket_timeout() -> Duration {
+    std::env::var("LIMINA_TEST_SUSPEND_BRACKET_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(SUSPEND_BRACKET_TIMEOUT, Duration::from_secs)
+}
+
+/// Where the worker is with the suspend it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bracket {
+    /// Waiting for the guest to go quiet.
+    Deciding,
+    /// Writing the snapshot. It ends with the worker, or with [`Bracket::Over`].
+    Saving,
+    /// It is not going to happen; the guest runs on.
+    Over,
+}
+
+static BRACKET: std::sync::Mutex<Bracket> = std::sync::Mutex::new(Bracket::Deciding);
+
+fn bracket() -> std::sync::MutexGuard<'static, Bracket> {
+    BRACKET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Why a suspend the worker was asked for `ago` is over with the VM still running, if it is.
+fn suspend_given_up(at: Bracket, ago: Duration, timeout: Duration) -> Option<&'static str> {
+    match at {
+        Bracket::Over => Some("the guest could not get ready for it, or its state not be saved"),
+        Bracket::Deciding if ago >= timeout => Some("the worker did not say what became of it"),
+        Bracket::Deciding | Bracket::Saving => None,
+    }
+}
+
+/// Read what this worker says of the VM's state (`limina-vmm`'s `state_link`) until it is gone.
+fn follow_state(link: OwnedFd) {
+    let spawned = std::thread::Builder::new()
+        .name("worker-state".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(std::fs::File::from(link)).lines() {
+                let Ok(line) = line else { return };
+                log::info!("worker: {line}");
+                note_state(&line);
+            }
+        });
+    if let Err(e) = spawned {
+        log::error!("no thread to follow the worker's state with: {e}");
+    }
+}
+
+fn note_state(line: &str) {
+    use crate::runtime_ctl::{DiskFull, set_disk_full};
+    match line.split_once(' ').unwrap_or((line, "")) {
+        ("diskfull", words) => set_disk_full(DiskFull::parse(words)),
+        ("diskroom", _) => set_disk_full(None),
+        ("suspend", "saving") => *bracket() = Bracket::Saving,
+        ("suspend", "over") => *bracket() = Bracket::Over,
+        _ => log::warn!("the worker said something unknown of the VM's state: {line:?}"),
+    }
+}
 
 /// How long the suspend bracket waits for the guest to confirm every vCPU is back online before
 /// snapshotting anyway. A handful of sysfs writes at ~1 report/s, so this is generous; it is
@@ -163,6 +230,27 @@ extern "C" fn on_signal(_sig: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+/// What a hang-up puts in the terminal's place, and which of our stdio were that terminal (bits
+/// 0 to 2). Settled when the handler goes in, so the handler has nothing to find out.
+static NULL_FD: AtomicI32 = AtomicI32::new(-1);
+static ON_TERMINAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The terminal this run was started from was closed: a request to stop, as Ctrl-C there is. It is
+/// not counted with the stop signals, because a shell passes the hang-up on and two would force the
+/// stop. Nothing can be written to that terminal any more, and `eprintln!` panics on a failed
+/// write, so what goes to it goes nowhere from here on.
+extern "C" fn on_hangup(_sig: libc::c_int) {
+    let null = NULL_FD.load(Ordering::SeqCst);
+    let mask = ON_TERMINAL.load(Ordering::SeqCst);
+    for fd in 0..3 {
+        if null >= 0 && mask & (1 << fd) != 0 {
+            // SAFETY: async-signal-safe, onto this process's own stdio.
+            unsafe { libc::dup2(null, fd) };
+        }
+    }
+    STOP.store(true, Ordering::SeqCst);
+}
+
 /// Set by the SIGTSTP handler (a `limina suspend` request relayed to the supervisor pid); observed
 /// by the monitor loop, which relays it to the worker as the M9.2 suspend bracket. Distinct from
 /// [`STOP`] — suspend is snapshot-and-teardown-to-resume, not power-off.
@@ -187,7 +275,14 @@ pub fn request_stop() {
 /// Ask for the M9.2 suspend bracket exactly as `limina suspend`'s SIGTSTP does — used by the
 /// windowed session's close-to-suspend policy (M9.4). Observed by the monitor loop, which
 /// relays SIGTSTP to the worker; on success the worker exits [`WORKER_EXIT_SNAPSHOT`].
+///
+/// Not while the guest is paused for want of disk space: it cannot get itself ready, and there is
+/// no room for the snapshot either.
 pub fn request_suspend() {
+    if crate::runtime_ctl::disk_full().is_some() {
+        log::warn!("not suspending: the guest is paused until the Mac has room for its disk");
+        return;
+    }
     SUSPEND.store(true, Ordering::SeqCst);
 }
 
@@ -290,6 +385,29 @@ fn install_signal_handlers() -> Result<()> {
                 "installing signal handlers: {}",
                 std::io::Error::last_os_error()
             );
+        }
+
+        // SIGHUP → stop, unless whoever started us has it ignored (`nohup`).
+        let mut was: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut was) == 0
+            && was.sa_sigaction != libc::SIG_IGN
+        {
+            if NULL_FD.load(Ordering::SeqCst) < 0 {
+                let mask = (0..3).filter(|&fd| libc::isatty(fd) == 1);
+                ON_TERMINAL.store(mask.fold(0, |m, fd| m | 1 << fd), Ordering::SeqCst);
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+                NULL_FD.store(null, Ordering::SeqCst);
+            }
+            let mut hup: libc::sigaction = std::mem::zeroed();
+            hup.sa_sigaction = on_hangup as *const () as usize;
+            libc::sigemptyset(&mut hup.sa_mask);
+            hup.sa_flags = libc::SA_RESTART;
+            if libc::sigaction(libc::SIGHUP, &hup, std::ptr::null_mut()) != 0 {
+                anyhow::bail!(
+                    "installing SIGHUP handler: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
 
         // SIGTSTP → suspend request (M9.2). Its default disposition is *stop the process* (job
@@ -747,6 +865,9 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     let (qga_host, qga_worker) = socketpair(libc::SOCK_STREAM)?;
     args.push("--qga-fd".into());
     args.push(qga_worker.as_raw_fd().to_string().into());
+    let (state_host, state_worker) = socketpair(libc::SOCK_STREAM)?;
+    args.push("--state-fd".into());
+    args.push(state_worker.as_raw_fd().to_string().into());
     // The debug port (`org.limina.debug.0`). Unlike the two agent ports, nobody but this
     // function needs its host end: the responder is started right here, so no spawn path can
     // forget it (`crate::debug_port`).
@@ -907,6 +1028,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     let mut fds = inherit_fds.to_vec();
     fds.push(spice_worker.as_raw_fd());
     fds.push(qga_worker.as_raw_fd());
+    fds.push(state_worker.as_raw_fd());
     fds.push(debug_worker.as_raw_fd());
     if let Some((_, worker)) = &serial {
         fds.push(worker.as_raw_fd());
@@ -983,6 +1105,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     // when the worker exits, which is how a reboot relaunch unblocks the old reader thread.
     drop(spice_worker);
     drop(qga_worker);
+    drop(state_worker);
     drop(debug_worker);
     drop(link_ends);
     if let Some((host, worker)) = serial {
@@ -1000,6 +1123,9 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
         crate::serial_console::serve(host, log);
     }
     WORKER_PID.store(child.id() as i32, Ordering::Release);
+    // What the last worker was waiting for went with it.
+    crate::runtime_ctl::set_disk_full(None);
+    follow_state(state_host);
     crate::debug_port::serve(
         debug_host,
         crate::debug_port::Identity::for_launch(crate::debug_port::Launch::new(
@@ -1070,9 +1196,14 @@ fn install_panic_kill_hook() {
         default(info);
         let pid = WORKER_PID.swap(0, Ordering::AcqRel);
         if pid > 0 {
-            eprintln!("limina: supervisor panic — killing the VM worker (process group {pid})");
             // SAFETY: plain signal send to the process group we spawned and still own.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
+            // Not `eprintln!`, which panics when the terminal is gone.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "limina: supervisor panic — killed the VM worker (process group {pid})"
+            );
         }
         std::process::abort();
     }));
@@ -1126,6 +1257,7 @@ pub fn monitor(
     // reading once the worker exists.
     if let Some(c) = control {
         c.watch_worker(pid);
+        c.hold_vcpus(false);
     }
     let mut shutdown_at: Option<Instant> = None;
     let mut sigterm_sent = false;
@@ -1174,18 +1306,29 @@ pub fn monitor(
         // M9.2 suspend bracket: relay a `limina suspend` (SIGTSTP to us) to the worker, which
         // pulses the guest suspend button, waits for the guest to s2idle-quiesce, snapshots it, and
         // exits 126 (caught by `try_wait` above → we return 126, the caller persists `[suspended]`).
-        // If the guest can't quiesce (e.g. a virtiofs mount refuses s2idle) the worker wakes it and
-        // keeps running — never exiting 126 — so we bound the wait and, on timeout, give up and let
-        // the VM keep running, clearing the request so a later suspend can retry.
+        // If the guest can't quiesce (e.g. a virtiofs mount refuses s2idle) the worker wakes it,
+        // says so and keeps running — never exiting 126 — and we clear the request so a later
+        // suspend can retry.
+        if SUSPEND.load(Ordering::SeqCst)
+            && suspend_at.is_none()
+            && crate::runtime_ctl::disk_full().is_some()
+        {
+            log::warn!("suspend dropped: the guest is paused until the Mac has room for its disk");
+            clear_suspend_request();
+        }
         if SUSPEND.load(Ordering::SeqCst) && suspend_at.is_none() && shutdown_at.is_none() {
             // Undo any dynamic vCPU offlining FIRST, so the snapshot about to be taken holds a
             // fully-online machine (task #41 — the guest-visible online set is not in the
             // snapshot format, so a snapshot taken while a vCPU is offline restores it as online
             // and the two sides' bookkeeping disagrees). Bounded and advisory: an unconfirmed
             // restore still gets its snapshot.
+            // And hold them there until the bracket is over: a shrink answered while the worker
+            // saves would be in the snapshot.
             if let Some(c) = control {
+                c.hold_vcpus(true);
                 c.restore_all_vcpus(VCPU_RESTORE_BEFORE_SNAPSHOT);
             }
+            *bracket() = Bracket::Deciding;
             log::info!("suspend requested → running the suspend bracket (SIGTSTP → worker)");
             unsafe {
                 libc::kill(pid, libc::SIGTSTP);
@@ -1193,15 +1336,14 @@ pub fn monitor(
             suspend_at = Some(Instant::now());
         }
         if let Some(t) = suspend_at
-            && t.elapsed() >= SUSPEND_BRACKET_TIMEOUT
+            && let Some(why) = suspend_given_up(*bracket(), t.elapsed(), suspend_bracket_timeout())
         {
-            log::warn!(
-                "suspend bracket did not complete within {SUSPEND_BRACKET_TIMEOUT:?} (guest \
-                     could not quiesce — e.g. a virtiofs mount); the VM keeps running"
-            );
-            SUSPEND.store(false, Ordering::SeqCst);
-            SUSPEND_FROM_SIGNAL.store(false, Ordering::SeqCst);
+            log::warn!("not suspended: {why}; the VM keeps running");
+            clear_suspend_request();
             suspend_at = None;
+            if let Some(c) = control {
+                c.hold_vcpus(false);
+            }
         }
 
         if STOP.load(Ordering::SeqCst) && shutdown_at.is_none() {
@@ -1267,7 +1409,7 @@ pub fn monitor(
             }
 
             if force_stop_requested() {
-                log::warn!("force stop requested (second signal); SIGKILL");
+                log::warn!("{FORCED} (second signal); SIGKILL");
                 let _ = child.kill();
                 let status = child.wait().context("waiting on worker after SIGKILL")?;
                 return Ok(report_exit(status));
@@ -1408,6 +1550,17 @@ fn report_exit(status: ExitStatus) -> i32 {
 mod tests {
 
     use super::*;
+
+    /// Giving up on a suspend while its snapshot is written tells the user the VM runs on, and
+    /// then it is gone.
+    #[test]
+    fn a_suspend_is_not_given_up_while_it_is_saved() {
+        let (bound, long) = (Duration::from_secs(60), Duration::from_secs(600));
+        assert_eq!(suspend_given_up(Bracket::Saving, long, bound), None);
+        assert_eq!(suspend_given_up(Bracket::Deciding, bound / 2, bound), None);
+        assert!(suspend_given_up(Bracket::Deciding, long, bound).is_some());
+        assert!(suspend_given_up(Bracket::Over, Duration::ZERO, bound).is_some());
+    }
 
     #[test]
     fn a_fresh_worker_binds_the_forward_where_it_is_now() {

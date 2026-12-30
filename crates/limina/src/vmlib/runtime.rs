@@ -90,7 +90,7 @@ pub fn acquire(bundle: &VmBundle) -> Result<RunLock> {
             let who = read_pid(bundle)
                 .map(|p| format!(" (supervisor pid {p})"))
                 .unwrap_or_default();
-            anyhow::anyhow!("VM {} is already running{who}", bundle.dir_name())
+            anyhow::anyhow!("VM {} is already running{who}", bundle.shown_name())
         } else {
             anyhow::Error::new(e).context(format!("locking {}", path.display()))
         }
@@ -127,6 +127,10 @@ pub enum MachineState {
     Running {
         pid: i32,
     },
+    /// Its guest is stopped where it was: the Mac has no room for what it writes to its disk.
+    Paused {
+        pid: i32,
+    },
     /// Suspended, with its window still up: the supervisor waits there for a click to resume.
     Parked {
         pid: i32,
@@ -137,11 +141,14 @@ pub enum MachineState {
     },
 }
 
-/// What a supervisor says of itself: whether it is parked, and whether it was asked to stop.
+/// What a supervisor says of itself: whether it is parked, whether it was asked to stop, whether its
+/// guest is paused for want of disk space, and whether a suspend is under way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Told {
     pub parked: bool,
     pub stopping: bool,
+    pub disk_full: bool,
+    pub suspending: bool,
 }
 
 impl MachineState {
@@ -151,6 +158,7 @@ impl MachineState {
         match up {
             Some((pid, told)) if told.stopping => MachineState::Stopping { pid },
             Some((pid, told)) if told.parked => MachineState::Parked { pid },
+            Some((pid, told)) if told.disk_full => MachineState::Paused { pid },
             // A session on disk under a live supervisor is one it is writing, or has just resumed.
             Some((pid, _)) => MachineState::Running { pid },
             None if session => MachineState::Suspended,
@@ -162,6 +170,7 @@ impl MachineState {
     pub fn pid(self) -> Option<i32> {
         match self {
             MachineState::Running { pid }
+            | MachineState::Paused { pid }
             | MachineState::Parked { pid }
             | MachineState::Stopping { pid } => Some(pid),
             MachineState::Stopped | MachineState::Suspended => None,
@@ -191,6 +200,7 @@ impl std::fmt::Display for MachineState {
             MachineState::Stopped => "stopped",
             MachineState::Suspended | MachineState::Parked { .. } => "suspended",
             MachineState::Running { .. } => "running",
+            MachineState::Paused { .. } => "paused, disk full",
             MachineState::Stopping { .. } => "shutting down",
         };
         match self.pid() {
@@ -252,8 +262,8 @@ pub fn signal_suspend(pid: i32) -> Result<()> {
 
 /// Suspend a running managed VM and wait until the suspend is recorded: signal its supervisor
 /// ([`signal_suspend`]), then wait for a `[suspended]` record whose snapshot is newer than any
-/// there before. The bracket is bounded (worker quiesce ≤45 s + the snapshot; the supervisor
-/// gives up at 60 s), so 75 s covers it with margin. Blocking: never on a UI thread.
+/// there before, or for the supervisor to give the suspend up ([`SuspendWait`]). Blocking: never on
+/// a UI thread.
 ///
 /// It returns once the supervisor has also settled: exited, or parked on the suspended guest.
 /// The record lands while the supervisor is still winding down (a window saves its restore
@@ -270,17 +280,22 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
     if told.parked {
         return Ok(());
     }
+    anyhow::ensure!(
+        !told.disk_full,
+        "{} is paused because the Mac's disk is full. Free some space first",
+        bundle.shown_name()
+    );
     // A snapshot already on disk before the request must not read as this suspend's success.
     let before = suspend_stamp(bundle);
     signal_suspend(pid)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
+    let mut wait = SuspendWait::new();
     let mut landed_at = None;
     loop {
+        let expired = wait.expired(pid);
         // Lock first: the record is written before the supervisor exits, so reading it second
         // cannot miss a suspend that landed just before the exit.
         let running = is_up(bundle);
         let landed = suspend_stamp(bundle).is_some_and(|s| Some(s) != before);
-        let expired = std::time::Instant::now() >= deadline;
         let settled = landed && {
             let since = *landed_at.get_or_insert_with(std::time::Instant::now);
             !running || since.elapsed() >= SETTLE_GRACE || is_parked(pid)
@@ -289,13 +304,13 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
             SuspendVerdict::Suspended => return Ok(()),
             SuspendVerdict::StoppedWithout => anyhow::bail!(
                 "{} stopped without recording a snapshot (it may have powered off instead)",
-                bundle.dir_name()
+                bundle.shown_name()
             ),
             SuspendVerdict::NotSuspended => anyhow::bail!(
-                "{} was not suspended: no snapshot was recorded within 75s. A guest that cannot \
+                "{} was not suspended. A guest that cannot \
                  quiesce (a virtiofs share, or one ignoring the suspend button) is woken and \
                  keeps running",
-                bundle.dir_name()
+                bundle.shown_name()
             ),
             SuspendVerdict::Wait => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
@@ -317,8 +332,43 @@ fn ask(pid: i32) -> Told {
         .map(|i| Told {
             parked: i.parked,
             stopping: i.stopping,
+            disk_full: i.disk_full,
+            suspending: i.suspending,
         })
         .unwrap_or_default()
+}
+
+/// How long the wait for a suspend goes on with nothing landed. A supervisor that says a suspend is
+/// under way is waited for as long as it says so, because writing out a big guest takes what it
+/// takes, and one that stops saying so has given it up.
+pub struct SuspendWait {
+    since: std::time::Instant,
+    began: bool,
+}
+
+impl SuspendWait {
+    /// For a supervisor that never says (too old, or not answering): the guest's 45 s to go quiet,
+    /// the save, and a margin.
+    const UNSAID: std::time::Duration = std::time::Duration::from_secs(75);
+
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        SuspendWait {
+            since: std::time::Instant::now(),
+            began: false,
+        }
+    }
+
+    /// Whether the supervisor `pid` is not going to suspend any more. To be asked BEFORE looking
+    /// for the snapshot: one that landed and was resumed at once also ends the saying so.
+    pub fn expired(&mut self, pid: i32) -> bool {
+        self.over(ask(pid).suspending, self.since.elapsed())
+    }
+
+    fn over(&mut self, suspending: bool, waited: std::time::Duration) -> bool {
+        self.began |= suspending;
+        !suspending && (self.began || waited >= Self::UNSAID)
+    }
 }
 
 /// How long [`suspend_and_wait`] waits, after the suspend lands, for the supervisor to exit or
@@ -383,7 +433,7 @@ pub fn wait_stopped(bundle: &VmBundle, timeout: std::time::Duration) -> bool {
     // One that cannot be read names no disks to wait for.
     if let Ok(cfg) = bundle.load() {
         let disks = super::preflight::writable_disks(bundle, &cfg);
-        wait_for_disks(&bundle.dir_name(), &disks, DISK_RELEASE_GRACE);
+        wait_for_disks(&bundle.shown_name(), &disks, DISK_RELEASE_GRACE);
     }
     true
 }
@@ -445,7 +495,16 @@ mod tests {
     #[test]
     fn a_machine_is_in_one_state() {
         use MachineState::*;
-        let told = |parked, stopping| Some((7, Told { parked, stopping }));
+        let told = |parked, stopping| {
+            Some((
+                7,
+                Told {
+                    parked,
+                    stopping,
+                    ..Told::default()
+                },
+            ))
+        };
         for (up, session, want) in [
             (None, false, Stopped),
             (None, true, Suspended),
@@ -464,6 +523,18 @@ mod tests {
         assert_eq!(Stopping { pid: 7 }.to_string(), "shutting down (pid 7)");
         assert!(Parked { pid: 7 }.is_up() && !Parked { pid: 7 }.has_guest());
         assert!(!Suspended.is_up() && Suspended.is_suspended());
+    }
+
+    #[test]
+    fn a_suspend_is_waited_for_as_long_as_it_is_under_way() {
+        let (soon, late) = (std::time::Duration::from_secs(1), SuspendWait::UNSAID * 4);
+        let mut said = SuspendWait::new();
+        assert!(!said.over(false, soon), "it may not have started yet");
+        assert!(!said.over(true, soon));
+        assert!(!said.over(true, late), "a slow save is not a failure");
+        assert!(said.over(false, soon), "given up is known at once");
+        let mut unsaid = SuspendWait::new();
+        assert!(unsaid.over(false, late));
     }
 
     /// A supervisor may keep running after a suspend it completed (parked, or still winding

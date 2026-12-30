@@ -704,10 +704,18 @@ SABOTAGES = [
     (
         'a window goes fullscreen while another is on its way',
         'crates/limina/src/window/space_change.rs',
-        """            .all(|&(_, since)| now.duration_since(since) >= PATIENCE)""",
-        """            .all(|_| true)""",
+        """        self.under_way.iter().all(|&(w, _)| !self.changing(w, now))""",
+        """        self.under_way.iter().all(|_| true)""",
         'crates/limina',
         'the_next_window_waits_for_every_change_to_end',
+    ),
+    (
+        'a window is closed in the middle of its fullscreen change',
+        'crates/limina/src/window/space_change.rs',
+        """            .any(|&(w, since)| w == window && now.duration_since(since) < PATIENCE)""",
+        """            .any(|&(w, since)| w == window && now.duration_since(since) > PATIENCE)""",
+        'crates/limina',
+        'a_window_is_closed_when_its_own_change_is_over',
     ),
     (
         'a window goes fullscreen the moment another is there',
@@ -770,6 +778,40 @@ SABOTAGES = [
             continue;""",
         'crates/limina',
         'a_suspended_vm_names_a_setting_that_no_longer_fits',
+    ),
+    (
+        'a suspend is given up while its snapshot is written',
+        'crates/limina/src/supervisor.rs',
+        """        Bracket::Deciding if ago >= timeout => Some""",
+        """        _ if ago >= timeout => Some""",
+        'crates/limina',
+        'a_suspend_is_not_given_up_while_it_is_saved',
+    ),
+    (
+        'a guest under suspend is asked to change its vCPUs',
+        'crates/limina/src/control.rs',
+        """                if !*held
+""",
+        """                if (*held || true)
+""",
+        'crates/limina',
+        'a_held_guest_is_not_asked_to_change_its_vcpus',
+    ),
+    (
+        'the command line stops waiting for a slow save',
+        'crates/limina/src/vmlib/runtime.rs',
+        """        !suspending && (self.began || waited >= Self::UNSAID)""",
+        """        !suspending && self.began || waited >= Self::UNSAID""",
+        'crates/limina',
+        'a_suspend_is_waited_for_as_long_as_it_is_under_way',
+    ),
+    (
+        'two machines pick one SSH port',
+        'crates/limina/src/forward.rs',
+        """        (rc == 0).then_some(Claim { _lock: lock })""",
+        """        (rc == 0 || true).then_some(Claim { _lock: lock })""",
+        'crates/limina',
+        'a_port_is_picked_once_before_any_worker_listens_there',
     ),
     (
         'a session whose record is gone is resumed on a guess',
@@ -1196,6 +1238,56 @@ SABOTAGES = [
         """                Some(a) if l.0 != a.0 => {""",
         'third_party/libkrun/src/devices',
         'tpm::tis::tests::a_higher_locality_may_seize_and_the_loser_is_told',
+    ),
+    (
+        'the GPU host is given every descriptor the worker holds',
+        'crates/limina-gpu-host/src/client.rs',
+        """                libc::POSIX_SPAWN_CLOEXEC_DEFAULT as libc::c_short,""",
+        """                0,""",
+        'crates/limina-gpu-host',
+        'the_gpu_host_gets_none_of_our_descriptors',
+    ),
+    (
+        "a context's objects are not bounded",
+        'crates/limina-gpu-host/src/exec.rs',
+        """        if !self.restoring && !self.tally.has_room(buried) {""",
+        """        if false && !self.tally.has_room(buried) {""",
+        'crates/limina-gpu-host',
+        'a_contexts_objects_are_bounded',
+    ),
+    (
+        'views of views nest without end',
+        'crates/limina-gpu-host/src/exec.rs',
+        """        if self.objects.record(c.parent)?.depth >= MAX_DEPTH {""",
+        """        if self.objects.record(c.parent)?.depth > 10 * MAX_DEPTH {""",
+        'crates/limina-gpu-host',
+        'a_chain_of_views_is_bounded',
+    ),
+    (
+        "a context's arenas are not bounded",
+        'crates/limina-gpu-host/src/server.rs',
+        """            if arenas.len() >= MAX_ARENAS || !metal::arenas_have_room(r.size) {""",
+        """            if !metal::arenas_have_room(r.size) {""",
+        'crates/limina-gpu-host',
+        'a_contexts_arenas_are_bounded',
+    ),
+    (
+        'the GPU never hands a bad control chain back',
+        'third_party/libkrun/src/devices/src/virtio/gpu/worker.rs',
+        """                        return_bad_chain(&mut control_queue.lock().unwrap(), &mem, head.index, &e);
+""",
+        """""",
+        'third_party/libkrun/src/devices/.',
+        'a_chain_outside_guest_memory_does_not_end_the_worker',
+    ),
+    (
+        'a guest-handle blob is created as an ordinary one',
+        'third_party/libkrun/src/devices/src/virtio/gpu/virtio_gpu.rs',
+        """            return Err(ErrInvalidParameter);
+        } else if resource_create_blob.blob_mem""",
+        """        } else if resource_create_blob.blob_mem""",
+        'third_party/libkrun/src/devices/.',
+        'a_blob_flag_nobody_implements_is_refused',
     ),
 ]
 

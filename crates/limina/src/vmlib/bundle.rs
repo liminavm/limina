@@ -387,8 +387,11 @@ pub fn ensure_volume_mounted(dir: &Path) -> Result<()> {
 }
 
 /// Resolve a VM spec to a bundle: a path if it looks like one (contains a separator or
-/// ends in `.liminavm`), else a name looked up in the library (case-insensitive on
-/// miss, matching the macOS filesystem's own posture).
+/// ends in `.liminavm`), else a name looked up in the library: the one the machine is shown by,
+/// which Settings can change, or its folder's, which that leaves alone. The shown name comes first,
+/// since it is the one `limina ls` prints, and case matters only where it tells two apart.
+///
+/// Two machines shown by one name are refused rather than picked from: deleting takes a name too.
 pub fn resolve(spec: &str) -> Result<VmBundle> {
     let looks_like_path = spec.contains('/') || spec.ends_with(&format!(".{BUNDLE_EXT}"));
     if looks_like_path {
@@ -405,14 +408,36 @@ pub fn resolve(spec: &str) -> Result<VmBundle> {
     // case-insensitive APFS), so downstream consumers (ls, the control center) get
     // consistent path keys. Exact-case match wins over a case-insensitive one.
     let all = list()?;
-    if let Some(b) = all.iter().find(|b| b.dir_name() == spec) {
-        return Ok(b.clone());
-    }
-    if let Some(b) = all.iter().find(|b| b.dir_name().eq_ignore_ascii_case(spec)) {
-        return Ok(b.clone());
+    let shown: Vec<String> = all.iter().map(VmBundle::shown_name).collect();
+    let folders: Vec<String> = all.iter().map(VmBundle::dir_name).collect();
+    let exact = |name: &str| name == spec;
+    let alike = |name: &str| name.to_lowercase() == spec.to_lowercase();
+    for (names, matches) in [
+        (&shown, &exact as &dyn Fn(&str) -> bool),
+        (&folders, &exact),
+        (&shown, &alike),
+        (&folders, &alike),
+    ] {
+        let found: Vec<&VmBundle> = std::iter::zip(&all, names)
+            .filter(|(_, name)| matches(name))
+            .map(|(b, _)| b)
+            .collect();
+        match found[..] {
+            [] => {}
+            [one] => return Ok(one.clone()),
+            _ => anyhow::bail!(
+                "{} VMs are named {spec:?}; name one by its folder: {}",
+                found.len(),
+                found
+                    .iter()
+                    .map(|b| b.path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
     }
     let lib = library_dir();
-    let names: Vec<String> = all.iter().map(|b| b.dir_name()).collect();
+    let names = shown;
     anyhow::bail!(
         "no VM named {spec:?} in {} (available: {})",
         lib.display(),
@@ -621,6 +646,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_renamed_machine_is_found_by_the_name_it_shows() {
+        let _guard = env_lock();
+        let lib = scratch_library("resolve-renamed");
+        unsafe { std::env::set_var("LIMINA_VM_LIBRARY", &lib) };
+        let rename = |b: &VmBundle, name: &str| {
+            let mut cfg = b.load().unwrap();
+            cfg.identity.name = Some(name.into());
+            b.save(&cfg).unwrap();
+        };
+        let work = create(&basic_opts("Fedora"), &lib).unwrap();
+        rename(&work, "Work");
+        assert_eq!(resolve("Work").unwrap(), work);
+        assert_eq!(resolve("work").unwrap(), work);
+        assert_eq!(
+            resolve("Fedora").unwrap(),
+            work,
+            "its folder still names it"
+        );
+
+        // Its old name is another machine's now, and that is the one `limina ls` shows it for.
+        let other = create(&basic_opts("Debian"), &lib).unwrap();
+        rename(&other, "Fedora");
+        assert_eq!(resolve("Fedora").unwrap(), other);
+        assert!(resolve("nope").unwrap_err().to_string().contains("Work"));
+
+        rename(&other, "Work");
+        let err = resolve("Work").unwrap_err().to_string();
+        assert!(err.contains("Debian.liminavm"), "{err}");
+        assert_eq!(resolve("Debian").unwrap(), other);
+
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
     fn save_is_atomic_and_reloadable() {
         let _guard = env_lock();
         let lib = scratch_library("save");
@@ -658,7 +718,7 @@ pub(crate) mod tests {
 
     #[test]
     fn display_name_prefers_the_override_and_falls_back_to_the_bundle() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let lib = scratch_library("display-name");
         let bundle = create(&basic_opts("Fedora"), &lib).unwrap();
 

@@ -76,7 +76,7 @@ pub fn start_vm(bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
 fn start_with(exe: &Path, bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
     let cfg = bundle
         .load()
-        .with_context(|| format!("reading {}'s definition", bundle.dir_name()))?;
+        .with_context(|| format!("reading {}'s definition", bundle.shown_name()))?;
     let name = bundle.display_name(&cfg);
     // A machine forced to stop a moment ago holds its disks a little longer than it seems to run.
     let disks = preflight::writable_disks(bundle, &cfg);
@@ -101,7 +101,7 @@ fn start_with(exe: &Path, bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         .context("spawning limina start")?;
     log::info!(
         "control center: started {} (supervisor pid {})",
-        bundle.dir_name(),
+        bundle.shown_name(),
         child.id()
     );
     until_up(bundle, &mut child);
@@ -116,6 +116,12 @@ fn start_with(exe: &Path, bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         if status.success() || (started.elapsed() > STARTUP_GRACE && !refused) {
             return;
         }
+        if was_asked_to_stop(
+            status,
+            &std::fs::read_to_string(&log_path).unwrap_or_default(),
+        ) {
+            return;
+        }
         let detail = explain_early_exit(&log_path);
         log::warn!("control center: {name} failed to start: {detail}");
         if let Ok(mut q) = errors.lock() {
@@ -123,6 +129,14 @@ fn start_with(exe: &Path, bundle: &VmBundle, errors: &ErrorSink) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Whether a run that ended with `status` and left `log` was stopped by someone, here or anywhere:
+/// forced to, or signalled before it was far enough to take a stop in order.
+fn was_asked_to_stop(status: std::process::ExitStatus, log: &str) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    matches!(status.signal(), Some(libc::SIGTERM | libc::SIGINT))
+        || log.contains(crate::supervisor::FORCED)
 }
 
 /// Wait until the machine reads as up, or `child`, its supervisor, will not have it so: a start
@@ -136,7 +150,7 @@ fn until_up(bundle: &VmBundle, child: &mut Child) {
         if begun.elapsed() >= TAKES_ITS_LOCK {
             log::warn!(
                 "control center: {} is not up {TAKES_ITS_LOCK:?} after it was started",
-                bundle.dir_name()
+                bundle.shown_name()
             );
             return;
         }
@@ -177,7 +191,8 @@ fn explain_early_exit(log_path: &std::path::Path) -> String {
         .collect();
     let tail: String = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     if let Some(hint) = known_cause(&text) {
-        return format!("{hint}\n\nThe log is {}.", log_path.display());
+        let stop = if hint.ends_with('.') { "" } else { "." };
+        return format!("{hint}{stop}\n\nThe log is {}.", log_path.display());
     }
     if tail.is_empty() {
         return "the supervisor exited immediately and logged nothing.".into();
@@ -241,6 +256,19 @@ fn stop_for_good(bundle: &VmBundle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_that_was_stopped_did_not_fail() {
+        use std::os::unix::process::ExitStatusExt;
+        let exited = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let forced = format!("[t WARN x] {} (second signal)\n", crate::supervisor::FORCED);
+        assert!(was_asked_to_stop(exited(137), &forced));
+        let signalled = std::process::ExitStatus::from_raw(libc::SIGTERM);
+        assert!(was_asked_to_stop(signalled, ""));
+        assert!(!was_asked_to_stop(exited(1), "[t ERROR x] VmCreate\n"));
+        let crashed = std::process::ExitStatus::from_raw(libc::SIGSEGV);
+        assert!(!was_asked_to_stop(crashed, ""));
+    }
 
     /// The window has said it, and the center says the same rather than the end of a log.
     #[test]

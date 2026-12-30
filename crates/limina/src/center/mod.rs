@@ -19,7 +19,7 @@
 
 mod asking;
 mod capture;
-mod cards;
+pub(crate) mod cards;
 mod controller;
 mod live;
 mod menus;

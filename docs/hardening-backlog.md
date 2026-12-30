@@ -286,47 +286,19 @@ built at that width. In one-line rows the "…" button alone can end about 4 poi
 (4 of 11, at 800, 860 and 1000 points); the next resize puts it right. Next: what the stale height is
 in `view::list_row` when the columns change.
 
-### Control center: small things from the UI test plan
-- **The memory legend cuts "free" to "fr…"** at window widths of about 770 to 774 points with two
-  machines running, where it should wrap (check A5).
-- **A sidebar click made just as a machine stops can be lost** (2 of 5 with no pause). A command
-  chosen next, Move to Trash included, then means the machine selected before; its alert names it.
-- **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was
-  given; `bundle::resolve` looks up only the bundle directory's, so `limina suspend "<new name>"` finds
-  no such VM. Next: look up the shown name after the directory's, refusing one two machines share.
-- **A refused suspend names the machine twice, differently.** The alert reads "Suspending <new name>:
-  <directory> was not suspended": `runtime::suspend_and_wait` uses `dir_name()`, not `shown_name()`.
-- **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
-  at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
-- **The window stops short of 740 points the first time** it is made narrower with two cards abreast
-  (818 or 782 seen, with one jump down from 1000 or more): the cards hold it until the next tick puts
-  them in one column, and a second request reaches 740. Dragging the edge goes straight there, as does
-  the list.
-- **Making the window taller can leave Machines scrolled down**, with the memory box cut off at the
-  top: 740x800 to 740x1000 with six machines, 2 of 3 tries. The details page does the same after a
-  start or a resume: its memory box loses its title and figures at 1000 points wide, in 3 of 5 tries,
-  until the window is resized.
-- **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
-- **A machine whose window shows the "can't resume" alert reads as running** on its card and in
-  `limina ls` until the alert is dismissed.
-- **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
-- **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
-  it by hand first.
-- **A machine that is only asking whether to start counts as running** in the window's title while
-  "Start …?" is up: `cards::summary` counts every `Phase::Busy` as running. Next: leave out one that
-  has no process yet.
-- **The refused-resume alert ends without a full stop** ("The session is kept"). `resume::refusal`
-  leaves it out for the callers that carry on after it; the alert should add it.
+### Small things around suspend, resume and broken machines
+- `limina suspend`, the window's button and closing the window leave the card at Running until the save
+  ends (16 to 20 s for a 4 GB guest). Only the Machine menu's Suspend shows Working….
+- Behind the "can't resume" alert the VM window's title says Running or Resuming.
+- An SSH connection within about a second of a window's resume was closed in 4 tries of 7, and worked a
+  second later.
+- "Cannot start: disk …" is cut before its reason when the path is long, on the card and in the list. The
+  machine's page and the tooltip have it whole.
+- `limina ls` prints a broken machine's whole TOML error, several lines of it, into its table.
+- `limina create --disk` onto another volume writes the image's holes out too, and can fill the volume.
 
-### Closing the terminal of a `limina start` strands the machine
-
-The supervisor of a machine started from a terminal goes with the terminal, and its worker goes on with
-the disk locked. `limina ls` says the machine is stopped and a start says its disk is in use; only
-ending the worker by hand frees it. The supervisor has to shut the guest down on a hang-up, or detach
-from the terminal, or the next start has to find and take over the worker. Seen in the UI test plan.
-The launcher is meant to kill the worker when its supervisor goes, and does when the output is a file.
-Likely, not proven: its `eprintln!` just before the kill (`crates/limina-launch/src/lib.rs`) panics on
-the dead terminal. Next: a test that closes the terminal, then a write there that cannot panic.
+### Return does not dismiss the VM window's "can't resume" alert
+Seen with synthetic keys only: try it by hand first.
 
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
@@ -391,49 +363,13 @@ machine always has both. Owed is the host half: record every managed VM's serial
 only a `--console` run's, read it programmatically (the debug port or the CLI), and let the window
 switch between the display and a terminal view of the serial line, as QEMU's monitor views do.
 
-### The command line knows a machine by its folder, the control center by its name
-Settings renames a machine in `vm.toml` and leaves its folder alone. `limina list` then shows the new
-name, and `limina suspend <that name>` finds nothing: `vmlib::bundle::resolve` matches the folder. The
-messages written for both name the folder too, so the center can say "Suspending New Name: Old Name
-was not suspended" (`vmlib/runtime.rs`, `vmlib/preflight.rs`). Accept either name, say so when two
-machines share one, and use `VmBundle::shown_name` in the messages.
-
 ---
 
 ## Storage
 
-### A full host disk reaches the guest as an I/O error, and its file system goes read-only
-The virtio-blk worker answers a failed host `flush`/`sync` with `RequestError::FlushingToDisk`
-(libkrun `devices/src/virtio/block/worker.rs`, the `VIRTIO_BLK_T_FLUSH` arm), and every request
-error reaches the guest as `VIRTIO_BLK_S_IOERR`; nothing in the block device or the worker treats
-ENOSPC differently or pauses the VM. So ENOSPC on the host volume, which a large build on the same
-disk can cause, aborts the guest's btrfs transaction and forces it read-only until a reboot;
-writes since the last commit are lost. Seen on a dev guest: `FlushingToDisk(… "No space left on
-device")` in the worker log, `forced readonly` in the guest. Fix shape: pause the VM on ENOSPC and
-resume once space returns (QEMU's `werror=enospc` default), and say so in the window, rather than
-failing the request.
-
 ---
 
 ## Suspend/restore
-
-### The worker's quiesce budget plus a slow save can outrun the supervisor's bracket timeout
-The worker waits up to 45 s for the guest to quiesce (`QUIESCE_TIMEOUT`,
-`crates/limina-vmm/src/krun/mod.rs`) and then writes the snapshot; the supervisor abandons the
-bracket at 60 s (`SUSPEND_BRACKET_TIMEOUT`, `supervisor.rs`). A guest that quiesces late and a
-large RAM dump can together pass 60 s, so the supervisor reports the suspend abandoned while the
-worker completes it. Fix: have the supervisor's bound start at the worker's quiesce verdict (or
-extend while the worker reports a save in progress) rather than at the request.
-
-### The supervisor abandons the suspend bracket while the worker may still be saving
-When the bracket times out the supervisor clears `SUSPEND` and carries on as if the VM kept
-running (`supervisor.rs`, after `SUSPEND_BRACKET_TIMEOUT`), but the worker may still be writing the
-snapshot (previous entry). The vCPU policy runs throughout: the bracket re-onlines every vCPU first
-(`restore_all_vcpus`), because the online set is not in the snapshot and an offline vCPU restores
-as online (the comment at the bracket, task #41), yet nothing stops `on_pressure` or the QGA tick
-from answering the next report with a shrink before the worker snapshots, or while it is still
-saving after the timeout. Next: freeze the vCPU policy from the bracket's start until the worker
-answers (saved, or resumed); an L1 test with a deliberately slow save that pins both halves.
 
 ### A suspend asked for seconds after boot times out
 About 7 s after the guest came up, 5 suspends of 8 ran into the supervisor's bracket timeout and the
@@ -450,11 +386,6 @@ timeout leaves (`coredumpctl`).
 One shutdown asked for just after boot also took about 45 s (seen once, in a UI test run, which did
 not look at the guest's journal). The same length suggests the same timeout, and then a resume is not
 needed for it; check the journal for the unit that timed out at the next sighting.
-
-### A renamed VM is not found by its new name on the command line
-After a rename in Settings `limina ls` shows the new name, but `limina check` finds the machine only
-by its bundle directory's name, which a rename keeps. Next: one name lookup that reads `vm.toml`,
-used by every command that takes a name.
 
 ### Some device threads can still write guest RAM while a snapshot dumps it
 `save_snapshot` holds every device with a `DumpGate` (`VirtioDevice::dump_gate`) from the GPU
@@ -490,6 +421,12 @@ in the renderer snapshot payload, and feed it to the re-created codec with deliv
 before the guest's next frame. virglrs keeps no such unit log, so it has to be built; cost is one
 keyframe interval of bitstream per live codec, and the AV1 serializer's held-frame state has to
 travel with it.
+
+### A texture of three 32-bit channels is empty after a restore
+`R32G32B32` (float, uint, sint) on the GLES host: no framebuffer reads it, and no integer format one
+does read has its 12-byte texel to copy it into, so a snapshot leaves it out and says so in the
+worker log ("SKIPPED"). No program seen using one. Next, if one is: draw it into a four-channel
+texture and read that (virglrs `src/vrend/transfer.rs`).
 
 ### A suspend asked for while GNOME starts is lost
 `gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
@@ -802,16 +739,6 @@ both tables from `hv_gic_get_intid` when EL2 is on, and the test with them.
 
 ---
 
-## GPU correctness in the guest's own drivers
-
-### The guest's KosmicKrisp lacks the fence after an image read
-
-A shader that reads a texel of a read-write image and then writes it can read its own later write:
-Metal reorders the two. The host driver fences after such a read (KK_WORKAROUND_21,
-`limina-kk`); the guest's branch, `metal-native-context`, does not carry it, and an application on
-the Metal transport compiles its shaders there. Take the commit, rebuild the vendor drivers and
-deliver them with the next guest-tools round.
-
 ## GPU robustness — guest-reachable aborts & containment
 
 ### The "no guest-reachable aborts" audit, restated for virglrs
@@ -828,27 +755,10 @@ fixes, Kani proofs over the venus command stream, ring and guest-memory access
 (`src/venus/cs.rs`, `src/venus/ring.rs`, `src/guest_mem.rs`, `src/vrend/transfer.rs`), and fuzz
 targets for `venus_command`, `tgsi_translate`, `h264_annexb`, `h265_picture`, `av1_frame` and
 `sync_blob` (`third_party/virglrs/fuzz`). No fuzz target covers the classic vrend command decoder
-(`src/vrend/decode.rs`), which is how a guest's GL stream reaches zink. The guest-reachable aborts
-that survive are in libkrun's virtio-gpu device (next entry).
+(`src/vrend/decode.rs`), which is how a guest's GL stream reaches zink.
 
 Next: a vrend decode fuzz target. Recount KK's asserts (`vulkan/` and the `vk_meta*` it compiles in)
 only when a KK hardening pass is scheduled.
-
-### Guest-controlled input aborts libkrun's virtio-gpu device
-Two guest-reachable panics, both taking the device with them:
-- **Descriptor chains.** The GPU worker builds each control-queue chain's reader and writer with
-  `Reader::new(..).unwrap()` / `Writer::new(..).unwrap()`, and each cursor-queue chain's reader the
-  same way (libkrun `devices/src/virtio/gpu/worker.rs`). Popping a chain checks only the descriptor
-  table, so a descriptor whose buffer lies outside guest RAM fails `Reader::new`
-  (`FindMemoryRegion`, `descriptor_utils.rs`), and the panic ends the GPU worker thread: every
-  context, scanout and fence of the VM stops.
-- **Blob flags.** `resource_create_blob` (`virtio_gpu.rs`) panics with `GUEST_HANDLE unimplemented`
-  when the guest's `blob_flags` carries `VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE`; the flags arrive
-  from the guest unmasked.
-
-Reaching either needs a crafted guest kernel, not an application. Fix, RED-first: log the bad chain
-and complete it with an error (or skip it) instead of unwrapping; answer the flag with
-`ErrInvalidParameter`.
 
 ### A virglrs panic ends 3D for the rest of the VM's life
 A panic inside virglrs on the render thread is caught at the rutabaga boundary: every call into
@@ -1459,29 +1369,11 @@ host.
 set (`var_os(..).is_none()`), so any value, `0` included, starts the GPU host. Fix: read the
 value, not its presence.
 
-### The GPU host has no resource budget
-Each arena is capped at 4 GiB (`MAX_ARENA`, `crates/limina-gpu-host/src/metal.rs`), but neither
-the number of arenas a context creates nor the number of objects is bounded. Arenas shared through
-a blob resource are not placed in the 16 GiB arena window (libkrun `devices/src/virtio/gpu/ext.rs`,
-the `ARENA_FLAG_BLOB` arm of arena creation), so the window does not bound them either. Every object
-also keeps a copy of its creation payload for restore (`Record.payload` in `crates/limina-gpu-host/src/journal.rs`), and a
-`CREATE_LIBRARY_DATA` is filed with its bytes inline, up to 256 MiB per library. One guest process
-can therefore grow the GPU host without limit. Fix: a per-context budget of arenas, objects and
-recorded bytes, refused with `OutOfMemory` like an allocation failure.
-
 ### Nothing fuzzes the Metal transport
 The fuzz workspace (`fuzz/`) covers the control frame, CTAP2 and the vdagent stream; no target
 reaches the command ring's consumer, the executor's decoders or the library loader, though the ring
 and every command come from a guest. Next: a ring-consumer target and an executor-decode target
 (no Metal needed for the decode half), then the loader (previous entries).
-
-### The GPU host inherits the worker's descriptors
-`GpuHost::spawn` starts the GPU host with `posix_spawn` and no file actions or attributes
-(`crates/limina-gpu-host/src/client.rs`), so every worker descriptor not marked close-on-exec
-crosses into it. Observed on a dogfood VM (`lsof -p` on its GPU host): descriptors 10 to 38, one
-for each `--*-fd` on the worker's command line (control, input, spice, QGA, debug port, serial,
-balloon, FIDO and the rest), all open in the GPU host. Fix: spawn with
-`POSIX_SPAWN_CLOEXEC_DEFAULT` and pass only what it needs.
 
 ### Fence order within a file is only a userspace promise
 All of a file's fences share one dma-fence context (`lf->fence_ctx` in
@@ -1695,11 +1587,6 @@ after a resume only. Where the guest keeps its address (a fresh interface), the 
 the move would do. Where it gets another one, they have to reach it before the old address goes: ask
 before the carrier drops, and drop it once the guest has answered.
 
-### Force Stop just after Start says the machine failed to start
-The control center then shows "… failed to start" with a page of log, though the user asked for the
-stop. Seen in 2 of 4 tries, both within about 2 s of Start. Next: read how the center tells a failed
-start from a stopped one, and leave out the stops it asked for itself.
-
 ### Offer PipeWire the ALSA driver's delay upstream
 `spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and
 writes its text and every reply: PipeWire's `AGENTS.md` allows generated commits and nothing else, and
@@ -1707,18 +1594,26 @@ bans for it. Guests without our tools
 keep video some 200 ms ahead of its sound over a Bluetooth headset until it lands; with them,
 `limina-agent-session` sets it (`sound_delay.rs`), and withdraws once PipeWire counts it itself.
 
-### mpv freezes and Showtime is green with hardware decode
-On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames
-(3 of 3) as virglrs refuses `Transfer3d: the format has more than one plane and cannot be transferred
-as one`; Showtime shows a plain green picture, and the right one without the VA decoders. Next: which
-resource each reads back, and whether the refusal should be a per-plane copy.
+### GTK copies hardware-decoded video through the CPU
+GTK's Vulkan renderer takes a decoded NV12 picture only if the driver images it, and our venus lists no
+two-plane format for DRM modifiers, so GTK maps each picture and uploads it again (Showtime, 1280x720:
+"Unoptimized upload for dmabuf NV12"). The picture is right. Next: venus importing the two-plane
+surface of a decode target.
 
-### Firefox skips more frames of a 60 fps clip with hardware decode
-Of a 1080p60 VP9 clip on 2560x1440, M1 Max, release build, 19 to 35 % of the frames never reach the
-screen on the Metal transport and 28 to 32 % on the virgl tier; 12 to 19 % with Firefox's software
-decoder, none with Chromium's. A 30 fps clip loses none. The host decodes all 60 a second
-(`VIRGLRS_SUBMIT_STATS`), and decoding without waiting at END_FRAME changes nothing (20 to 32 %).
-Next: what Firefox does with a picture between `vaSyncSurface` and its compositor.
+### A packed 4:2:2 surface cannot be read back
+`R8G8_R8B8_422_UNORM` is stored as RGBA8, four bytes a pixel, where the guest's pages hold two, so
+virglrs refuses the readback ("the pages do not hold the transfer"). mpv maps one while it probes
+formats and carries on. No program seen needing it.
+
+### Firefox shows a 60 fps clip at 33 to 44 on GNOME
+Firefox takes its refresh ticks from the compositor's frame callbacks. With a video playing on mutter it
+settles into two pictures every three refreshes: its frame lands just after a vblank, the flip waits for
+the next one, and the tick after that comes 30 ms later. Neither the decoder nor the GPU is behind:
+hardware and software decode drop the same 16 to 24 frames a second of a 1080p60 VP9 clip, fences signal
+within 4 ms, and `widget.wayland.vsync.enabled=false` (Firefox's own timer) shows 59 to 60 with none
+dropped. On KWin the same Firefox and drivers drop 3. Measured 2026-12-30, 2560x1440 headless, virgl.
+Next: report it to Firefox or mutter with the fence trace; whether our guest tools should set that
+preference is a decision, since it changes the user's browser.
 
 ### mpv's VA-API path cannot render on venus
 `mpv --hwdec=vaapi` loads the driver but libplacebo's dmabuf interop fails probing surface formats —

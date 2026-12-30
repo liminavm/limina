@@ -284,7 +284,7 @@ fn check_suspended(bundle: &VmBundle, cfg: &VmConfig, out: &mut Vec<Finding>) {
         out.push(
             Finding::blocker(
                 Code::SuspendedRecordMissing,
-                bundle.dir_name(),
+                bundle.shown_name(),
                 resume::refusal(why),
             )
             .with_remedy(format!("to resume, put the file back. To {DISCARD}")),
@@ -388,10 +388,10 @@ fn check_running(bundle: &VmBundle, out: &mut Vec<Finding>) {
     if let Some(pid) = runtime::state_told(bundle, |_| Default::default()).pid() {
         out.push(Finding::blocker(
             Code::AlreadyRunning,
-            bundle.dir_name(),
+            bundle.shown_name(),
             format!(
                 "{} is already running (supervisor pid {pid})",
-                bundle.dir_name()
+                bundle.shown_name()
             ),
         ));
     }

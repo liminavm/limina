@@ -28,15 +28,15 @@
 repo = "https://github.com/liminavm/libkrun.git"
 upstream = "https://github.com/libkrun/libkrun.git"
 branch = "limina"
-rev = "d356d8eac9cc50689dc56b0298fb74291dd498a2"
-base = "35010041be248e17d662730b1869d249151918e2"
+rev = "f5c2b16a15b3d7e028ad1d8b6cb0b1e29523bbd2"
+base = "04d1f05277f7f14d3f2f1a9bcc8c85df5458e374"
 
 # Cardea: the guest's UEFI firmware, ours outright (Rust, MIT), docs/design/firmware-and-acpi.md.
 # Vendored like any tree; scripts/build-firmware.sh builds it natively into target/firmware/.
 [cardea]
 repo = "https://github.com/liminavm/cardea.git"
 branch = "main"
-rev = "cacaf8704b637b0d566ba34e1633ffce6862f424"
+rev = "f1dd05ca0d14648b64fad009ca42d989e6b5a562"
 
 [imago]
 repo = "https://github.com/liminavm/imago.git"
@@ -53,8 +53,8 @@ base = "478898bc9e6f489cd33f6a5104025a1e2f23b1fc"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "limina-kk"
-rev = "372ef9d95e5fd3de18db61c2330b50d564fc85c7"
-base = "3be3a5b074ded9af18d47c152ffccf92f831fa1c"
+rev = "a3b199179070f625e053b0b3ad7050066481b6bd"
+base = "c2ebefca4442424139ee59c81d806b2be3d48db9"
 tree = "/Volumes/mesa-cs/mesa"
 
 # limina's guest GPU drivers (the vendor build, -Dlimina-vendor=true): KosmicKrisp on the
@@ -66,8 +66,8 @@ tree = "/Volumes/mesa-cs/mesa"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "metal-native-context"
-rev = "4a4da788ea42230edda99a42d301f863e37d9824"
-base = "d847212e97b4c07923d9e54c4240db826636555d"
+rev = "b56ff11125b51bd2d5294c0295156f76f5fcde62"
+base = "a3b199179070f625e053b0b3ad7050066481b6bd"
 tree = "/Volumes/mesa-cs/mesa-metal-guest"
 
 # The host GPU renderer, consumed by rutabaga as a Rust crate — nothing here is loaded at
@@ -80,7 +80,7 @@ tree = "/Volumes/mesa-cs/mesa-metal-guest"
 [virglrs]
 repo = "https://github.com/liminavm/virglrs.git"
 branch = "main"
-rev = "2678e082e1f3780165944368543cf0b02a2f2a81"
+rev = "fa38c90b78ee42aa076ab1d62a1a4843f5205b5b"
 
 # janus: the TPM 2.0 engine behind libkrun's TIS device (docs/design/vtpm.md), ours outright and
 # consumed by libkrun's krun-devices as an optional path dependency (`tpm` feature).

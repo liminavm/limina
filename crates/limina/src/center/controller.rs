@@ -986,7 +986,7 @@ impl CenterController {
         let now = now();
         // The menu's three groups, in order.
         let group = |p: Phase| match p {
-            Phase::Running | Phase::Stopping | Phase::Busy => 0,
+            Phase::Running | Phase::Paused | Phase::Stopping | Phase::Busy => 0,
             Phase::Parked | Phase::Suspended => 1,
             Phase::Stopped | Phase::Broken => 2,
         };
@@ -1006,7 +1006,9 @@ impl CenterController {
                 }
                 let item = self.menu_item(mtm, &row.name, "openClicked:", "", i as isize);
                 let what = match phase {
-                    Phase::Running | Phase::Parked if row.windowed => "Show Window".to_string(),
+                    Phase::Running | Phase::Paused | Phase::Parked if row.windowed => {
+                        "Show Window".to_string()
+                    }
                     Phase::Suspended => "Resume".to_string(),
                     Phase::Stopped if row.blocked.is_none() => "Start".to_string(),
                     _ => cards::state_line(phase, row.since, now),
@@ -1477,6 +1479,7 @@ impl CenterController {
     fn build_main(&self, mtm: MainThreadMarker) -> Retained<NSView> {
         let content = NSView::new(mtm);
         let scroll = NSScrollView::new(mtm);
+        scroll.setContentView(&view::TopClip::new(mtm));
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
@@ -1520,9 +1523,8 @@ impl CenterController {
         }
         detail_slot.setHidden(true);
         resources_slot.setHidden(true);
-        // The document is at least as tall as the scroll view, so a short library sits at the
-        // top (the clip view is not flipped); the spacer takes the slack, so the views keep
-        // their spacing instead of spreading apart.
+        // The document is at least as tall as the scroll view; the spacer takes the slack, so the
+        // views keep their spacing instead of spreading apart.
         doc.setDistribution(objc2_app_kit::NSStackViewDistribution::Fill);
         let slack = NSView::new(mtm);
         slack.setContentHuggingPriority_forOrientation(
@@ -1533,6 +1535,13 @@ impl CenterController {
         doc.setTranslatesAutoresizingMaskIntoConstraints(false);
         scroll.setDocumentView(Some(&doc));
         let clip = scroll.contentView();
+        // Below the window's own resize priorities (490 is AppKit's for a drag that does not resize
+        // the window): what a page needs may be cut, and never holds the window wide or widens it.
+        let width = doc
+            .widthAnchor()
+            .constraintEqualToAnchor(&clip.widthAnchor());
+        width.setPriority(490.0);
+        scroll.setHorizontalScrollElasticity(objc2_app_kit::NSScrollElasticity::None);
         objc2_app_kit::NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
             scroll
                 .topAnchor()
@@ -1549,8 +1558,7 @@ impl CenterController {
             doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()),
             doc.leadingAnchor()
                 .constraintEqualToAnchor(&clip.leadingAnchor()),
-            doc.widthAnchor()
-                .constraintEqualToAnchor(&clip.widthAnchor()),
+            width,
             doc.heightAnchor()
                 .constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor()),
         ]));
@@ -1649,6 +1657,22 @@ impl CenterController {
         let force = fresh.is_some() && iv.force_next.take();
         let new = fresh.is_some();
         let snap = fresh.unwrap_or_else(|| iv.rows.borrow().clone());
+        // A button that is replaced between the press and the release never acts, so the page is
+        // rebuilt once the mouse is let go. Not so for a new width: that is the window's edge
+        // being dragged.
+        if NSEvent::pressedMouseButtons() & 1 != 0 {
+            let shape = self.shape_of(&snap);
+            let put_off = iv
+                .shape
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.columns == shape.columns && (force || *s != shape));
+            if put_off {
+                iv.force_next.set(force || iv.force_next.get());
+                iv.last_request.set(None);
+                return;
+            }
+        }
         // A bundle that is no longer running is done "stopping".
         iv.stopping
             .borrow_mut()
@@ -1671,6 +1695,17 @@ impl CenterController {
         let rebuilt = force || iv.shape.borrow().as_ref() != Some(&shape);
         if rebuilt {
             self.rebuild(&snap, shape.columns);
+            let turned = iv
+                .shape
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.page != shape.page);
+            // Another page starts at its top, wherever the last one was scrolled to.
+            if turned && let Some(scroll) = iv.scroll.borrow().as_ref() {
+                let clip = scroll.contentView();
+                clip.scrollToPoint(NSPoint::new(0.0, 0.0));
+                scroll.reflectScrolledClipView(&clip);
+            }
             *iv.shape.borrow_mut() = Some(shape);
         }
         // The figures change only with a snapshot; redoing them every tick would reset an open
@@ -2195,10 +2230,10 @@ impl CenterController {
             }
             Phase::Broken => ("Details", sel!(showDetailsClicked:)),
             Phase::Stopping => ("Force Stop", sel!(forceStopClicked:)),
-            Phase::Running | Phase::Parked if row.windowed => {
+            Phase::Running | Phase::Paused | Phase::Parked if row.windowed => {
                 ("Show Window", sel!(showWindowClicked:))
             }
-            Phase::Running | Phase::Parked => ("Shut Down", sel!(stopClicked:)),
+            Phase::Running | Phase::Paused | Phase::Parked => ("Shut Down", sel!(stopClicked:)),
             Phase::Suspended => ("Resume", sel!(startClicked:)),
             Phase::Stopped => ("Start", sel!(startClicked:)),
         };
@@ -2262,7 +2297,13 @@ impl CenterController {
             }
         }
         if let Some(window) = iv.window.borrow().as_ref() {
-            let summary = cards::summary(&phases);
+            // One that is worked on is counted as what it is meanwhile: a start that is still
+            // asking its question runs nothing.
+            let counted: Vec<Phase> = rows
+                .iter()
+                .map(|r| Phase::of(r, false, self.phase(r) == Phase::Stopping))
+                .collect();
+            let summary = cards::summary(&counted);
             if window.subtitle().to_string() != summary {
                 window.setSubtitle(&NSString::from_str(&summary));
             }
@@ -2353,7 +2394,7 @@ impl CenterController {
             })
             .collect();
         // The bar's own width: the legend breaks its lines by it.
-        let width = (self.body_width() - 2.0 * MARGIN - 2.0 * MEMORY_INSET).round();
+        let width = view::inside_card(self.body_width() - 2.0 * MARGIN, MEMORY_INSET);
         let shown = Some((labels.clone(), note.clone(), width));
         if *iv.memory_shown.borrow() == shown {
             return;
@@ -2883,6 +2924,7 @@ fn phase_colour(phase: Phase) -> Retained<NSColor> {
     match phase {
         Phase::Broken => NSColor::systemRedColor(),
         Phase::Running | Phase::Stopping | Phase::Busy => NSColor::systemGreenColor(),
+        Phase::Paused => NSColor::systemYellowColor(),
         Phase::Parked | Phase::Suspended => NSColor::systemOrangeColor(),
         Phase::Stopped => NSColor::tertiaryLabelColor(),
     }
