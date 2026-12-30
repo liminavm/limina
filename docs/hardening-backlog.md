@@ -1606,12 +1606,15 @@ surface of a decode target.
 virglrs refuses the readback ("the pages do not hold the transfer"). mpv maps one while it probes
 formats and carries on. No program seen needing it.
 
-### Firefox skips more frames of a 60 fps clip with hardware decode
-Of a 1080p60 VP9 clip on 2560x1440, M1 Max, release build, 19 to 35 % of the frames never reach the
-screen on the Metal transport and 28 to 32 % on the virgl tier; 12 to 19 % with Firefox's software
-decoder, none with Chromium's. A 30 fps clip loses none. The host decodes all 60 a second
-(`VIRGLRS_SUBMIT_STATS`), and decoding without waiting at END_FRAME changes nothing (20 to 32 %).
-Next: what Firefox does with a picture between `vaSyncSurface` and its compositor.
+### Firefox shows a 60 fps clip at 33 to 44 on GNOME
+Firefox takes its refresh ticks from the compositor's frame callbacks. With a video playing on mutter it
+settles into two pictures every three refreshes: its frame lands just after a vblank, the flip waits for
+the next one, and the tick after that comes 30 ms later. Neither the decoder nor the GPU is behind:
+hardware and software decode drop the same 16 to 24 frames a second of a 1080p60 VP9 clip, fences signal
+within 4 ms, and `widget.wayland.vsync.enabled=false` (Firefox's own timer) shows 59 to 60 with none
+dropped. On KWin the same Firefox and drivers drop 3. Measured 2026-12-30, 2560x1440 headless, virgl.
+Next: report it to Firefox or mutter with the fence trace; whether our guest tools should set that
+preference is a decision, since it changes the user's browser.
 
 ### mpv's VA-API path cannot render on venus
 `mpv --hwdec=vaapi` loads the driver but libplacebo's dmabuf interop fails probing surface formats —
