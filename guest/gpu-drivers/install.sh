@@ -81,7 +81,11 @@ need_packages() {
   esac
   [ "${1:-}" = user ] && kernel=()
   case "$pm" in
-    dnf) dnf install -y "${user[@]}" "${kernel[@]}" ;;
+    dnf)
+      dnf install -y "${user[@]}" "${kernel[@]}"
+      # The headers can bring a newer libzstd, and Fedora's zstd program runs only with the libzstd
+      # it was built for: on a guest behind on updates every dracut run fails from here on.
+      if rpm -q zstd >/dev/null 2>&1; then dnf upgrade -y zstd; fi ;;
     apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y "${user[@]}" "${kernel[@]}" ;;
     pacman) pacman -S --needed --noconfirm "${user[@]}" "${kernel[@]}" ;;
     zypper) zypper --non-interactive install "${user[@]}" "${kernel[@]}" ;;
