@@ -386,7 +386,8 @@ pub fn attached_twice(bundle: &VmBundle, cfg: &VmConfig) -> Option<PathBuf> {
 pub fn attached_once(bundle: &VmBundle, opened: &VmConfig, cfg: &VmConfig) -> anyhow::Result<()> {
     match attached_twice(bundle, cfg) {
         Some(path) if attached_twice(bundle, opened).is_none() => anyhow::bail!(
-            "{} is attached more than once, as a disk or a CD-ROM. A VM does not start with one              image attached twice: remove one of them.",
+            "{} is attached more than once, as a disk or a CD-ROM. A VM does not start with one \
+             image attached twice: remove one of them.",
             path.display()
         ),
         _ => Ok(()),
@@ -1511,6 +1512,7 @@ mod tests {
         assert_eq!(attached_twice(&bundle, &cfg), Some(root.clone()));
         let refused = format!("{:#}", attached_once(&bundle, &opened, &cfg).unwrap_err());
         assert!(refused.contains("more than once"), "{refused}");
+        assert!(!refused.contains("  "), "a run of spaces in {refused:?}");
         // The same disk twice, one of them missing: the start path refuses that too.
         let mut cfg = opened.clone();
         cfg.disks = vec![

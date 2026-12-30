@@ -35,7 +35,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Image {
     pub kind: Kind,
-    /// The size the guest sees (for a raw image, the file's length).
+    /// The size the guest sees: a raw image's length, and what a qcow2 image's header says its
+    /// disk is (the file's length when it has no header to read).
     pub len: u64,
     /// What it takes on this Mac's disk: less than `len` while it is sparse.
     pub allocated: u64,
@@ -57,11 +58,28 @@ pub fn inspect(path: &Path, format: Option<DiskFormat>) -> std::io::Result<Image
     } else {
         Kind::Raw
     };
+    let len = match kind {
+        Kind::Qcow2 => qcow2_disk_size(path).unwrap_or(m.len()),
+        _ => m.len(),
+    };
     Ok(Image {
         kind,
-        len: m.len(),
+        len,
         allocated: m.blocks().saturating_mul(512),
     })
+}
+
+/// The size of the disk a qcow2 image holds, from its header (version 2 and up keep it at
+/// bytes 24..32, big-endian). It is only ever shown: a guest can write such a header on a raw
+/// disk of its own, so nothing is sized or allocated by it.
+fn qcow2_disk_size(path: &Path) -> Option<u64> {
+    let mut header = [0u8; 32];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .ok()?;
+    let version = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    (&header[..4] == QCOW2_MAGIC && version >= 2)
+        .then(|| u64::from_be_bytes(header[24..32].try_into().unwrap_or_default()))
 }
 
 fn starts_as_qcow2(path: &Path) -> bool {
@@ -116,7 +134,8 @@ pub fn grow(path: &Path, to: u64) -> Result<()> {
 }
 
 /// Make a new blank raw image of `size` bytes at `path`, sparse, and its folder if it has none.
-/// Refuses a path that is already there: whatever it is, it is not ours to replace.
+/// Refuses a path that is already there: whatever it is, it is not ours to replace. A file it
+/// made and then could not size is removed again.
 pub fn create_blank(path: &Path, size: u64) -> Result<()> {
     anyhow::ensure!(
         size > 0 && size.is_multiple_of(512),
@@ -130,11 +149,31 @@ pub fn create_blank(path: &Path, size: u64) -> Result<()> {
         .create_new(true)
         .open(path)
         .with_context(|| format!("creating {}", path.display()))?;
-    f.set_len(size)
-        .with_context(|| format!("sizing {} to {size} bytes", path.display()))?;
-    f.sync_all()
-        .with_context(|| format!("syncing {}", path.display()))?;
-    Ok(())
+    let sized = f
+        .set_len(size)
+        .with_context(|| format!("sizing {} to {size} bytes", path.display()))
+        .and_then(|()| {
+            f.sync_all()
+                .with_context(|| format!("syncing {}", path.display()))
+        });
+    if sized.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    sized
+}
+
+/// The room left on the volume that holds `path`, for whoever is not root.
+/// A path that is not there yet is asked of the nearest folder above it that is.
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let there = path.ancestors().find(|p| p.exists())?;
+    let c = std::ffi::CString::new(there.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c` is a NUL-terminated path and `st` is written only by a call that succeeds.
+    let st = unsafe {
+        let mut st = std::mem::zeroed::<libc::statfs>();
+        (libc::statfs(c.as_ptr(), &mut st) == 0).then_some(st)?
+    };
+    Some(st.f_bavail.saturating_mul(u64::from(st.f_bsize)))
 }
 
 /// Parse a disk size into bytes: `50G`, `512M`, `1T`, `100K` (binary, ×1024), with an optional
@@ -193,6 +232,41 @@ pub fn round_up_mib(bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_qcow2_image_is_the_size_its_header_gives_the_disk() {
+        let path = scratch("qcow2-size");
+        let mut header = vec![0u8; 512];
+        header[..4].copy_from_slice(QCOW2_MAGIC);
+        header[4..8].copy_from_slice(&3u32.to_be_bytes());
+        header[24..32].copy_from_slice(&(64u64 << 30).to_be_bytes());
+        std::fs::write(&path, &header).unwrap();
+        let image = inspect(&path, None).unwrap();
+        assert_eq!(image.kind, Kind::Qcow2);
+        assert_eq!(image.len, 64 << 30);
+        // Vouched for as qcow2 with no header to read: all there is to go by is the file.
+        std::fs::write(&path, [0u8; 512]).unwrap();
+        let image = inspect(&path, Some(DiskFormat::Qcow2)).unwrap();
+        assert_eq!((image.kind, image.len), (Kind::Qcow2, 512));
+    }
+
+    #[test]
+    fn a_blank_disk_that_cannot_be_sized_leaves_nothing_behind() {
+        let path = scratch("blank-too-big");
+        assert!(create_blank(&path, 9_000_000 << 40).is_err());
+        assert!(!path.exists(), "an empty {} was left", path.display());
+    }
+
+    #[test]
+    fn free_space_is_asked_of_the_nearest_folder_that_exists() {
+        let dir = scratch("free-space");
+        let there = free_space(dir.parent().unwrap()).expect("the scratch folder is on a volume");
+        assert!(there > 0);
+        assert!(
+            free_space(&dir.join("not/made/yet.raw")).is_some(),
+            "a file not made yet is asked of the volume of the nearest folder above it"
+        );
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
