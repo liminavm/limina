@@ -54,7 +54,7 @@ impl Shape {
     pub fn of(picture: &Picture, width: f64) -> Shape {
         Shape {
             range: picture.range,
-            width: (width - 2.0 * INSET).round(),
+            width: view::inside_card(width, INSET),
             machines: picture
                 .machines
                 .iter()

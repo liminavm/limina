@@ -2377,7 +2377,7 @@ impl CenterController {
             })
             .collect();
         // The bar's own width: the legend breaks its lines by it.
-        let width = (self.body_width() - 2.0 * MARGIN - 2.0 * MEMORY_INSET).round();
+        let width = view::inside_card(self.body_width() - 2.0 * MARGIN, MEMORY_INSET);
         let shown = Some((labels.clone(), note.clone(), width));
         if *iv.memory_shown.borrow() == shown {
             return;

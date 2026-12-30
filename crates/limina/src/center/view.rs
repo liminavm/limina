@@ -124,7 +124,14 @@ pub fn hold(b: &NSBox, content: &NSView, dx: f64, dy: f64) {
         .setActive(true);
 }
 
-/// How a card or a sidebar row looks when selected and when not.
+/// The border of a card's box, which its content is laid out inside of.
+const CARD_BORDER: f64 = 1.0;
+
+/// The width of what a card `width` points wide [`hold`]s `dx` from its edges.
+pub fn inside_card(width: f64, dx: f64) -> f64 {
+    (width - 2.0 * (dx + CARD_BORDER)).floor()
+}
+
 /// A card's box, and its selection ring. The ring is the layer's border, drawn over the box's
 /// own: a box inset its content by its border's width, so a thicker border for the selection
 /// moved everything in the card by a point.
@@ -132,7 +139,7 @@ pub fn style_card(card: &NSBox, selected: bool) {
     card.setCornerRadius(10.0);
     card.setFillColor(&NSColor::controlBackgroundColor());
     card.setBorderColor(&NSColor::separatorColor());
-    card.setBorderWidth(1.0);
+    card.setBorderWidth(CARD_BORDER);
     card.setWantsLayer(true);
     if let Some(layer) = card.layer() {
         layer.setCornerRadius(10.0);
@@ -743,6 +750,14 @@ mod tests {
             "Suspended 365 days"
         );
         assert!(Col::Memory.width() >= 106.0 + 4.0, "1012 MB of 64 GB");
+    }
+
+    /// Measured with AppKit: a 500-point box with a 1-point border, its content held 16 points
+    /// from the edges, lays that out 466 wide. Two points more cut the legend's last item.
+    #[test]
+    fn a_cards_border_is_not_its_contents_to_use() {
+        assert_eq!(inside_card(500.0, 16.0), 466.0);
+        assert_eq!(inside_card(500.5, 16.0), 466.0);
     }
 
     /// The legend's items go on another line before any of them is cut.

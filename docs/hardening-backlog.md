@@ -287,8 +287,6 @@ built at that width. In one-line rows the "…" button alone can end about 4 poi
 in `view::list_row` when the columns change.
 
 ### Control center: small things from the UI test plan
-- **The memory legend cuts "free" to "fr…"** at window widths of about 770 to 774 points with two
-  machines running, where it should wrap (check A5).
 - **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
   at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
 - **The window stops short of 740 points the first time** it is made narrower with two cards abreast
