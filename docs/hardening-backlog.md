@@ -318,16 +318,6 @@ in `view::list_row` when the columns change.
 - **The refused-resume alert ends without a full stop** ("The session is kept"). `resume::refusal`
   leaves it out for the callers that carry on after it; the alert should add it.
 
-### Closing the terminal of a `limina start` strands the machine
-
-The supervisor of a machine started from a terminal goes with the terminal, and its worker goes on with
-the disk locked. `limina ls` says the machine is stopped and a start says its disk is in use; only
-ending the worker by hand frees it. The supervisor has to shut the guest down on a hang-up, or detach
-from the terminal, or the next start has to find and take over the worker. Seen in the UI test plan.
-The launcher is meant to kill the worker when its supervisor goes, and does when the output is a file.
-Likely, not proven: its `eprintln!` just before the kill (`crates/limina-launch/src/lib.rs`) panics on
-the dead terminal. Next: a test that closes the terminal, then a write there that cannot panic.
-
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
 `~/Library/Application Support/Limina/config.toml` (env > config > default, re-read per call), and

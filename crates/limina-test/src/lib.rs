@@ -748,6 +748,9 @@ pub struct GuestConfig {
     /// it flow to the test's stderr — for asserting on supervisor-side events (e.g. the
     /// control plane's "guest agent connected"). See [`Guest::wait_for_supervisor_log`].
     pub supervisor_log: bool,
+    /// Run the supervisor in a terminal of its own, as a shell would. See
+    /// [`GuestConfig::with_terminal`].
+    pub terminal: bool,
     /// Pin the supervisor-owned control socket to a known scratch path (`--control-socket`)
     /// so the harness can join the plane as a peer itself. See [`Guest::connect_control`].
     pub control_socket: bool,
@@ -834,6 +837,7 @@ impl GuestConfig {
             net_netd: false,
             net_mac: None,
             supervisor_log: false,
+            terminal: false,
             control_socket: false,
             balloon_control: false,
             memory: None,
@@ -933,6 +937,7 @@ impl GuestConfig {
             net_netd: false,
             net_mac: None,
             supervisor_log: false,
+            terminal: false,
             control_socket: false,
             balloon_control: false,
             memory: None,
@@ -1019,6 +1024,7 @@ impl GuestConfig {
             net_netd: false,
             net_mac: None,
             supervisor_log: false,
+            terminal: false,
             control_socket: false,
             balloon_control: false,
             memory: None,
@@ -1063,6 +1069,7 @@ impl GuestConfig {
             net_netd: false,
             net_mac: None,
             supervisor_log: false,
+            terminal: false,
             control_socket: false,
             balloon_control: false,
             memory: None,
@@ -1133,6 +1140,7 @@ impl GuestConfig {
             net_netd: false,
             net_mac: None,
             supervisor_log: false,
+            terminal: false,
             control_socket: false,
             balloon_control: false,
             memory: None,
@@ -1550,6 +1558,13 @@ impl GuestConfig {
         self
     }
 
+    /// Start the supervisor in a terminal that [`Guest::close_terminal`] closes under it. What it
+    /// writes there is its log ([`GuestConfig::with_supervisor_log`]).
+    pub fn with_terminal(mut self) -> GuestConfig {
+        self.terminal = true;
+        self.with_supervisor_log()
+    }
+
     /// Enable host-side VM snapshot/suspend (M9): the worker gets `--snapshot-file
     /// <scratch>/snapshot`, so [`Guest::snapshot`] can trigger a suspend + auto-resume cycle.
     pub fn with_snapshot(mut self) -> GuestConfig {
@@ -1763,6 +1778,8 @@ pub struct Guest {
     /// The copy of the supervisor's stdout kept when its log is not captured (inside `scratch`):
     /// where [`Guest::identities`] reads the identity blocks then.
     stdout_log: Option<PathBuf>,
+    /// The terminal the supervisor runs in ([`GuestConfig::with_terminal`]), until it is closed.
+    terminal: Option<Terminal>,
     /// Path to the pinned supervisor-owned control socket (inside `scratch`), if enabled.
     control_socket: Option<PathBuf>,
     /// The armed VM snapshot path: `<scratch>/snapshot` if [`GuestConfig::snapshot`] was set,
@@ -2375,6 +2392,7 @@ impl Guest {
         // the un-captured stream times out invisibly (venus_fence_present found this —
         // its [FENCEPRESENT] worker oracle fired on stdout while the file got stderr only).
         cmd.stdin(Stdio::null());
+        let mut terminal = None;
         let supervisor_log = if cfg.supervisor_log {
             let path = scratch.join("supervisor.log");
             let file = fs::File::create(&path)
@@ -2382,8 +2400,12 @@ impl Guest {
             let stdout_file = file
                 .try_clone()
                 .with_context(|| format!("cloning supervisor log handle {path:?}"))?;
-            cmd.stderr(Stdio::from(file));
-            cmd.stdout(Stdio::from(stdout_file));
+            if cfg.terminal {
+                terminal = Some(Terminal::attach(&mut cmd, file)?);
+            } else {
+                cmd.stderr(Stdio::from(file));
+                cmd.stdout(Stdio::from(stdout_file));
+            }
             Some(path)
         } else {
             None
@@ -2404,6 +2426,8 @@ impl Guest {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawning supervisor {:?}", cfg.limina_bin))?;
+        // The terminal's other end is in `cmd` until it goes; only the run may hold it.
+        drop(cmd);
         let pid = child.id() as libc::pid_t;
         if let (Some(path), Some(pipe)) = (&stdout_log, child.stdout.take()) {
             tee_to_stdout(pipe, path.clone());
@@ -2426,6 +2450,7 @@ impl Guest {
             ssh_port: allocated_ssh_port.unwrap_or(DEFAULT_SSH_PORT),
             supervisor_log,
             stdout_log,
+            terminal,
             control_socket,
             snapshot_path,
             ssh_target_check: cfg.ssh_target_check,
@@ -2807,6 +2832,13 @@ impl Guest {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Close the terminal the supervisor runs in ([`GuestConfig::with_terminal`]), as closing its
+    /// window does: the kernel hangs it up and every later write to it fails.
+    pub fn close_terminal(&mut self) {
+        let terminal = self.terminal.take();
+        drop(terminal.expect("no terminal (use GuestConfig::with_terminal)"));
     }
 
     /// Current captured supervisor log text (lossy UTF-8; empty if not captured / nothing
@@ -3881,6 +3913,88 @@ impl Guest {
     /// the forced path.
     fn kill_stray_workers(&self) {
         kill_run_workers(self.pid, &self.vmm_bin);
+    }
+}
+
+/// The controlling side of a terminal a supervisor runs in. Dropping it hangs the terminal up.
+struct Terminal {
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Terminal {
+    /// Give `cmd` a new terminal, as the leader of a session of its own, and copy what is written
+    /// there into `log`.
+    fn attach(cmd: &mut Command, mut log: fs::File) -> Result<Terminal> {
+        use std::io::{Read, Write};
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: two out-parameters; no name, modes or size are asked for.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        anyhow::ensure!(rc == 0, "openpty: {}", std::io::Error::last_os_error());
+        // SAFETY: two fresh descriptors nothing else owns.
+        let (mut master, slave) =
+            unsafe { (fs::File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: descriptors we own. The run gets the terminal as its stdio, nothing more.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        cmd.stdin(Stdio::from(slave.try_clone()?));
+        cmd.stdout(Stdio::from(slave.try_clone()?));
+        cmd.stderr(Stdio::from(slave));
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        // The thread owns the only copy of the controlling side, so its end is the hang-up.
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while !stop.load(Ordering::Relaxed) {
+                let mut p = libc::pollfd {
+                    fd: master.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd.
+                if unsafe { libc::poll(&mut p, 1, 50) } > 0 {
+                    match master.read(&mut buf) {
+                        Ok(n) if n > 0 => {
+                            let _ = log.write_all(&buf[..n]);
+                        }
+                        _ => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+            }
+        });
+        Ok(Terminal {
+            done,
+            reader: Some(reader),
+        })
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 

@@ -11,7 +11,8 @@
 //! Lifecycle:
 //! - spawn the worker in its **own process group** so a terminal Ctrl-C (SIGINT to
 //!   the foreground group) hits only us, not the worker; we forward shutdown explicitly.
-//! - on SIGINT/SIGTERM: ask the guest to power off (SIGTERM → worker → shutdown eventfd).
+//! - on SIGINT/SIGTERM, or SIGHUP when the terminal it runs in is closed: ask the guest to power
+//!   off (SIGTERM → worker → shutdown eventfd).
 //! - if the guest doesn't power off within the grace period, say so and keep waiting: an
 //!   ordinary stop never SIGKILLs a running guest. Only an explicit force does (a second stop
 //!   signal — double Ctrl-C, `limina stop --force` — or Force Stop in the window's menu).
@@ -163,6 +164,27 @@ extern "C" fn on_signal(_sig: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+/// What a hang-up puts in the terminal's place, and which of our stdio were that terminal (bits
+/// 0 to 2). Settled when the handler goes in, so the handler has nothing to find out.
+static NULL_FD: AtomicI32 = AtomicI32::new(-1);
+static ON_TERMINAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The terminal this run was started from was closed: a request to stop, as Ctrl-C there is. It is
+/// not counted with the stop signals, because a shell passes the hang-up on and two would force the
+/// stop. Nothing can be written to that terminal any more, and `eprintln!` panics on a failed
+/// write, so what goes to it goes nowhere from here on.
+extern "C" fn on_hangup(_sig: libc::c_int) {
+    let null = NULL_FD.load(Ordering::SeqCst);
+    let mask = ON_TERMINAL.load(Ordering::SeqCst);
+    for fd in 0..3 {
+        if null >= 0 && mask & (1 << fd) != 0 {
+            // SAFETY: async-signal-safe, onto this process's own stdio.
+            unsafe { libc::dup2(null, fd) };
+        }
+    }
+    STOP.store(true, Ordering::SeqCst);
+}
+
 /// Set by the SIGTSTP handler (a `limina suspend` request relayed to the supervisor pid); observed
 /// by the monitor loop, which relays it to the worker as the M9.2 suspend bracket. Distinct from
 /// [`STOP`] — suspend is snapshot-and-teardown-to-resume, not power-off.
@@ -290,6 +312,29 @@ fn install_signal_handlers() -> Result<()> {
                 "installing signal handlers: {}",
                 std::io::Error::last_os_error()
             );
+        }
+
+        // SIGHUP → stop, unless whoever started us has it ignored (`nohup`).
+        let mut was: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut was) == 0
+            && was.sa_sigaction != libc::SIG_IGN
+        {
+            if NULL_FD.load(Ordering::SeqCst) < 0 {
+                let mask = (0..3).filter(|&fd| libc::isatty(fd) == 1);
+                ON_TERMINAL.store(mask.fold(0, |m, fd| m | 1 << fd), Ordering::SeqCst);
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+                NULL_FD.store(null, Ordering::SeqCst);
+            }
+            let mut hup: libc::sigaction = std::mem::zeroed();
+            hup.sa_sigaction = on_hangup as *const () as usize;
+            libc::sigemptyset(&mut hup.sa_mask);
+            hup.sa_flags = libc::SA_RESTART;
+            if libc::sigaction(libc::SIGHUP, &hup, std::ptr::null_mut()) != 0 {
+                anyhow::bail!(
+                    "installing SIGHUP handler: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
 
         // SIGTSTP → suspend request (M9.2). Its default disposition is *stop the process* (job
@@ -1070,9 +1115,14 @@ fn install_panic_kill_hook() {
         default(info);
         let pid = WORKER_PID.swap(0, Ordering::AcqRel);
         if pid > 0 {
-            eprintln!("limina: supervisor panic — killing the VM worker (process group {pid})");
             // SAFETY: plain signal send to the process group we spawned and still own.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
+            // Not `eprintln!`, which panics when the terminal is gone.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "limina: supervisor panic — killed the VM worker (process group {pid})"
+            );
         }
         std::process::abort();
     }));
