@@ -122,7 +122,9 @@ Machines view. Double-click opens the machine (Show Window when running, Start w
 fall to one column, and nothing overlaps or clips. At 1000 points they go back to two, and a
 headless machine's lines are whole. The memory bar's legend goes on to another line before any of its
 items is cut: with two machines running, look at every 10 points from the narrowest width to 60 above it. Wherever a card cuts a configuration line short, hovering over
-it shows the whole line.
+it shows the whole line. With more machines than the window shows, go from 740x800 to 740x1000 and
+back a few times: the page keeps its top, the memory box whole. The same with a machine's page open,
+also after it starts. Scroll a page down and open another: that one starts at its top.
 
 **A6. Menus follow the selection.** For a selected machine in each state, the enabled items of the
 Machine menu, File ▸ Open Machine, Show in Finder and Move to Trash…, and Edit ▸ Copy SSH Command
@@ -305,6 +307,13 @@ under it the window's title bar come out, the strip beside the housing stays awa
 is gone, and both go when the pointer comes back down. Do it over three or four entries: a fault here
 is per entry. Move a captured pointer by deltas only (`spikes/fullscreen-title-bar`).
 
+**B12a. No room for the disk.** Put a stopped machine's bundle on a small disk image (`hdiutil create
+-size 3g -fs APFS`), start it with a window, and write more in the guest than the volume holds
+(`dd if=/dev/urandom of=~/big bs=1M count=3000`). The guest stops rather than erring: the window keeps
+its last picture, dimmed, with a pause sign and which disk wants how much, the header bar and the card
+say the same, and Suspend is refused for that reason. Free the room (delete another file on the volume):
+within seconds it runs on by itself, and the `dd` ends without an error.
+
 **B13. A machine from elsewhere.** Copy a stopped machine's bundle out of the library, give the copy
 another `uuid` in its `vm.toml`, `mic = true` under `[hardware]` and a `[[share]]` of a scratch
 folder, and open it with `open -a` on the test bundle, or put it in the library and press Start.
@@ -405,7 +414,8 @@ with the first part whole at every width.
 **D2. Cannot be read.** Bad Toml, No Toml and Newer say Cannot be read, then why in one red
 sentence of at most two lines, without a path: "Line N of vm.toml is not valid: key with no value.",
 "vm.toml is missing.", "It was made by a newer Limina." There are no figures under it. The list says
-the same under the name, on one line. The card's button is Details, and Move to Trash… is in the "…"
+the same on a line under the machine's row, whole at 740 points and at 1000, and the row's own cells stay
+in line with each other at both. The card's button is Details, and Move to Trash… is in the "…"
 menu. Details, or a double click on the card or the list row, opens the machine's page. Its What is
 wrong box has the whole error; for Bad Toml, also the line itself, numbered, with the word at fault
 underlined in red. Copy Error puts the raw error, path included, on the clipboard and reads
