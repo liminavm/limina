@@ -1794,14 +1794,6 @@ drops, when an open fails, and on the VMM's exit (`Vmm::stop` runs an exit obser
 A worker that crashes or is killed still leaves its file. Do not sweep by the embedded pid — pids
 are recycled; a safe sweep needs proof the owner is gone (a lock the worker holds, say).
 
-### Two machines started together can pick the same SSH port
-
-`allocate_ssh_port` (`crates/limina/src/forward.rs`) finds a free port by binding it and letting it
-go; the worker binds it for real a little later. Two machines started in the same second both get
-2222, and the second worker exits with `Address already in use (os error 48)`: the machine does not
-start. A port the user did not ask for should be picked again when the worker finds it taken, as
-`repick_if_taken` does for a resume, or the supervisor could keep the listener and hand it over.
-
 ### vmnet interfaces leak until the host refuses new ones
 InternetSharing's own leak, triggered when two vmnet clients claim one subnet. Measured 2026-10-22
 on macOS 27.0.1: a limina VM held a shared interface on 192.168.64.0/24, and Apple's `container`

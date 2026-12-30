@@ -2493,7 +2493,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
                 forward::SSH_PORT_MIN
             );
         }
-        let port = forward::allocate_ssh_port(cli.ssh_port)?;
+        let (port, claim) = forward::allocate_ssh_port(cli.ssh_port)?;
         args.push("--net-forward".into());
         args.push(format!("127.0.0.1:{port}:22"));
         let link = worker_link(&mut links, "--net-control-fd");
@@ -2504,6 +2504,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         ssh_forward = Some(forward::SshForward::on_worker(
             port,
             cli.ssh_port.is_none(),
+            claim,
             link,
         ));
         println!("guest SSH forward ready: ssh -p {port} <user>@127.0.0.1");
