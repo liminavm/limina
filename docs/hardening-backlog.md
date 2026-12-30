@@ -423,13 +423,11 @@ before the guest's next frame. virglrs keeps no such unit log, so it has to be b
 keyframe interval of bitstream per live codec, and the AV1 serializer's held-frame state has to
 travel with it.
 
-### A KDE notification on screen loses its text across a suspend and resume
-Every line of text goes, the title, body and button labels; the panel, its lines and the close icon
-stay. 6 of 6 on the enhanced KDE image (2026-12-28, F45, Plasma on virgl, `limina suspend` and a
-start), with nothing in the worker log to name it. Reproduce with `notify-send -t 0 -u critical
--A yes=Accept Title Body`, a suspend and a resume, and compare two window captures. The shapes
-surviving points at the texture Qt keeps its glyphs in; not confirmed. Next: record which textures
-the snapshot captures and restores for plasmashell's context, and read that one back on both sides.
+### A texture of three 32-bit channels is empty after a restore
+`R32G32B32` (float, uint, sint) on the GLES host: no framebuffer reads it, and no integer format one
+does read has its 12-byte texel to copy it into, so a snapshot leaves it out and says so in the
+worker log ("SKIPPED"). No program seen using one. Next, if one is: draw it into a four-channel
+texture and read that (virglrs `src/vrend/transfer.rs`).
 
 ### A suspend asked for while GNOME starts is lost
 `gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
