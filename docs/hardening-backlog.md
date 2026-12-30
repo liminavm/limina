@@ -760,27 +760,10 @@ fixes, Kani proofs over the venus command stream, ring and guest-memory access
 (`src/venus/cs.rs`, `src/venus/ring.rs`, `src/guest_mem.rs`, `src/vrend/transfer.rs`), and fuzz
 targets for `venus_command`, `tgsi_translate`, `h264_annexb`, `h265_picture`, `av1_frame` and
 `sync_blob` (`third_party/virglrs/fuzz`). No fuzz target covers the classic vrend command decoder
-(`src/vrend/decode.rs`), which is how a guest's GL stream reaches zink. The guest-reachable aborts
-that survive are in libkrun's virtio-gpu device (next entry).
+(`src/vrend/decode.rs`), which is how a guest's GL stream reaches zink.
 
 Next: a vrend decode fuzz target. Recount KK's asserts (`vulkan/` and the `vk_meta*` it compiles in)
 only when a KK hardening pass is scheduled.
-
-### Guest-controlled input aborts libkrun's virtio-gpu device
-Two guest-reachable panics, both taking the device with them:
-- **Descriptor chains.** The GPU worker builds each control-queue chain's reader and writer with
-  `Reader::new(..).unwrap()` / `Writer::new(..).unwrap()`, and each cursor-queue chain's reader the
-  same way (libkrun `devices/src/virtio/gpu/worker.rs`). Popping a chain checks only the descriptor
-  table, so a descriptor whose buffer lies outside guest RAM fails `Reader::new`
-  (`FindMemoryRegion`, `descriptor_utils.rs`), and the panic ends the GPU worker thread: every
-  context, scanout and fence of the VM stops.
-- **Blob flags.** `resource_create_blob` (`virtio_gpu.rs`) panics with `GUEST_HANDLE unimplemented`
-  when the guest's `blob_flags` carries `VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE`; the flags arrive
-  from the guest unmasked.
-
-Reaching either needs a crafted guest kernel, not an application. Fix, RED-first: log the bad chain
-and complete it with an error (or skip it) instead of unwrapping; answer the flag with
-`ErrInvalidParameter`.
 
 ### A virglrs panic ends 3D for the rest of the VM's life
 A panic inside virglrs on the render thread is caught at the rutabaga boundary: every call into
@@ -1391,29 +1374,11 @@ host.
 set (`var_os(..).is_none()`), so any value, `0` included, starts the GPU host. Fix: read the
 value, not its presence.
 
-### The GPU host has no resource budget
-Each arena is capped at 4 GiB (`MAX_ARENA`, `crates/limina-gpu-host/src/metal.rs`), but neither
-the number of arenas a context creates nor the number of objects is bounded. Arenas shared through
-a blob resource are not placed in the 16 GiB arena window (libkrun `devices/src/virtio/gpu/ext.rs`,
-the `ARENA_FLAG_BLOB` arm of arena creation), so the window does not bound them either. Every object
-also keeps a copy of its creation payload for restore (`Record.payload` in `crates/limina-gpu-host/src/journal.rs`), and a
-`CREATE_LIBRARY_DATA` is filed with its bytes inline, up to 256 MiB per library. One guest process
-can therefore grow the GPU host without limit. Fix: a per-context budget of arenas, objects and
-recorded bytes, refused with `OutOfMemory` like an allocation failure.
-
 ### Nothing fuzzes the Metal transport
 The fuzz workspace (`fuzz/`) covers the control frame, CTAP2 and the vdagent stream; no target
 reaches the command ring's consumer, the executor's decoders or the library loader, though the ring
 and every command come from a guest. Next: a ring-consumer target and an executor-decode target
 (no Metal needed for the decode half), then the loader (previous entries).
-
-### The GPU host inherits the worker's descriptors
-`GpuHost::spawn` starts the GPU host with `posix_spawn` and no file actions or attributes
-(`crates/limina-gpu-host/src/client.rs`), so every worker descriptor not marked close-on-exec
-crosses into it. Observed on a dogfood VM (`lsof -p` on its GPU host): descriptors 10 to 38, one
-for each `--*-fd` on the worker's command line (control, input, spice, QGA, debug port, serial,
-balloon, FIDO and the rest), all open in the GPU host. Fix: spawn with
-`POSIX_SPAWN_CLOEXEC_DEFAULT` and pass only what it needs.
 
 ### Fence order within a file is only a userspace promise
 All of a file's fences share one dma-fence context (`lf->fence_ctx` in

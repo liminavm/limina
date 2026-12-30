@@ -7,6 +7,7 @@
 //! through guest handles, which the guest reuses.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The command that made a host object, and what it answered.
 #[derive(Debug)]
@@ -16,6 +17,75 @@ pub struct Record {
     pub value: [u64; 6],
     /// The records of the objects the command named, in the order it named them.
     pub refs: Vec<Arc<Record>>,
+    /// How many records lie below this one by its longest chain of `refs`.
+    pub depth: u32,
+    _held: Held,
+}
+
+impl Record {
+    pub fn new(
+        tally: &Arc<Tally>,
+        op: u16,
+        payload: Box<[u8]>,
+        value: [u64; 6],
+        refs: Vec<Arc<Record>>,
+    ) -> Self {
+        Self {
+            op,
+            value,
+            depth: refs.iter().map(|r| r.depth + 1).max().unwrap_or(0),
+            refs,
+            _held: tally.hold(payload.len()),
+            payload,
+        }
+    }
+}
+
+/// The most records a context may keep, and the most payload in them. Far above any workload's (a
+/// game's textures, views and pipelines are tens of thousands); past either a create fails as an
+/// allocation does, rather than one guest process growing the GPU host until it ends for them all.
+pub const MAX_RECORDS: usize = 1 << 20;
+pub const MAX_RECORD_BYTES: usize = 1 << 30;
+/// The longest chain of records naming records. Walking one and dropping one both recurse, so a
+/// guest making views of views without end would overflow the stack.
+pub const MAX_DEPTH: u32 = 64;
+
+/// What a context's records hold, those kept only because another names them included.
+#[derive(Debug, Default)]
+pub struct Tally {
+    records: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+impl Tally {
+    /// Whether another record may be made, beside `more` objects held without one.
+    pub fn has_room(&self, more: usize) -> bool {
+        self.records.load(Ordering::Relaxed) + more < MAX_RECORDS
+            && self.bytes.load(Ordering::Relaxed) < MAX_RECORD_BYTES
+    }
+
+    fn hold(self: &Arc<Self>, bytes: usize) -> Held {
+        self.records.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        Held {
+            tally: self.clone(),
+            bytes,
+        }
+    }
+}
+
+/// One record's share of a [`Tally`], given back as the record goes.
+#[derive(Debug)]
+struct Held {
+    tally: Arc<Tally>,
+    bytes: usize,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.tally.records.fetch_sub(1, Ordering::Relaxed);
+        self.tally.bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// One object of an export. `refs` index earlier objects of the same export.
@@ -214,6 +284,28 @@ impl ContextExport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_counts_until_nothing_names_it() {
+        let tally = Arc::new(Tally::default());
+        let make =
+            |len: usize, refs| Arc::new(Record::new(&tally, 1, vec![0; len].into(), [0; 6], refs));
+        let library = make(MAX_RECORD_BYTES, vec![]);
+        assert!(!tally.has_room(0));
+        let pipeline = make(8, vec![library.clone()]);
+        assert_eq!((library.depth, pipeline.depth), (0, 1));
+        drop(library);
+        assert!(
+            !tally.has_room(0),
+            "the pipeline still keeps the library's bytes"
+        );
+        drop(pipeline);
+        assert!(tally.has_room(MAX_RECORDS - 1));
+        assert!(
+            !tally.has_room(MAX_RECORDS),
+            "objects without a record count too"
+        );
+    }
 
     fn sample() -> ContextExport {
         ContextExport {

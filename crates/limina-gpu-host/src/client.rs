@@ -425,6 +425,17 @@ fn kill(pid: libc::pid_t) {
     }
 }
 
+unsafe extern "C" {
+    /// Keeps `fd` open in the child of a `POSIX_SPAWN_CLOEXEC_DEFAULT` spawn (`<spawn.h>`).
+    fn posix_spawn_file_actions_addinherit_np(
+        actions: *mut libc::posix_spawn_file_actions_t,
+        fd: libc::c_int,
+    ) -> libc::c_int;
+}
+
+/// Starts the GPU host with our stdout and stderr (its log lands in the worker's) and no other
+/// descriptor, whatever its close-on-exec flag says: it serves the guest, and the worker's are the
+/// machine's disks, serial line and control channels.
 fn spawn_process(exe: &Path) -> io::Result<libc::pid_t> {
     use std::os::unix::ffi::OsStrExt;
     let path = CString::new(exe.as_os_str().as_bytes())
@@ -445,20 +456,43 @@ fn spawn_process(exe: &Path) -> io::Result<libc::pid_t> {
     let mut envp: Vec<*const libc::c_char> = env.iter().map(|s| s.as_ptr()).collect();
     envp.push(std::ptr::null());
     let mut pid = 0;
-    // SAFETY: valid NUL-terminated argv and envp, alive across the call; no file actions or
-    // attributes.
-    let rc = unsafe {
-        libc::posix_spawn(
-            &mut pid,
-            path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            argv.as_ptr() as *const *mut libc::c_char,
-            envp.as_ptr() as *const *mut libc::c_char,
-        )
+    let check = |rc: libc::c_int| match rc {
+        0 => Ok(()),
+        _ => Err(io::Error::from_raw_os_error(rc)),
     };
-    if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
+    // SAFETY: the attribute and action objects are initialised before use and destroyed after;
+    // argv and envp are NUL-terminated and alive across the call.
+    unsafe {
+        let mut attr: libc::posix_spawnattr_t = std::ptr::null_mut();
+        let mut actions: libc::posix_spawn_file_actions_t = std::ptr::null_mut();
+        check(libc::posix_spawnattr_init(&mut attr))?;
+        check(libc::posix_spawn_file_actions_init(&mut actions))?;
+        let result = (|| {
+            check(libc::posix_spawnattr_setflags(
+                &mut attr,
+                libc::POSIX_SPAWN_CLOEXEC_DEFAULT as libc::c_short,
+            ))?;
+            check(libc::posix_spawn_file_actions_addopen(
+                &mut actions,
+                0,
+                c"/dev/null".as_ptr(),
+                libc::O_RDONLY,
+                0,
+            ))?;
+            check(posix_spawn_file_actions_addinherit_np(&mut actions, 1))?;
+            check(posix_spawn_file_actions_addinherit_np(&mut actions, 2))?;
+            check(libc::posix_spawn(
+                &mut pid,
+                path.as_ptr(),
+                &actions,
+                &attr,
+                argv.as_ptr() as *const *mut libc::c_char,
+                envp.as_ptr() as *const *mut libc::c_char,
+            ))
+        })();
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        libc::posix_spawnattr_destroy(&mut attr);
+        result?;
     }
     Ok(pid)
 }

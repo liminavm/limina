@@ -44,7 +44,7 @@ use objc2_metal::{
     MTLViewport, MTLVisibilityResultMode, MTLWinding,
 };
 
-use crate::journal::{ContextExport, ObjectOut, Record};
+use crate::journal::{ContextExport, MAX_DEPTH, ObjectOut, Record, Tally};
 use crate::mach::Semaphore;
 use crate::metal::{self, Arena, Device, FormatInfo};
 
@@ -433,6 +433,8 @@ pub struct Executor {
     arenas: Arenas,
     surfaces: Surfaces,
     objects: Objects,
+    /// What the objects' records hold, for the budget in [`Self::new_handle`].
+    tally: Arc<Tally>,
     /// The command buffer being recorded.
     open: Option<(Po<dyn MTL4CommandBuffer>, Allocator)>,
     /// Command buffers ended and waiting for the next commit.
@@ -840,6 +842,7 @@ impl Executor {
             arenas,
             surfaces,
             objects: Objects::default(),
+            tally: Arc::default(),
             open: None,
             ended: Vec::new(),
             enc: Encoder::None,
@@ -908,12 +911,8 @@ impl Executor {
                     o.handle
                 )
             })?;
-            let rec = Arc::new(Record {
-                op: o.op,
-                payload: o.payload.clone().into(),
-                value: o.value,
-                refs,
-            });
+            let payload = o.payload.clone().into();
+            let rec = Arc::new(Record::new(&self.tally, o.op, payload, o.value, refs));
             let held = share(&obj);
             if o.handle != 0 {
                 if self.objects.contains_key(&o.handle) {
@@ -1376,12 +1375,7 @@ impl Executor {
             .filter(|&&r| r != 0)
             .map(|&r| self.objects.record(r))
             .collect::<Result<_, _>>()?;
-        let rec = Record {
-            op,
-            payload: payload.into(),
-            value,
-            refs,
-        };
+        let rec = Record::new(&self.tally, op, payload.into(), value, refs);
         self.objects.insert(h, obj, rec);
         Ok(value)
     }
@@ -1434,9 +1428,14 @@ impl Executor {
         }
     }
 
+    /// Whether an object may be made under `h`. A restore makes again what already had room.
     fn new_handle(&self, h: u32) -> R {
         if h == 0 || self.objects.contains_key(&h) {
             return Err(Error::BadHandle);
+        }
+        let buried = self.mailbox.buried.load(Ordering::Relaxed) as usize;
+        if !self.restoring && !self.tally.has_room(buried) {
+            return Err(Error::OutOfMemory);
         }
         Ok(())
     }
@@ -2192,6 +2191,9 @@ impl Executor {
     ) -> Result<(Object, [u64; 6]), Error> {
         self.new_handle(c.handle)?;
         let parent = self.texture(c.parent)?;
+        if self.objects.record(c.parent)?.depth >= MAX_DEPTH {
+            return Err(Error::OutOfMemory);
+        }
         let slices = parent.arrayLength()
             * match parent.textureType() {
                 MTLTextureType::TypeCube | MTLTextureType::TypeCubeArray => 6,

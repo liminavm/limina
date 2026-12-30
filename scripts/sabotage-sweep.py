@@ -1239,6 +1239,56 @@ SABOTAGES = [
         'third_party/libkrun/src/devices',
         'tpm::tis::tests::a_higher_locality_may_seize_and_the_loser_is_told',
     ),
+    (
+        'the GPU host is given every descriptor the worker holds',
+        'crates/limina-gpu-host/src/client.rs',
+        """                libc::POSIX_SPAWN_CLOEXEC_DEFAULT as libc::c_short,""",
+        """                0,""",
+        'crates/limina-gpu-host',
+        'the_gpu_host_gets_none_of_our_descriptors',
+    ),
+    (
+        "a context's objects are not bounded",
+        'crates/limina-gpu-host/src/exec.rs',
+        """        if !self.restoring && !self.tally.has_room(buried) {""",
+        """        if false && !self.tally.has_room(buried) {""",
+        'crates/limina-gpu-host',
+        'a_contexts_objects_are_bounded',
+    ),
+    (
+        'views of views nest without end',
+        'crates/limina-gpu-host/src/exec.rs',
+        """        if self.objects.record(c.parent)?.depth >= MAX_DEPTH {""",
+        """        if self.objects.record(c.parent)?.depth > 10 * MAX_DEPTH {""",
+        'crates/limina-gpu-host',
+        'a_chain_of_views_is_bounded',
+    ),
+    (
+        "a context's arenas are not bounded",
+        'crates/limina-gpu-host/src/server.rs',
+        """            if arenas.len() >= MAX_ARENAS || !metal::arenas_have_room(r.size) {""",
+        """            if !metal::arenas_have_room(r.size) {""",
+        'crates/limina-gpu-host',
+        'a_contexts_arenas_are_bounded',
+    ),
+    (
+        'the GPU never hands a bad control chain back',
+        'third_party/libkrun/src/devices/src/virtio/gpu/worker.rs',
+        """                        return_bad_chain(&mut control_queue.lock().unwrap(), &mem, head.index, &e);
+""",
+        """""",
+        'third_party/libkrun/src/devices/.',
+        'a_chain_outside_guest_memory_does_not_end_the_worker',
+    ),
+    (
+        'a guest-handle blob is created as an ordinary one',
+        'third_party/libkrun/src/devices/src/virtio/gpu/virtio_gpu.rs',
+        """            return Err(ErrInvalidParameter);
+        } else if resource_create_blob.blob_mem""",
+        """        } else if resource_create_blob.blob_mem""",
+        'third_party/libkrun/src/devices/.',
+        'a_blob_flag_nobody_implements_is_refused',
+    ),
 ]
 
 

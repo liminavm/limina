@@ -1,7 +1,10 @@
 //! Metal objects the GPU host owns outside any one command: the device, and arenas.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSProcessInfo;
 use objc2_metal::{
     MTLBuffer, MTLCreateSystemDefaultDevice, MTLDevice, MTLHazardTrackingMode, MTLHeap,
     MTLHeapDescriptor, MTLHeapType, MTLResourceOptions, MTLStorageMode,
@@ -99,6 +102,16 @@ pub fn system_device() -> Option<Retained<Device>> {
     MTLCreateSystemDefaultDevice()
 }
 
+/// The bytes of every arena alive, whatever holds it.
+static ARENA_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the arenas may grow by `size`: together they never exceed the Mac's memory.
+pub fn arenas_have_room(size: u64) -> bool {
+    let all = NSProcessInfo::processInfo().physicalMemory();
+    let held = ARENA_BYTES.load(Ordering::Relaxed);
+    held.checked_add(size).is_some_and(|sum| sum <= all)
+}
+
 /// A placement heap and the buffer aliasing all of it.
 pub struct Arena {
     pub heap: Retained<ProtocolObject<dyn MTLHeap>>,
@@ -128,6 +141,7 @@ impl Arena {
         let buffer =
             unsafe { heap.newBufferWithLength_options_offset(size as usize, arena_options(), 0) }?;
         let gpu_base = buffer.gpuAddress();
+        ARENA_BYTES.fetch_add(size, Ordering::Relaxed);
         Some(Self {
             heap,
             buffer,
@@ -144,6 +158,12 @@ impl Arena {
     /// Whether `[offset, offset + len)` lies inside the arena.
     pub fn contains(&self, offset: u64, len: u64) -> bool {
         offset.checked_add(len).is_some_and(|end| end <= self.size)
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        ARENA_BYTES.fetch_sub(self.size, Ordering::Relaxed);
     }
 }
 

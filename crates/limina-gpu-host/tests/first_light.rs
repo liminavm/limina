@@ -1403,6 +1403,113 @@ fn work_committed_after_a_queue_wait_runs_only_once_the_event_is_signaled() {
     );
 }
 
+/// The GPU host serves the guest, so it is given none of the worker's descriptors: a pipe whose
+/// write end only we hold ends when we close it.
+#[test]
+fn the_gpu_host_gets_none_of_our_descriptors() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `pipe` fills two descriptors, which are then ours; neither is close-on-exec.
+    let [read, write] = unsafe {
+        assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+        ends.map(|fd| OwnedFd::from_raw_fd(fd))
+    };
+    let _g = start();
+    drop(write);
+    let mut poll = libc::pollfd {
+        fd: read.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd.
+    assert_eq!(
+        unsafe { libc::poll(&mut poll, 1, 1000) },
+        1,
+        "still open in the GPU host"
+    );
+}
+
+/// A view of a view of a view... is walked and freed by recursion, so a chain that long is refused
+/// like an allocation that fails, and the context goes on.
+#[test]
+fn a_chain_of_views_is_bounded() {
+    let mut g = start();
+    churn_texture(&mut g, 1);
+    let view = |g: &mut Guest, handle: u32, parent: u32| {
+        let reply = g.reply_slot(RECORDS);
+        g.push(
+            cmd::CreateTextureView {
+                handle,
+                parent,
+                pixel_format: RGBA8_UNORM,
+                texture_type: TEX_2D,
+                level_count: 1,
+                slice_count: 1,
+                reply,
+                ..Default::default()
+            },
+            &[],
+        );
+        g.reply(RECORDS).status
+    };
+    let made = (1..1000).find(|&n| view(&mut g, n + 1, n) != 0);
+    assert_eq!(made, Some(65), "views before one was refused, and that one");
+    assert_eq!(view(&mut g, 2000, 1), 0, "a view of the texture itself");
+    g.commit_and_wait().expect("the context goes on");
+}
+
+/// Objects without end are refused the same way, and room comes back as they are destroyed.
+#[test]
+fn a_contexts_objects_are_bounded() {
+    let mut g = start();
+    let n = limina_gpu_host::journal::MAX_RECORDS as u32;
+    let state = |handle| cmd::CreateDepthStencil {
+        handle,
+        depth_compare: 7,
+        ..Default::default()
+    };
+    for handle in 1..=n {
+        g.push_waiting(state(handle));
+    }
+    let reply = g.reply_slot(RECORDS);
+    g.push_waiting(cmd::CreateSampler {
+        handle: n + 1,
+        _pad: 0,
+        desc: cmd::SamplerDesc {
+            lod_max_clamp: 1000.0,
+            normalized_coordinates: 1,
+            ..Default::default()
+        },
+        reply,
+    });
+    assert_ne!(g.reply(RECORDS).status, 0, "one too many");
+    assert_eq!(g.host.stats().expect("stats").objects, n);
+    for handle in 1..=100 {
+        g.push_waiting(cmd::Destroy { handle, _pad: 0 });
+    }
+    // Two commits: a destroyed object is released once the commit after it is done.
+    g.commit_and_wait().expect("the context goes on");
+    g.commit_and_wait().expect("the context goes on");
+    wait_until("room for another", || {
+        g.host.stats().expect("stats").buried == 0
+    });
+    churn_sampler(&mut g, n + 1);
+}
+
+/// So are its arenas.
+#[test]
+fn a_contexts_arenas_are_bounded() {
+    let g = start();
+    let made = (2..20_000)
+        .map_while(|id| g.host.create_arena(1, id, 16 << 10).ok())
+        .count();
+    assert_eq!(made, 16384 - 1, "beside the ring's own");
+    g.host.create_context(2).expect("another context");
+    g.host
+        .create_arena(2, 1, 16 << 10)
+        .expect("has its own room");
+}
+
 #[test]
 fn a_bad_handle_loses_the_context_and_says_where() {
     let mut g = start();
