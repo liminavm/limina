@@ -90,7 +90,7 @@ pub fn acquire(bundle: &VmBundle) -> Result<RunLock> {
             let who = read_pid(bundle)
                 .map(|p| format!(" (supervisor pid {p})"))
                 .unwrap_or_default();
-            anyhow::anyhow!("VM {} is already running{who}", bundle.dir_name())
+            anyhow::anyhow!("VM {} is already running{who}", bundle.shown_name())
         } else {
             anyhow::Error::new(e).context(format!("locking {}", path.display()))
         }
@@ -304,13 +304,13 @@ pub fn suspend_and_wait(bundle: &VmBundle, pid: i32) -> Result<()> {
             SuspendVerdict::Suspended => return Ok(()),
             SuspendVerdict::StoppedWithout => anyhow::bail!(
                 "{} stopped without recording a snapshot (it may have powered off instead)",
-                bundle.dir_name()
+                bundle.shown_name()
             ),
             SuspendVerdict::NotSuspended => anyhow::bail!(
                 "{} was not suspended. A guest that cannot \
                  quiesce (a virtiofs share, or one ignoring the suspend button) is woken and \
                  keeps running",
-                bundle.dir_name()
+                bundle.shown_name()
             ),
             SuspendVerdict::Wait => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
@@ -433,7 +433,7 @@ pub fn wait_stopped(bundle: &VmBundle, timeout: std::time::Duration) -> bool {
     // One that cannot be read names no disks to wait for.
     if let Ok(cfg) = bundle.load() {
         let disks = super::preflight::writable_disks(bundle, &cfg);
-        wait_for_disks(&bundle.dir_name(), &disks, DISK_RELEASE_GRACE);
+        wait_for_disks(&bundle.shown_name(), &disks, DISK_RELEASE_GRACE);
     }
     true
 }

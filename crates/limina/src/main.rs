@@ -1225,7 +1225,7 @@ fn ensure_startable(
     }
     report
         .ensure_startable()
-        .with_context(|| format!("{} cannot start", bundle.dir_name()))
+        .with_context(|| format!("{} cannot start", bundle.shown_name()))
 }
 
 /// Print a line of a command's answer. A reader that closes the pipe early has what it wanted, so
@@ -1256,10 +1256,10 @@ fn cmd_check(args: CheckArgs) -> Result<()> {
         answer(format_args!("    {f}"))?;
     }
     if report.is_startable() {
-        answer(format_args!("{} can start.", bundle.dir_name()))?;
+        answer(format_args!("{} can start.", bundle.shown_name()))?;
         return Ok(());
     }
-    anyhow::bail!("{} cannot start", bundle.dir_name());
+    anyhow::bail!("{} cannot start", bundle.shown_name());
 }
 
 fn cmd_ls() -> Result<()> {
@@ -1304,7 +1304,7 @@ fn cmd_ls() -> Result<()> {
                 ))?;
             }
             Err(e) => {
-                answer(format_args!("{:<24} broken: {e:#}", bundle.dir_name()))?;
+                answer(format_args!("{:<24} broken: {e:#}", bundle.shown_name()))?;
             }
         }
     }
@@ -1330,7 +1330,7 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
     };
     let state = vmlib::runtime::state(&bundle);
     let Some(pid) = state.pid() else {
-        println!("{} is not running ({state})", bundle.dir_name());
+        println!("{} is not running ({state})", bundle.shown_name());
         return Ok(());
     };
     vmlib::runtime::signal_stop(pid, args.force)?;
@@ -1338,19 +1338,19 @@ fn cmd_stop(args: StopArgs) -> Result<()> {
     // stop never kills the guest on its own, so overrunning this means the guest is still
     // running, not that anything is broken — say what ends it.
     if vmlib::runtime::wait_stopped(&bundle, timeout) {
-        println!("{} stopped", bundle.dir_name());
+        println!("{} stopped", bundle.shown_name());
         Ok(())
     } else if args.force {
         anyhow::bail!(
             "{} did not stop within {timeout:?} (supervisor pid {pid})",
-            bundle.dir_name()
+            bundle.shown_name()
         )
     } else {
         anyhow::bail!(
             "{} is still running after {timeout:?}: the guest has not powered off (supervisor \
              pid {pid}). A stop never kills a VM on its own — `limina stop --force {}` ends it.",
-            bundle.dir_name(),
-            bundle.dir_name()
+            bundle.shown_name(),
+            bundle.shown_name()
         )
     }
 }
@@ -1408,20 +1408,20 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
     use vmlib::runtime::MachineState;
     let pid = match vmlib::runtime::state(&bundle) {
         MachineState::Stopped => {
-            println!("{} is not running", bundle.dir_name());
+            println!("{} is not running", bundle.shown_name());
             return Ok(());
         }
         MachineState::Suspended | MachineState::Parked { .. } => {
-            println!("{} is already suspended", bundle.dir_name());
+            println!("{} is already suspended", bundle.shown_name());
             return Ok(());
         }
         MachineState::Stopping { .. } => {
-            anyhow::bail!("{} is shutting down", bundle.dir_name())
+            anyhow::bail!("{} is shutting down", bundle.shown_name())
         }
         MachineState::Running { pid } | MachineState::Paused { pid } => pid,
     };
     vmlib::runtime::suspend_and_wait(&bundle, pid)?;
-    println!("{} suspended", bundle.dir_name());
+    println!("{} suspended", bundle.shown_name());
     Ok(())
 }
 
@@ -1711,7 +1711,7 @@ fn debug_target_pid(vm: &str) -> Result<u32> {
             let state = vmlib::runtime::state(&bundle);
             return match state.pid() {
                 Some(pid) => Ok(pid as u32),
-                None => anyhow::bail!("{} is not running ({state})", bundle.dir_name()),
+                None => anyhow::bail!("{} is not running ({state})", bundle.shown_name()),
             };
         }
         Err(e) => e,
@@ -1732,13 +1732,13 @@ fn cmd_rm(args: RmArgs) -> Result<()> {
         anyhow::ensure!(
             args.force,
             "{} is running; stop it first or pass --force",
-            bundle.dir_name()
+            bundle.shown_name()
         );
         vmlib::runtime::signal_stop(pid, true)?;
         anyhow::ensure!(
             vmlib::runtime::wait_stopped(&bundle, Duration::from_secs(30)),
             "{} did not stop; not deleting",
-            bundle.dir_name()
+            bundle.shown_name()
         );
     }
     vmlib::import::remove(&bundle)?;

@@ -381,13 +381,6 @@ machine always has both. Owed is the host half: record every managed VM's serial
 only a `--console` run's, read it programmatically (the debug port or the CLI), and let the window
 switch between the display and a terminal view of the serial line, as QEMU's monitor views do.
 
-### The command line knows a machine by its folder, the control center by its name
-Settings renames a machine in `vm.toml` and leaves its folder alone. `limina list` then shows the new
-name, and `limina suspend <that name>` finds nothing: `vmlib::bundle::resolve` matches the folder. The
-messages written for both name the folder too, so the center can say "Suspending New Name: Old Name
-was not suspended" (`vmlib/runtime.rs`, `vmlib/preflight.rs`). Accept either name, say so when two
-machines share one, and use `VmBundle::shown_name` in the messages.
-
 ---
 
 ## Storage
@@ -411,11 +404,6 @@ timeout leaves (`coredumpctl`).
 One shutdown asked for just after boot also took about 45 s (seen once, in a UI test run, which did
 not look at the guest's journal). The same length suggests the same timeout, and then a resume is not
 needed for it; check the journal for the unit that timed out at the next sighting.
-
-### A renamed VM is not found by its new name on the command line
-After a rename in Settings `limina ls` shows the new name, but `limina check` finds the machine only
-by its bundle directory's name, which a rename keeps. Next: one name lookup that reads `vm.toml`,
-used by every command that takes a name.
 
 ### Some device threads can still write guest RAM while a snapshot dumps it
 `save_snapshot` holds every device with a `DumpGate` (`VirtioDevice::dump_gate`) from the GPU
