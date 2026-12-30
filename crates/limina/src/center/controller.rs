@@ -1651,6 +1651,22 @@ impl CenterController {
         let force = fresh.is_some() && iv.force_next.take();
         let new = fresh.is_some();
         let snap = fresh.unwrap_or_else(|| iv.rows.borrow().clone());
+        // A button that is replaced between the press and the release never acts, so the page is
+        // rebuilt once the mouse is let go. Not so for a new width: that is the window's edge
+        // being dragged.
+        if NSEvent::pressedMouseButtons() & 1 != 0 {
+            let shape = self.shape_of(&snap);
+            let put_off = iv
+                .shape
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.columns == shape.columns && (force || *s != shape));
+            if put_off {
+                iv.force_next.set(force || iv.force_next.get());
+                iv.last_request.set(None);
+                return;
+            }
+        }
         // A bundle that is no longer running is done "stopping".
         iv.stopping
             .borrow_mut()
@@ -2264,7 +2280,13 @@ impl CenterController {
             }
         }
         if let Some(window) = iv.window.borrow().as_ref() {
-            let summary = cards::summary(&phases);
+            // One that is worked on is counted as what it is meanwhile: a start that is still
+            // asking its question runs nothing.
+            let counted: Vec<Phase> = rows
+                .iter()
+                .map(|r| Phase::of(r, false, self.phase(r) == Phase::Stopping))
+                .collect();
+            let summary = cards::summary(&counted);
             if window.subtitle().to_string() != summary {
                 window.setSubtitle(&NSString::from_str(&summary));
             }

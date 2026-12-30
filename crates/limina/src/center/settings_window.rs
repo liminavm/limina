@@ -1062,6 +1062,9 @@ impl<'a> SectionBuilder<'a> {
         );
         let location = small_label(mtm, &self.owner.ivars().bundle.path.display().to_string());
         location.setSelectable(true);
+        // Its end names the machine and its start the disk.
+        location.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        location.setToolTip(Some(&location.stringValue()));
         self.row(&pages[GENERAL], "Location", &[&location], "", None);
 
         // Processors & Memory.

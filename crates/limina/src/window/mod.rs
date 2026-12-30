@@ -3595,6 +3595,8 @@ pub fn run(
         // The worker would not restore a snapshot taken on different devices. The supervisor
         // has already put the snapshot back; the user needs to know why nothing came up.
         if exited && let Some(why) = restore_refused {
+            // The session is kept and nothing runs: suspended, for as long as the alert is up.
+            crate::runtime_ctl::set_parked(true);
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str(&format!("“{title}” can't resume")));
             alert.setInformativeText(&NSString::from_str(&why));

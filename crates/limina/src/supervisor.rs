@@ -63,6 +63,9 @@ pub const WORKER_EXIT_RESTORE_REFUSED: i32 = 124;
 /// control center reads the reason back (`center::spawn`).
 pub const NOT_RESUMED: &str = "the session was not resumed: ";
 
+/// Begins the log line of a forced stop: how the control center tells one from a start that failed.
+pub const FORCED: &str = "force stop requested";
+
 /// What a refused resume tells the user, in the log, the window and the control center alike.
 pub const RESTORE_REFUSED_ADVICE: &str = "This VM's suspended session could not be resumed, and \
     the session is kept. A disk or the SSH port it needs may be in use by another VM: stop that \
@@ -1404,7 +1407,7 @@ pub fn monitor(
             }
 
             if force_stop_requested() {
-                log::warn!("force stop requested (second signal); SIGKILL");
+                log::warn!("{FORCED} (second signal); SIGKILL");
                 let _ = child.kill();
                 let status = child.wait().context("waiting on worker after SIGKILL")?;
                 return Ok(report_exit(status));

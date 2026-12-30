@@ -289,13 +289,6 @@ in `view::list_row` when the columns change.
 ### Control center: small things from the UI test plan
 - **The memory legend cuts "free" to "fr…"** at window widths of about 770 to 774 points with two
   machines running, where it should wrap (check A5).
-- **A sidebar click made just as a machine stops can be lost** (2 of 5 with no pause). A command
-  chosen next, Move to Trash included, then means the machine selected before; its alert names it.
-- **A renamed machine's name does not work on the command line.** `limina ls` prints the name it was
-  given; `bundle::resolve` looks up only the bundle directory's, so `limina suspend "<new name>"` finds
-  no such VM. Next: look up the shown name after the directory's, refusing one two machines share.
-- **A refused suspend names the machine twice, differently.** The alert reads "Suspending <new name>:
-  <directory> was not suspended": `runtime::suspend_and_wait` uses `dir_name()`, not `shown_name()`.
 - **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
   at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
 - **The window stops short of 740 points the first time** it is made narrower with two cards abreast
@@ -307,16 +300,8 @@ in `view::list_row` when the columns change.
   start or a resume: its memory box loses its title and figures at 1000 points wide, in 3 of 5 tries,
   until the window is resized.
 - **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
-- **A machine whose window shows the "can't resume" alert reads as running** on its card and in
-  `limina ls` until the alert is dismissed.
-- **Settings ▸ General cuts a long Location path** at the window's edge instead of in its middle.
 - **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
   it by hand first.
-- **A machine that is only asking whether to start counts as running** in the window's title while
-  "Start …?" is up: `cards::summary` counts every `Phase::Busy` as running. Next: leave out one that
-  has no process yet.
-- **The refused-resume alert ends without a full stop** ("The session is kept"). `resume::refusal`
-  leaves it out for the callers that carry on after it; the alert should add it.
 
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
@@ -1641,11 +1626,6 @@ as a suspend does, and the guest's programs wait on dead connections. `krun::con
 after a resume only. Where the guest keeps its address (a fresh interface), the same questions after
 the move would do. Where it gets another one, they have to reach it before the old address goes: ask
 before the carrier drops, and drop it once the guest has answered.
-
-### Force Stop just after Start says the machine failed to start
-The control center then shows "… failed to start" with a page of log, though the user asked for the
-stop. Seen in 2 of 4 tries, both within about 2 s of Start. Next: read how the center tells a failed
-start from a stopped one, and leave out the stops it asked for itself.
 
 ### Offer PipeWire the ALSA driver's delay upstream
 `spikes/snd-latency-report/pipewire-driver-delay.patch` works. A person opens the merge request and
