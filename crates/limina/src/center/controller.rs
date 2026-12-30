@@ -986,7 +986,7 @@ impl CenterController {
         let now = now();
         // The menu's three groups, in order.
         let group = |p: Phase| match p {
-            Phase::Running | Phase::Stopping | Phase::Busy => 0,
+            Phase::Running | Phase::Paused | Phase::Stopping | Phase::Busy => 0,
             Phase::Parked | Phase::Suspended => 1,
             Phase::Stopped | Phase::Broken => 2,
         };
@@ -1006,7 +1006,9 @@ impl CenterController {
                 }
                 let item = self.menu_item(mtm, &row.name, "openClicked:", "", i as isize);
                 let what = match phase {
-                    Phase::Running | Phase::Parked if row.windowed => "Show Window".to_string(),
+                    Phase::Running | Phase::Paused | Phase::Parked if row.windowed => {
+                        "Show Window".to_string()
+                    }
                     Phase::Suspended => "Resume".to_string(),
                     Phase::Stopped if row.blocked.is_none() => "Start".to_string(),
                     _ => cards::state_line(phase, row.since, now),
@@ -2195,10 +2197,10 @@ impl CenterController {
             }
             Phase::Broken => ("Details", sel!(showDetailsClicked:)),
             Phase::Stopping => ("Force Stop", sel!(forceStopClicked:)),
-            Phase::Running | Phase::Parked if row.windowed => {
+            Phase::Running | Phase::Paused | Phase::Parked if row.windowed => {
                 ("Show Window", sel!(showWindowClicked:))
             }
-            Phase::Running | Phase::Parked => ("Shut Down", sel!(stopClicked:)),
+            Phase::Running | Phase::Paused | Phase::Parked => ("Shut Down", sel!(stopClicked:)),
             Phase::Suspended => ("Resume", sel!(startClicked:)),
             Phase::Stopped => ("Start", sel!(startClicked:)),
         };
@@ -2883,6 +2885,7 @@ fn phase_colour(phase: Phase) -> Retained<NSColor> {
     match phase {
         Phase::Broken => NSColor::systemRedColor(),
         Phase::Running | Phase::Stopping | Phase::Busy => NSColor::systemGreenColor(),
+        Phase::Paused => NSColor::systemYellowColor(),
         Phase::Parked | Phase::Suspended => NSColor::systemOrangeColor(),
         Phase::Stopped => NSColor::tertiaryLabelColor(),
     }

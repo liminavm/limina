@@ -15,6 +15,7 @@ mod audio_state;
 mod bracket;
 mod config;
 mod debug_link;
+mod disk_full;
 mod fido_usb;
 mod krun;
 mod memory_trace;
@@ -27,6 +28,7 @@ mod scanout_copier;
 mod shader_cache;
 mod shutdown;
 mod snapshot;
+mod state_link;
 mod surface_publisher;
 mod suspend;
 mod tpm_ek;
@@ -214,6 +216,10 @@ struct Cli {
     /// the Debug menu). See `debug_link`.
     #[arg(long)]
     debug_control_fd: Option<i32>,
+
+    /// Where this worker tells its supervisor about the VM's state. See `state_link`.
+    #[arg(long)]
+    state_fd: Option<i32>,
 
     /// Stage-2 translation granule for the VM (macOS 26+). Omitted keeps the host default,
     /// which is the host page size -- 16 KiB on Apple silicon. `4k` is what lets a 4 KiB-page
@@ -1053,6 +1059,9 @@ fn run(cli: Cli) -> Result<()> {
 
     // After every `set_var` above: from here on another thread is running.
     memory_trace::start();
+    if let Some(fd) = cli.state_fd {
+        state_link::install(fd);
+    }
     if let Some(fd) = cli.debug_control_fd {
         debug_link::install(ListenAt::Link(fd))?;
     }

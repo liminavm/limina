@@ -127,6 +127,8 @@ pub fn snapshot() -> Vec<VmRow> {
                     .map(|i| runtime::Told {
                         parked: i.parked,
                         stopping: i.stopping,
+                        disk_full: i.disk_full,
+                        suspending: i.suspending,
                     })
                     .unwrap_or_default()
             });

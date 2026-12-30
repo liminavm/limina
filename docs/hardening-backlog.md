@@ -392,38 +392,9 @@ machines share one, and use `VmBundle::shown_name` in the messages.
 
 ## Storage
 
-### A full host disk reaches the guest as an I/O error, and its file system goes read-only
-The virtio-blk worker answers a failed host `flush`/`sync` with `RequestError::FlushingToDisk`
-(libkrun `devices/src/virtio/block/worker.rs`, the `VIRTIO_BLK_T_FLUSH` arm), and every request
-error reaches the guest as `VIRTIO_BLK_S_IOERR`; nothing in the block device or the worker treats
-ENOSPC differently or pauses the VM. So ENOSPC on the host volume, which a large build on the same
-disk can cause, aborts the guest's btrfs transaction and forces it read-only until a reboot;
-writes since the last commit are lost. Seen on a dev guest: `FlushingToDisk(… "No space left on
-device")` in the worker log, `forced readonly` in the guest. Fix shape: pause the VM on ENOSPC and
-resume once space returns (QEMU's `werror=enospc` default), and say so in the window, rather than
-failing the request.
-
 ---
 
 ## Suspend/restore
-
-### The worker's quiesce budget plus a slow save can outrun the supervisor's bracket timeout
-The worker waits up to 45 s for the guest to quiesce (`QUIESCE_TIMEOUT`,
-`crates/limina-vmm/src/krun/mod.rs`) and then writes the snapshot; the supervisor abandons the
-bracket at 60 s (`SUSPEND_BRACKET_TIMEOUT`, `supervisor.rs`). A guest that quiesces late and a
-large RAM dump can together pass 60 s, so the supervisor reports the suspend abandoned while the
-worker completes it. Fix: have the supervisor's bound start at the worker's quiesce verdict (or
-extend while the worker reports a save in progress) rather than at the request.
-
-### The supervisor abandons the suspend bracket while the worker may still be saving
-When the bracket times out the supervisor clears `SUSPEND` and carries on as if the VM kept
-running (`supervisor.rs`, after `SUSPEND_BRACKET_TIMEOUT`), but the worker may still be writing the
-snapshot (previous entry). The vCPU policy runs throughout: the bracket re-onlines every vCPU first
-(`restore_all_vcpus`), because the online set is not in the snapshot and an offline vCPU restores
-as online (the comment at the bracket, task #41), yet nothing stops `on_pressure` or the QGA tick
-from answering the next report with a shrink before the worker snapshots, or while it is still
-saving after the timeout. Next: freeze the vCPU policy from the bracket's start until the worker
-answers (saved, or resumed); an L1 test with a deliberately slow save that pins both halves.
 
 ### A suspend asked for seconds after boot times out
 About 7 s after the guest came up, 5 suspends of 8 ran into the supervisor's bracket timeout and the

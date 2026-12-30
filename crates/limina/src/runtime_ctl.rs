@@ -297,6 +297,10 @@ pub struct Info {
     pub parked: bool,
     /// The VM was asked to stop, which is not taken back. A supervisor too old to say reads as not.
     pub stopping: bool,
+    /// The guest is paused because the Mac has no room for its disk ([`DiskFull`]).
+    pub disk_full: bool,
+    /// A suspend was asked for and is under way. A supervisor too old to say reads as not.
+    pub suspending: bool,
     /// Whether the run has a window. A supervisor too old to say reads as none.
     pub windowed: bool,
     /// The address the guest's NIC holds. A supervisor too old to say reads as none.
@@ -311,6 +315,8 @@ impl Info {
             ssh_port: lock(&FORWARD).as_ref().map(SshForward::port),
             parked: PARKED.load(std::sync::atomic::Ordering::SeqCst),
             stopping: crate::supervisor::stop_requested(),
+            disk_full: disk_full().is_some(),
+            suspending: crate::supervisor::suspend_requested(),
             windowed: WINDOWED.load(std::sync::atomic::Ordering::SeqCst),
             address: lock(&ADDRESS).clone(),
             usage: *lock(&USAGE),
@@ -325,6 +331,8 @@ impl Info {
             },
             format!("parked {}", if self.parked { "yes" } else { "no" }),
             format!("stopping {}", if self.stopping { "yes" } else { "no" }),
+            format!("disk-full {}", if self.disk_full { "yes" } else { "no" }),
+            format!("suspending {}", if self.suspending { "yes" } else { "no" }),
             format!("window {}", if self.windowed { "yes" } else { "no" }),
             format!("address {}", self.address.word()),
         ];
@@ -350,6 +358,10 @@ impl Info {
             self.parked = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("stopping ") {
             self.stopping = v.trim() == "yes";
+        } else if let Some(v) = line.strip_prefix("disk-full ") {
+            self.disk_full = v.trim() == "yes";
+        } else if let Some(v) = line.strip_prefix("suspending ") {
+            self.suspending = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("window ") {
             self.windowed = v.trim() == "yes";
         } else if let Some(v) = line.strip_prefix("address ") {
@@ -633,6 +645,55 @@ fn cpu_permille(used: Duration, over: Duration, cores: u32) -> u32 {
 /// Say that this run has a window. Before anything can ask.
 pub fn set_windowed() {
     WINDOWED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The guest is paused: the volume its disk is on has no room for what it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskFull {
+    /// What has to be free before it runs on.
+    pub need_mib: u64,
+    /// The volume's name; empty for the Mac's own disk.
+    pub volume: String,
+}
+
+impl DiskFull {
+    /// The worker's words after `diskfull`: `<MiB> <volume>`.
+    pub fn parse(words: &str) -> Option<Self> {
+        let (need, volume) = words.split_once(' ').unwrap_or((words, ""));
+        Some(Self {
+            need_mib: need.parse().ok()?,
+            volume: volume.to_string(),
+        })
+    }
+
+    /// What is wrong, and what ends it.
+    pub fn say(&self) -> [String; 2] {
+        let full = if self.volume.is_empty() {
+            "The Mac's disk is full".to_string()
+        } else {
+            format!("The disk “{}” is full", self.volume)
+        };
+        [
+            full,
+            format!(
+                "The machine is paused until {} is free. Nothing is lost.",
+                crate::center::cards::mib(self.need_mib)
+            ),
+        ]
+    }
+}
+
+static DISK_FULL: Mutex<Option<DiskFull>> = Mutex::new(None);
+
+/// Publish that the guest is paused for want of disk space, or no longer is.
+pub fn set_disk_full(full: Option<DiskFull>) {
+    if std::mem::replace(&mut *lock(&DISK_FULL), full.clone()) != full {
+        push();
+    }
+}
+
+pub fn disk_full() -> Option<DiskFull> {
+    lock(&DISK_FULL).clone()
 }
 
 /// Publish whether the window is parked on a suspended guest (and tell every watcher).
@@ -949,6 +1010,8 @@ pub struct Identity {
     pub disk: Option<PathBuf>,
     pub parked: bool,
     pub stopping: bool,
+    pub disk_full: bool,
+    pub suspending: bool,
 }
 
 impl Identity {
@@ -963,6 +1026,8 @@ impl Identity {
             disk,
             parked: info.parked,
             stopping: info.stopping,
+            disk_full: info.disk_full,
+            suspending: info.suspending,
         }
     }
 }
@@ -1068,6 +1133,17 @@ pub(crate) mod tests {
 
     /// The tests that publish a forward, which is process-global.
     pub(crate) static FORWARD_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_full_disk_says_which_and_how_much_is_wanted() {
+        let own = DiskFull::parse("1024 ").expect("the Mac's own disk has no name");
+        assert_eq!(own.say()[0], "The Mac's disk is full");
+        assert!(own.say()[1].contains("until 1.0 GB is free"), "{own:?}");
+        let other = DiskFull::parse("300 My Disk").expect("a name may have spaces");
+        assert_eq!(other.say()[0], "The disk “My Disk” is full");
+        assert!(other.say()[1].contains("300 MB"), "{other:?}");
+        assert_eq!(DiskFull::parse("much"), None);
+    }
 
     #[test]
     fn the_console_backlog_sent_with_the_answer_reaches_the_client() {
@@ -1213,6 +1289,8 @@ pub(crate) mod tests {
                 ssh_port: Some(2223),
                 parked: false,
                 stopping: true,
+                disk_full: false,
+                suspending: true,
                 windowed: false,
                 address: GuestAddress::At(Ipv4Addr::new(192, 168, 13, 77)),
                 usage: None,
@@ -1221,6 +1299,8 @@ pub(crate) mod tests {
                 ssh_port: None,
                 parked: true,
                 stopping: false,
+                disk_full: false,
+                suspending: true,
                 windowed: true,
                 address: GuestAddress::None,
                 usage: None,
@@ -1229,6 +1309,8 @@ pub(crate) mod tests {
                 ssh_port: None,
                 parked: false,
                 stopping: false,
+                disk_full: false,
+                suspending: true,
                 windowed: false,
                 address: GuestAddress::Failed(
                     "vmnet_start_interface failed with VMNET_NOT_AUTHORIZED (1010)".into(),

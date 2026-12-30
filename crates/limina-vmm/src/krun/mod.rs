@@ -918,6 +918,9 @@ fn block_device(disk: &DiskSpec) -> Result<BlockDevice> {
     // it can name any file on the host.
     device.set_open_referenced_files(disk.qcow2);
     device.set_sync_mode(SyncMode::Full);
+    if !disk.read_only {
+        device.set_host_full_callback(crate::disk_full::on(&disk.id, &disk.path));
+    }
     Ok(device)
 }
 
@@ -1165,6 +1168,11 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                     log::error!("bracket: trigger read failed: {e}; suspend bracket disabled");
                     return;
                 }
+                if crate::disk_full::holds() {
+                    log::warn!("bracket: the guest is paused for want of disk space; not suspending");
+                    crate::state_link::say("suspend over");
+                    continue;
+                }
                 // LIMINA_BRACKET_NO_BUTTON: the caller already arranged the guest-side suspend
                 // (e.g. the L2 test schedules `systemctl suspend` in-guest because a fresh seated
                 // session can swallow the button). Pulsing the button TOO means the guest gets two
@@ -1187,7 +1195,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                 // A restored seated session has taken 23.5 s to reach SYSTEM_SUSPEND (a fresh one
                 // 11 s). The budget plus ABORT_GRACE stays under the supervisor's 60 s
                 // SUSPEND_BRACKET_TIMEOUT, so the supervisor never gives up on a bracket that is
-                // still deciding.
+                // still deciding. The save has no bound: `suspend saving` says it is under way.
                 const QUIESCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
                 const ABORT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
                 let outcome = crate::quiesce::quiesce_guest(
@@ -1222,10 +1230,19 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                         ),
                     }
                     crate::wake::guest(&vmm_for_bracket);
+                    crate::state_link::say("suspend over");
                     continue; // re-arm: the next SIGTSTP gets a fresh bracket
                 }
 
                 log::info!("bracket: guest quiesced; capturing snapshot to {bracket_path:?}");
+                crate::state_link::say("suspend saving");
+                // A test's slow disk (`l1_slow_suspend.rs`).
+                if let Some(secs) = std::env::var("LIMINA_TEST_SLOW_SAVE_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                {
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                }
                 if let Some(conns) = &connections {
                     conns.save(&bracket_path);
                 }
@@ -1245,6 +1262,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
                             Ok(()) => {
                                 drop(guard);
                                 crate::wake::guest(&vmm_for_bracket);
+                                crate::state_link::say("suspend over");
                                 log::warn!(
                                     "bracket: aborted and guest resumed; suspend request failed"
                                 );
@@ -1270,6 +1288,7 @@ pub fn boot(spec: &VmSpec) -> Result<()> {
     if spec.host_sleep_s2idle {
         crate::power::start(vmm.clone());
     }
+    crate::disk_full::start(vmm.clone());
 
     // Start the GPU worker-message servicer when a display is attached (mirrors
     // krun_start_enter's `if gpu_virgl_flags.is_some()`). Without it, a guest blob map

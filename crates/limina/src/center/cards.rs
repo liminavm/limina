@@ -17,6 +17,8 @@ pub enum Phase {
     Busy,
     Stopping,
     Running,
+    /// Its guest is stopped until the Mac has room for its disk.
+    Paused,
     /// Running, but parked on a suspended guest: the supervisor waits for a click.
     Parked,
     Suspended,
@@ -33,9 +35,14 @@ impl Phase {
         }
         match row.state {
             // The supervisor says so too, a moment later than the click.
-            MachineState::Running { .. } | MachineState::Parked { .. } if stopping => {
+            MachineState::Running { .. }
+            | MachineState::Paused { .. }
+            | MachineState::Parked { .. }
+                if stopping =>
+            {
                 Phase::Stopping
             }
+            MachineState::Paused { .. } => Phase::Paused,
             MachineState::Stopping { .. } => Phase::Stopping,
             MachineState::Parked { .. } => Phase::Parked,
             MachineState::Running { .. } => Phase::Running,
@@ -51,6 +58,7 @@ impl Phase {
             Phase::Busy => "Working…",
             Phase::Stopping => "Shutting down…",
             Phase::Running => "Running",
+            Phase::Paused => "Paused: disk full",
             Phase::Parked | Phase::Suspended => "Suspended",
             Phase::Stopped => "Stopped",
         }
@@ -79,7 +87,10 @@ pub enum Action {
 impl Action {
     /// Whether it applies to `row`, which is in `phase`.
     pub fn allowed(self, row: &VmRow, phase: Phase) -> bool {
-        let live = matches!(phase, Phase::Running | Phase::Parked | Phase::Stopping);
+        let live = matches!(
+            phase,
+            Phase::Running | Phase::Paused | Phase::Parked | Phase::Stopping
+        );
         let at_rest = matches!(phase, Phase::Stopped | Phase::Suspended);
         match self {
             Action::ShowWindow => live && row.windowed,
@@ -88,7 +99,7 @@ impl Action {
                 Action::ShowWindow.allowed(row, phase) || Action::Start.allowed(row, phase)
             }
             Action::Suspend => phase == Phase::Running,
-            Action::ShutDown => matches!(phase, Phase::Running | Phase::Parked),
+            Action::ShutDown => matches!(phase, Phase::Running | Phase::Paused | Phase::Parked),
             Action::ForceStop => live,
             // A reset starts it again, which takes a definition.
             Action::Reset => live && !row.broken,
@@ -260,8 +271,10 @@ pub fn summary(phases: &[Phase]) -> String {
     let suspended = count(|p| matches!(p, Phase::Parked | Phase::Suspended));
     let stopped = count(|p| matches!(p, Phase::Stopped));
     let broken = count(|p| matches!(p, Phase::Broken));
+    let paused = count(|p| matches!(p, Phase::Paused));
     let parts: Vec<String> = [
         (broken, "unreadable"),
+        (paused, "paused"),
         (running, "running"),
         (suspended, "suspended"),
         (stopped, "stopped"),

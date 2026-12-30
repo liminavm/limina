@@ -780,6 +780,40 @@ SABOTAGES = [
         'a_suspended_vm_names_a_setting_that_no_longer_fits',
     ),
     (
+        'a suspend is given up while its snapshot is written',
+        'crates/limina/src/supervisor.rs',
+        """        Bracket::Deciding if ago >= timeout => Some""",
+        """        _ if ago >= timeout => Some""",
+        'crates/limina',
+        'a_suspend_is_not_given_up_while_it_is_saved',
+    ),
+    (
+        'a guest under suspend is asked to change its vCPUs',
+        'crates/limina/src/control.rs',
+        """                if !*held
+""",
+        """                if (*held || true)
+""",
+        'crates/limina',
+        'a_held_guest_is_not_asked_to_change_its_vcpus',
+    ),
+    (
+        'the command line stops waiting for a slow save',
+        'crates/limina/src/vmlib/runtime.rs',
+        """        !suspending && (self.began || waited >= Self::UNSAID)""",
+        """        !suspending && self.began || waited >= Self::UNSAID""",
+        'crates/limina',
+        'a_suspend_is_waited_for_as_long_as_it_is_under_way',
+    ),
+    (
+        'two machines pick one SSH port',
+        'crates/limina/src/forward.rs',
+        """        (rc == 0).then_some(Claim { _lock: lock })""",
+        """        (rc == 0 || true).then_some(Claim { _lock: lock })""",
+        'crates/limina',
+        'a_port_is_picked_once_before_any_worker_listens_there',
+    ),
+    (
         'a session whose record is gone is resumed on a guess',
         'crates/limina/src/supervisor.rs',
         """        if let resume::Found::Missing(why) = &found {

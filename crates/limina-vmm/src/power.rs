@@ -40,6 +40,7 @@
 //! The decision logic lives in [`HostSleepState`], a pure state machine (unit-tested
 //! below); this module's IOKit half can only be validated by a real host sleep.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use krun_lib::vmm;
@@ -67,6 +68,14 @@ const WATCH_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// When a suspend under way has not finished after this long, say so once: a guest stuck
 /// mid-suspend is worth a line in the log, even though the watch keeps waiting for it.
 const SUSPENDING_TOO_LONG: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The host is asleep, or about to be: the guest stays paused until [`Bracket::after_host_wake`].
+/// Changed only with the VM's lock held.
+static HOST_ASLEEP: AtomicBool = AtomicBool::new(false);
+
+pub fn host_asleep() -> bool {
+    HOST_ASLEEP.load(Ordering::SeqCst)
+}
 
 /// Where the guest is in a suspend, read off the devices we emulate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,6 +328,17 @@ impl Bracket {
     /// `willSleep`, up to (not including) releasing the host's sleep ack.
     fn before_host_sleep(&self) {
         let mut inner = self.inner.lock().unwrap();
+        if crate::disk_full::holds() {
+            log::info!("host sleep: the guest is paused for want of disk space; it stays so");
+            inner.state.watch = None;
+            inner.quiesced = Quiesced::No;
+            let mut vmm = self.vmm.lock().unwrap();
+            HOST_ASLEEP.store(true, Ordering::SeqCst);
+            if let Err(e) = vmm.pause() {
+                log::warn!("host sleep: pausing the vCPUs failed ({e})");
+            }
+            return;
+        }
         // A guest already suspending or asleep still needs its vCPUs confirmed parked and
         // paused — it is only the sleep-button pulse it must not get again (a latched pulse
         // re-suspends it unwakeably on wake).
@@ -506,7 +526,9 @@ fn hold_ack_until_safe_to_stop(vmm: &Arc<Mutex<Vmm>>, pulse_button: bool) -> Qui
         ),
     }
     // Stop the guest at a boundary we chose, rather than leaving it to macOS.
-    if let Err(e) = vmm.lock().unwrap().pause() {
+    let mut vmm = vmm.lock().unwrap();
+    HOST_ASLEEP.store(true, Ordering::SeqCst);
+    if let Err(e) = vmm.pause() {
         log::warn!("host sleep: pausing the vCPUs failed ({e}); the host will stop them itself");
     }
     outcome
@@ -525,6 +547,11 @@ fn hold_ack_until_safe_to_stop(vmm: &Arc<Mutex<Vmm>>, pulse_button: bool) -> Qui
 #[cfg(target_os = "macos")]
 fn resume_after_host_sleep(vmm: &Arc<Mutex<Vmm>>, outcome: Quiesced) {
     let mut guard = vmm.lock().unwrap();
+    HOST_ASLEEP.store(false, Ordering::SeqCst);
+    if crate::disk_full::holds() {
+        log::info!("host wake: the guest stays paused until the Mac has room for its disk");
+        return;
+    }
     let r = if outcome.survives_a_host_stop() {
         guard.resume_keeping_counter()
     } else {

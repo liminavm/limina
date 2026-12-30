@@ -4,7 +4,7 @@
 //! The M9.4 felt-resume overlay: what the user sees while a suspend or a restore is in
 //! flight, instead of a frozen or blank window.
 //!
-//! Four flavors, one widget:
+//! Five flavors, one widget:
 //! - **Suspend** (`Overlay::suspend`): a dim scrim + spinner over the live (about-to-freeze)
 //!   frame, shown while the suspend bracket + snapshot save run (the close path re-shows the
 //!   window for the save's duration so this is actually visible).
@@ -20,6 +20,8 @@
 //!   survive the swap to the fresh worker: measured 2026-08-29 on the dogfood Mac, the window
 //!   goes BLACK from the swap until the restore's first present. The splash covers that gap
 //!   with the picture the session had.
+//! - **Disk full** (`Overlay::disk_full`): scrim + pause glyph and what to do about it, over the
+//!   live frame, while the guest is paused because the Mac has no room for its disk.
 //!
 //! Everything is Core Animation: the scanout view is layer-HOSTING with redraw policy
 //! `Never`, so AppKit-drawn controls (NSProgressIndicator) never composite inside it — the
@@ -69,6 +71,7 @@ enum Flavor {
     Restore,
     Parked,
     Resuming,
+    DiskFull,
 }
 
 pub(crate) struct Overlay {
@@ -114,6 +117,15 @@ impl Overlay {
     /// respawned worker presents its first frame.
     pub(crate) fn resuming(host_layer: &CALayer, content: &NSView, splash: Option<&Path>) -> Self {
         Self::install(host_layer, content, splash, Flavor::Resuming)
+    }
+
+    /// Scrim + pause glyph and the reason, while the Mac has no room for the guest's disk.
+    pub(crate) fn disk_full(host_layer: &CALayer, content: &NSView) -> Self {
+        Self::install(host_layer, content, None, Flavor::DiskFull)
+    }
+
+    pub(crate) fn is_disk_full(&self) -> bool {
+        self.flavor == Flavor::DiskFull
     }
 
     fn install(
@@ -190,7 +202,7 @@ impl Overlay {
         set_glyph_contents(&spinner, flavor, d);
         // Crisp on Retina: the image is rendered at 2× and drawn into the point-sized layer.
         spinner.setContentsScale(2.0);
-        if flavor != Flavor::Parked {
+        if !matches!(flavor, Flavor::Parked | Flavor::DiskFull) {
             unsafe {
                 let anim = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str(
                     "transform.rotation.z",
@@ -210,17 +222,21 @@ impl Overlay {
         let label = unsafe {
             let label = CATextLayer::new();
             let text = match flavor {
-                Flavor::Suspend => "Suspending…",
-                Flavor::Restore | Flavor::Resuming => "Resuming…",
-                Flavor::Parked => "",
+                Flavor::Suspend => "Suspending…".to_string(),
+                Flavor::Restore | Flavor::Resuming => "Resuming…".to_string(),
+                Flavor::Parked => String::new(),
+                Flavor::DiskFull => crate::runtime_ctl::disk_full()
+                    .map(|f| f.say().join("\n"))
+                    .unwrap_or_default(),
             };
-            let obj: &AnyObject = &NSString::from_str(text);
+            let obj: &AnyObject = &NSString::from_str(&text);
             label.setString(Some(obj));
             label.setForegroundColor(Some(&CGColor::new_generic_gray(1.0, 0.85)));
             label.setAlignmentMode(&NSString::from_str("center"));
             label.setContentsScale(2.0);
             label.setAutoresizingMask(CENTERED_MASK);
-            fit_label(&label, bounds, d, true);
+            label.setWrapped(true);
+            fit_label(&label, flavor, bounds, d, true);
             label
         };
         root.addSublayer(&label);
@@ -269,7 +285,7 @@ impl Overlay {
             self.diameter.set(d);
             set_glyph_contents(&self.spinner, self.flavor, d);
         }
-        fit_label(&self.label, bounds, d, settled);
+        fit_label(&self.label, self.flavor, bounds, d, settled);
         CATransaction::commit();
     }
 
@@ -281,10 +297,10 @@ impl Overlay {
 
 /// Render the flavor's glyph at diameter `d` (points) into the layer's contents.
 fn set_glyph_contents(layer: &CALayer, flavor: Flavor, d: f64) {
-    let img = if flavor == Flavor::Parked {
-        play_image(d)
-    } else {
-        spinner_image(d)
+    let img = match flavor {
+        Flavor::Parked => disc_image(d, play_mark),
+        Flavor::DiskFull => disc_image(d, pause_mark),
+        Flavor::Suspend | Flavor::Restore | Flavor::Resuming => spinner_image(d),
     };
     if let Some(img) = img {
         let obj: &AnyObject = unsafe { &*(&*img as *const CGImage as *const AnyObject) };
@@ -305,19 +321,23 @@ const CENTERED_MASK: CAAutoresizingMask = CAAutoresizingMask(
 /// Size and place the caption for glyph diameter `d`: font ~d/5, dropped 1.1×d under the
 /// center, box wide enough at any clamped font size. Position tracks every tick; the
 /// font-size/box change (a CATextLayer re-rasterize) waits for `settled` — the same
-/// anti-flicker split as the glyph re-render.
-fn fit_label(label: &CATextLayer, bounds: NSRect, d: f64, settled: bool) {
+/// anti-flicker split as the glyph re-render. The disk-full reason is sentences: it gets the
+/// window's width to wrap in, and hangs from where the others' only line starts.
+fn fit_label(label: &CATextLayer, flavor: Flavor, bounds: NSRect, d: f64, settled: bool) {
+    let font = label_font_size(d);
+    let line = font + 6.0;
+    let size = if flavor == Flavor::DiskFull {
+        NSSize::new((bounds.size.width - 32.0).clamp(120.0, 640.0), line * 5.0)
+    } else {
+        NSSize::new((d * 3.0).max(240.0), line)
+    };
     if settled {
-        let font = label_font_size(d);
         label.setFontSize(font);
-        label.setBounds(NSRect::new(
-            NSPoint::new(0.0, 0.0),
-            NSSize::new((d * 3.0).max(240.0), font + 6.0),
-        ));
+        label.setBounds(NSRect::new(NSPoint::new(0.0, 0.0), size));
     }
     label.setPosition(NSPoint::new(
         bounds.size.width / 2.0,
-        bounds.size.height / 2.0 - label_drop(d),
+        bounds.size.height / 2.0 - label_drop(d) - (size.height - line) / 2.0,
     ));
 }
 
@@ -366,10 +386,30 @@ fn spinner_image(d: f64) -> Option<CFRetained<CGImage>> {
     }
 }
 
-/// Pre-render the parked play glyph: a translucent white disc with a solid white triangle,
-/// 2× pixels for Retina — same BGRA premultiplied layout as the spinner. Drawn per-pixel
-/// with soft edges (signed-distance alpha), matching the spinner's hand-rendered style.
-fn play_image(d: f64) -> Option<CFRetained<CGImage>> {
+/// The play triangle in a disc of radius `r`: how far inside it the point (`x`, `y`) from the
+/// centre is, in pixels. Equilateral-ish, nudged right so its centroid (not its bounding box) sits
+/// at the disc's centre, the optical one.
+fn play_mark(r: f64, x: f64, y: f64) -> f64 {
+    let t = r * 0.42;
+    let (x0, x1) = (-t * 0.8, t * 1.2);
+    // Full height at the left edge tapering to 0 at the tip.
+    if x <= x0 || x >= x1 {
+        -1.0
+    } else {
+        t * (x1 - x) / (x1 - x0) - y.abs()
+    }
+}
+
+/// The two pause bars, as [`play_mark`].
+fn pause_mark(r: f64, x: f64, y: f64) -> f64 {
+    let (middle, half_width, half_height) = (r * 0.22, r * 0.09, r * 0.38);
+    (half_width - (x.abs() - middle).abs()).min(half_height - y.abs())
+}
+
+/// Pre-render a still glyph: a translucent white disc with a solid white `mark` in it, 2× pixels
+/// for Retina — same BGRA premultiplied layout as the spinner. Drawn per-pixel with soft edges
+/// (signed-distance alpha), matching the spinner's hand-rendered style.
+fn disc_image(d: f64, mark: fn(f64, f64, f64) -> f64) -> Option<CFRetained<CGImage>> {
     let px = (d * 2.0) as usize;
     let space = CGColorSpace::new_device_rgb()?;
     let info = CGBitmapInfo::ByteOrder32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
@@ -388,18 +428,6 @@ fn play_image(d: f64) -> Option<CFRetained<CGImage>> {
         let row = CGBitmapContextGetBytesPerRow(Some(&ctx)) / 4;
         let c = px as f64 / 2.0;
         let disc_r = c - 2.0;
-        // The triangle: an equilateral-ish wedge inscribed in the disc, nudged right so its
-        // centroid (not its bounding box) sits at the disc center — the optical center.
-        let tri_r = disc_r * 0.42;
-        let (tx0, tx1) = (c - tri_r * 0.8, c + tri_r * 1.2);
-        let half_h_at = |x: f64| -> f64 {
-            // Full height at the left edge tapering to 0 at the tip.
-            if x <= tx0 || x >= tx1 {
-                0.0
-            } else {
-                tri_r * (tx1 - x) / (tx1 - tx0)
-            }
-        };
         for y in 0..px {
             for x in 0..px {
                 let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -407,9 +435,8 @@ fn play_image(d: f64) -> Option<CFRetained<CGImage>> {
                 let r = (dx * dx + dy * dy).sqrt();
                 // Disc: translucent white fill with a soft edge (1.5px feather).
                 let disc = ((disc_r - r) / 1.5).clamp(0.0, 1.0);
-                // Triangle: solid white where |dy| is inside the wedge at this x.
-                let tri = ((half_h_at(fx) - dy.abs()) / 1.5).clamp(0.0, 1.0);
-                let a = (disc * 0.35).max(tri * disc);
+                let mark = (mark(disc_r, dx, dy) / 1.5).clamp(0.0, 1.0);
+                let a = (disc * 0.35).max(mark * disc);
                 let a = (a * 255.0) as u32;
                 if a == 0 {
                     continue;

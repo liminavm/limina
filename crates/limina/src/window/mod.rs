@@ -3499,6 +3499,7 @@ pub fn run(
         {
             let status = headerbar::status_of(
                 PARK_STATE.with(|p| p.get()),
+                crate::runtime_ctl::disk_full().is_some(),
                 crate::supervisor::suspend_requested(),
                 timer_captured.load(std::sync::atomic::Ordering::Relaxed),
             );
@@ -3811,8 +3812,10 @@ pub fn run(
             let mut ov = timer_overlay.borrow_mut();
             let live = PARK_STATE.with(|p| p.get()) == ParkPhase::Live;
             let suspending = crate::supervisor::suspend_requested();
+            let disk_full = crate::runtime_ctl::disk_full().is_some();
             let take_down = match ov.as_ref() {
                 _ if !live => false,
+                Some(o) if o.is_disk_full() => !disk_full,
                 Some(o) if o.until_first_frame => frames > 0,
                 Some(_) => !suspending,
                 None => false,
@@ -3822,7 +3825,7 @@ pub fn run(
                     // A suspend flavor coming down = the bracket was ABANDONED (timeout;
                     // the VM keeps running). Forget the close episode too, so a later close
                     // starts a fresh suspend instead of resuming a spent one.
-                    if !o.until_first_frame {
+                    if !o.is_disk_full() && !o.until_first_frame {
                         close_choice.set(None);
                         suspend_close_at.set(None);
                         CLOSE_REQUESTED.with(|c| c.set(false));
@@ -3840,6 +3843,12 @@ pub fn run(
                 if let Some(content) = window.contentView() {
                     o.fit(&content);
                 }
+            } else if disk_full
+                && live
+                && let Some(content) = window.contentView()
+                && let Some(host_layer) = content.layer()
+            {
+                ov.replace(overlay::Overlay::disk_full(&host_layer, &content));
             } else if suspending
                 && let Some(content) = window.contentView()
                 && let Some(host_layer) = content.layer()
@@ -3851,6 +3860,7 @@ pub fn run(
             let veil = match PARK_STATE.with(|p| p.get()) {
                 ParkPhase::Parked => windows::Veil::Parked,
                 ParkPhase::Resuming => windows::Veil::Resuming,
+                ParkPhase::Live if disk_full => windows::Veil::DiskFull,
                 ParkPhase::Live if suspending => windows::Veil::Suspending,
                 ParkPhase::Live => windows::Veil::Off,
             };
@@ -4057,6 +4067,12 @@ pub fn run(
             };
             match action {
                 None => {}
+                Some(WindowCloseAction::Suspend) if crate::runtime_ctl::disk_full().is_some() => {
+                    // The window says why the guest is paused; there is no suspending it now.
+                    objc2_app_kit::NSBeep();
+                    close_choice.set(None);
+                    CLOSE_REQUESTED.with(|c| c.set(false));
+                }
                 Some(WindowCloseAction::Suspend) => {
                     if suspend_close_at.get().is_none() {
                         log::info!("window close → suspending the VM (on_window_close)");

@@ -52,7 +52,7 @@ pub fn memory_figures(row: &VmRow) -> [(String, &'static str); 3] {
 pub fn memory_note(row: &VmRow, phase: Phase) -> String {
     let max = (row.mem_max_mib > 0).then(|| cards::mib(row.mem_max_mib));
     match phase {
-        Phase::Running | Phase::Stopping => match row.usage {
+        Phase::Running | Phase::Paused | Phase::Stopping => match row.usage {
             None => "Waiting for the machine to report its memory.".into(),
             Some(u) if u.in_use_mib.is_none() => {
                 "What macOS bills this machine. Linux has not said what it uses yet.".into()

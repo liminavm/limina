@@ -1418,7 +1418,7 @@ fn cmd_suspend(args: SuspendArgs) -> Result<()> {
         MachineState::Stopping { .. } => {
             anyhow::bail!("{} is shutting down", bundle.dir_name())
         }
-        MachineState::Running { pid } => pid,
+        MachineState::Running { pid } | MachineState::Paused { pid } => pid,
     };
     vmlib::runtime::suspend_and_wait(&bundle, pid)?;
     println!("{} suspended", bundle.dir_name());
@@ -1439,17 +1439,17 @@ fn cmd_suspend_flat(disk: &Path) -> Result<()> {
     let pid = flat_supervisor_pid(disk, "suspend them individually with kill -TSTP")?;
 
     vmlib::runtime::signal_suspend(pid)?;
-    // Same bound as the managed path: quiesce ≤45s + save, supervisor teardown after. The
-    // SNAPSHOT is the success signal, published atomically (stream-to-.tmp + rename); then the
-    // supervisor settles, as it does for a managed VM ([`vmlib::runtime::suspend_and_wait`]).
-    use vmlib::runtime::{SETTLE_GRACE, SuspendVerdict, is_parked, suspend_verdict};
-    let deadline = std::time::Instant::now() + Duration::from_secs(75);
+    // Waited for as on the managed path. The SNAPSHOT is the success signal, published atomically
+    // (stream-to-.tmp + rename); then the supervisor settles, as it does for a managed VM
+    // ([`vmlib::runtime::suspend_and_wait`]).
+    use vmlib::runtime::{SETTLE_GRACE, SuspendVerdict, SuspendWait, is_parked, suspend_verdict};
+    let mut wait = SuspendWait::new();
     let mut landed_at = None;
     loop {
+        let expired = wait.expired(pid);
         // The supervisor first: the snapshot is there before it goes.
         let running = !lifecycle::exited(pid);
         let landed = snap.exists();
-        let expired = std::time::Instant::now() >= deadline;
         let settled = landed && {
             let since = *landed_at.get_or_insert_with(std::time::Instant::now);
             !running || since.elapsed() >= SETTLE_GRACE || is_parked(pid)
@@ -1471,7 +1471,7 @@ fn cmd_suspend_flat(disk: &Path) -> Result<()> {
                 snap.display()
             ),
             SuspendVerdict::NotSuspended => anyhow::bail!(
-                "the VM did not suspend within 75s — the guest could not quiesce (a virtiofs \
+                "the VM did not suspend — the guest could not quiesce (a virtiofs \
                  share or a guest ignoring the suspend button); it is still running"
             ),
             SuspendVerdict::Wait => std::thread::sleep(Duration::from_millis(200)),

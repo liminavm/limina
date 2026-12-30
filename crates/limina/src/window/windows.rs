@@ -1351,6 +1351,7 @@ impl GuestWindows {
             let overlay = match veil {
                 Veil::Off => continue,
                 Veil::Suspending => super::overlay::Overlay::suspend(layer, view),
+                Veil::DiskFull => super::overlay::Overlay::disk_full(layer, view),
                 Veil::Parked => super::overlay::Overlay::parked(layer, view),
                 Veil::Resuming => super::overlay::Overlay::resuming(layer, view, None),
             };
@@ -1364,6 +1365,7 @@ impl GuestWindows {
 pub(crate) enum Veil {
     Off,
     Suspending,
+    DiskFull,
     Parked,
     Resuming,
 }
