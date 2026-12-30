@@ -485,13 +485,21 @@ fn section(mtm: MainThreadMarker, title: &str, views: &[&NSView]) -> Retained<NS
     b
 }
 
-/// Boxes one under the other, hanging from the top of a column.
+/// Boxes one under the other, hanging from the top of a column. The space under the shorter of two
+/// columns is a view's of its own: without one, a box was sometimes stretched to fill it.
 fn column(mtm: MainThreadMarker, boxes: &[Retained<NSBox>]) -> Retained<NSStackView> {
     let c = view::stack(mtm, true, 14.0, &[]);
     for b in boxes {
         c.addView_inGravity(b, NSStackViewGravity::Top);
         view::same_width(b, &c, 0.0);
     }
+    let slack = NSView::new(mtm);
+    slack.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
+    c.addView_inGravity(&slack, NSStackViewGravity::Top);
+    if let Some(last) = boxes.last() {
+        c.setCustomSpacing_afterView(0.0, last);
+    }
+    c.setDistribution(NSStackViewDistribution::Fill);
     c
 }
 

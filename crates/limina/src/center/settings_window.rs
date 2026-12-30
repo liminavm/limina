@@ -1065,6 +1065,15 @@ impl<'a> SectionBuilder<'a> {
         // Its end names the machine and its start the disk.
         location.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
         location.setToolTip(Some(&location.stringValue()));
+        // Cut only where it may not be wider: a label asks for its whole text's width otherwise.
+        location
+            .widthAnchor()
+            .constraintLessThanOrEqualToConstant(HELP_W)
+            .setActive(true);
+        location.setContentCompressionResistancePriority_forOrientation(
+            490.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
         self.row(&pages[GENERAL], "Location", &[&location], "", None);
 
         // Processors & Memory.

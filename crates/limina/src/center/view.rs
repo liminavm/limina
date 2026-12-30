@@ -283,6 +283,8 @@ pub struct ListCells {
 fn cell(mtm: MainThreadMarker, views: &[&NSView], width: Option<f64>) -> Retained<NSView> {
     let c = stack(mtm, false, 6.0, views);
     c.setTranslatesAutoresizingMaskIntoConstraints(false);
+    // As tall as what it holds: one left to fill the row's height put its "…" button lower.
+    c.setHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Vertical);
     match width {
         Some(w) => {
             // Below the window's own resize priorities: the columns never hold the window wider

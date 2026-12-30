@@ -286,6 +286,17 @@ built at that width. In one-line rows the "…" button alone can end about 4 poi
 (4 of 11, at 800, 860 and 1000 points); the next resize puts it right. Next: what the stale height is
 in `view::list_row` when the columns change.
 
+### Small things around suspend, resume and broken machines
+- `limina suspend`, the window's button and closing the window leave the card at Running until the save
+  ends (16 to 20 s for a 4 GB guest). Only the Machine menu's Suspend shows Working….
+- Behind the "can't resume" alert the VM window's title says Running or Resuming.
+- An SSH connection within about a second of a window's resume was closed in 4 tries of 7, and worked a
+  second later.
+- "Cannot start: disk …" is cut before its reason when the path is long, on the card and in the list. The
+  machine's page and the tooltip have it whole.
+- `limina ls` prints a broken machine's whole TOML error, several lines of it, into its table.
+- `limina create --disk` onto another volume writes the image's holes out too, and can fill the volume.
+
 ### Return does not dismiss the VM window's "can't resume" alert
 Seen with synthetic keys only: try it by hand first.
 
