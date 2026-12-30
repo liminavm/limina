@@ -658,7 +658,7 @@ pub(crate) mod tests {
 
     #[test]
     fn display_name_prefers_the_override_and_falls_back_to_the_bundle() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let lib = scratch_library("display-name");
         let bundle = create(&basic_opts("Fedora"), &lib).unwrap();
 
