@@ -1479,6 +1479,7 @@ impl CenterController {
     fn build_main(&self, mtm: MainThreadMarker) -> Retained<NSView> {
         let content = NSView::new(mtm);
         let scroll = NSScrollView::new(mtm);
+        scroll.setContentView(&view::TopClip::new(mtm));
         scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
         scroll.setHasVerticalScroller(true);
         scroll.setDrawsBackground(false);
@@ -1522,9 +1523,8 @@ impl CenterController {
         }
         detail_slot.setHidden(true);
         resources_slot.setHidden(true);
-        // The document is at least as tall as the scroll view, so a short library sits at the
-        // top (the clip view is not flipped); the spacer takes the slack, so the views keep
-        // their spacing instead of spreading apart.
+        // The document is at least as tall as the scroll view; the spacer takes the slack, so the
+        // views keep their spacing instead of spreading apart.
         doc.setDistribution(objc2_app_kit::NSStackViewDistribution::Fill);
         let slack = NSView::new(mtm);
         slack.setContentHuggingPriority_forOrientation(
@@ -1535,6 +1535,13 @@ impl CenterController {
         doc.setTranslatesAutoresizingMaskIntoConstraints(false);
         scroll.setDocumentView(Some(&doc));
         let clip = scroll.contentView();
+        // Below the window's own resize priorities (490 is AppKit's for a drag that does not resize
+        // the window): what a page needs may be cut, and never holds the window wide or widens it.
+        let width = doc
+            .widthAnchor()
+            .constraintEqualToAnchor(&clip.widthAnchor());
+        width.setPriority(490.0);
+        scroll.setHorizontalScrollElasticity(objc2_app_kit::NSScrollElasticity::None);
         objc2_app_kit::NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
             scroll
                 .topAnchor()
@@ -1551,8 +1558,7 @@ impl CenterController {
             doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()),
             doc.leadingAnchor()
                 .constraintEqualToAnchor(&clip.leadingAnchor()),
-            doc.widthAnchor()
-                .constraintEqualToAnchor(&clip.widthAnchor()),
+            width,
             doc.heightAnchor()
                 .constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor()),
         ]));
@@ -1689,6 +1695,17 @@ impl CenterController {
         let rebuilt = force || iv.shape.borrow().as_ref() != Some(&shape);
         if rebuilt {
             self.rebuild(&snap, shape.columns);
+            let turned = iv
+                .shape
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.page != shape.page);
+            // Another page starts at its top, wherever the last one was scrolled to.
+            if turned && let Some(scroll) = iv.scroll.borrow().as_ref() {
+                let clip = scroll.contentView();
+                clip.scrollToPoint(NSPoint::new(0.0, 0.0));
+                scroll.reflectScrolledClipView(&clip);
+            }
             *iv.shape.borrow_mut() = Some(shape);
         }
         // The figures change only with a snapshot; redoing them every tick would reset an open

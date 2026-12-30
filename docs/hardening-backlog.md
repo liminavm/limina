@@ -286,20 +286,8 @@ built at that width. In one-line rows the "…" button alone can end about 4 poi
 (4 of 11, at 800, 860 and 1000 points); the next resize puts it right. Next: what the stale height is
 in `view::list_row` when the columns change.
 
-### Control center: small things from the UI test plan
-- **The list cuts an unreadable machine's reason at 1000 points** ("Line 4 of vm.toml…"), sooner than
-  at 740, where fewer columns leave the name more room. The tooltip has the whole sentence.
-- **The window stops short of 740 points the first time** it is made narrower with two cards abreast
-  (818 or 782 seen, with one jump down from 1000 or more): the cards hold it until the next tick puts
-  them in one column, and a second request reaches 740. Dragging the edge goes straight there, as does
-  the list.
-- **Making the window taller can leave Machines scrolled down**, with the memory box cut off at the
-  top: 740x800 to 740x1000 with six machines, 2 of 3 tries. The details page does the same after a
-  start or a resume: its memory box loses its title and figures at 1000 points wide, in 3 of 5 tries,
-  until the window is resized.
-- **A 740-point window has widened itself to 750** a few seconds after a machine started. Needs repro.
-- **Return does not dismiss the VM window's "can't resume" alert.** Seen with synthetic keys only: try
-  it by hand first.
+### Return does not dismiss the VM window's "can't resume" alert
+Seen with synthetic keys only: try it by hand first.
 
 ### Movable VM library and per-VM placement
 Design: `docs/design/vm-definitions.md` §8. The library can be moved by hand: `[library] path` in
