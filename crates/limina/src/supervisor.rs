@@ -1028,6 +1028,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     let mut fds = inherit_fds.to_vec();
     fds.push(spice_worker.as_raw_fd());
     fds.push(qga_worker.as_raw_fd());
+    fds.push(state_worker.as_raw_fd());
     fds.push(debug_worker.as_raw_fd());
     if let Some((_, worker)) = &serial {
         fds.push(worker.as_raw_fd());
@@ -1104,6 +1105,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     // when the worker exits, which is how a reboot relaunch unblocks the old reader thread.
     drop(spice_worker);
     drop(qga_worker);
+    drop(state_worker);
     drop(debug_worker);
     drop(link_ends);
     if let Some((host, worker)) = serial {

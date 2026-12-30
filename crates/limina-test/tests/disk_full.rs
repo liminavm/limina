@@ -86,7 +86,7 @@ fn a_guest_waits_for_room_on_a_full_volume() {
         .expect("resolving guest config")
         .with_net()
         .with_supervisor_log()
-        .with_data_disk(&disk, false);
+        .with_data_disk_in_place(&disk);
     let mut guest = Guest::boot(&cfg).expect("spawning the limina supervisor");
     guest
         .wait_for_ssh(Duration::from_secs(180))

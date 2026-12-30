@@ -640,6 +640,8 @@ pub enum Boot {
 /// created in the scratch dir, and a writable existing image is cow-cloned there first.
 #[derive(Debug, Clone)]
 pub enum DataDisk {
+    /// A disk used where it is.
+    InPlace { path: PathBuf },
     /// A blank sparse raw of `size_bytes`, created in the scratch dir and attached read-write.
     Blank { size_bytes: u64 },
     /// A blank qcow2 of `size_bytes` *virtual* size (created via `qemu-img` in the scratch dir,
@@ -1653,6 +1655,14 @@ impl GuestConfig {
         self
     }
 
+    /// Attach the disk at `path` itself, writable, not a clone: for a test of the volume it is on.
+    pub fn with_data_disk_in_place(mut self, path: &Path) -> GuestConfig {
+        self.data_disks.push(DataDisk::InPlace {
+            path: path.to_path_buf(),
+        });
+        self
+    }
+
     /// Attach an existing image as a data disk after the boot disk (M10). Read-write images are
     /// cow-cloned into scratch first (the shared source is never mutated); `read_only` attaches
     /// the source in place as `:ro`.
@@ -2149,6 +2159,10 @@ impl Guest {
                         .with_context(|| format!("data disk path not UTF-8: {path:?}"))?;
                     format!("{s}:ro")
                 }
+                DataDisk::InPlace { path } => path
+                    .to_str()
+                    .with_context(|| format!("data disk path not UTF-8: {path:?}"))?
+                    .to_string(),
                 DataDisk::Existing {
                     path,
                     read_only: false,
