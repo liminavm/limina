@@ -704,10 +704,18 @@ SABOTAGES = [
     (
         'a window goes fullscreen while another is on its way',
         'crates/limina/src/window/space_change.rs',
-        """            .all(|&(_, since)| now.duration_since(since) >= PATIENCE)""",
-        """            .all(|_| true)""",
+        """        self.under_way.iter().all(|&(w, _)| !self.changing(w, now))""",
+        """        self.under_way.iter().all(|_| true)""",
         'crates/limina',
         'the_next_window_waits_for_every_change_to_end',
+    ),
+    (
+        'a window is closed in the middle of its fullscreen change',
+        'crates/limina/src/window/space_change.rs',
+        """            .any(|&(w, since)| w == window && now.duration_since(since) < PATIENCE)""",
+        """            .any(|&(w, since)| w == window && now.duration_since(since) > PATIENCE)""",
+        'crates/limina',
+        'a_window_is_closed_when_its_own_change_is_over',
     ),
     (
         'a window goes fullscreen the moment another is there',

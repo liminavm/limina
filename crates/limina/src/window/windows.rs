@@ -1396,7 +1396,7 @@ impl Drop for SecondaryWindow {
             m.borrow_mut()
                 .retain(|_, w| &**w as *const NSWindow as usize != key)
         });
-        self.core.window.close();
+        super::space_change::close(&self.core.window);
     }
 }
 

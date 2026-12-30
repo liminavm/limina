@@ -3484,6 +3484,7 @@ pub fn run(
         // A compositor that quits stops presenting, and its framebuffers are exactly the ones
         // worth reclaiming (testcomp/supervisor-retention.sh).
         timer_windows.borrow().drain_releases(&timer_surface_map);
+        space_change::close_due();
         // Every tick, not on frames: an idle desktop presents nothing for seconds, and a burst
         // has to be read when it ends.
         if let Some(sock) = &vsync_socket {
@@ -4074,7 +4075,7 @@ pub fn run(
                     // delegate). Stop-triggered shutdowns keep it visible while the guest
                     // powers off — the pre-existing Ctrl-C behavior.
                     if CLOSE_REQUESTED.with(|c| c.get()) && window.isVisible() {
-                        window.close();
+                        space_change::close(&window);
                     }
                     // The shutdown ladder, one rung per deadline, in the same order as the
                     // headless monitor's: our own agent, the guest's power button, the stock

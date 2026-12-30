@@ -19,3 +19,16 @@ AppKit windows. Measured 2026-12-23 on macOS 27.0.1, launches in which the title
   second window's title bar was out while it said false.
 - A captured pointer moves by deltas only. A test that posts absolute positions on the other display
   releases the capture on the display the guest's pointer is really on, and reads as this fault.
+
+## A window closed on its way into fullscreen
+
+`closing.swift` (`swiftc -O closing.swift && ./closing`, on an unlocked screen: a locked one never
+finishes the change) closes a window some time after asking it to enter fullscreen and lists what the
+window server still has of it. Measured 2026-12-30 on macOS 27.0.1:
+
+- **Closed during the change, the window can come back**: AppKit finishes the change, leaves
+  fullscreen again and puts the window on the desktop at its old size, `isVisible`, with nothing left
+  to close it. Hiding it first (`orderOut`) does not prevent it. Closed after
+  `NSWindowDidEnterFullScreen`, it stays closed.
+- limina's own extra display windows, dropped at various points of the change: 5 of 6 stayed on
+  screen when closed at once, none of 6 when closed after the change (`window/space_change.rs`).
