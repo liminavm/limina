@@ -45,6 +45,8 @@ fi
 
 rm -rf "$OUT/opt"
 mkdir -p "$OUT"
+# OpenGL ES 1 is for eglChooseConfig: an application that names no API asks for a configuration that
+# has it. GTK names none, and finds nothing without it.
 echo "==> building $PREFIX from $TREE ($(git -C "$TREE" rev-parse --short HEAD))"
 container run --rm --cpus "${JOBS:-8}" --memory 12g \
   --mount "type=bind,source=$TREE,target=/src,readonly" \
@@ -61,7 +63,7 @@ if [ ! -f /build/vendor/build.ninja ]; then
     -Dgallium-drivers=zink,virgl -Dllvm=enabled -Ddraw-use-llvm=false \
     -Dgallium-va=enabled -Dvideo-codecs=all_free,h264dec,h265dec \
     -Dplatforms=x11,wayland -Degl=enabled -Dgbm=enabled -Dglx=disabled \
-    -Dopengl=true -Dgles1=disabled -Dgles2=enabled \
+    -Dopengl=true -Dgles1=enabled -Dgles2=enabled \
     -Dglvnd=enabled -Dglvnd-vendor-name=limina \
     -Dbuildtype=debugoptimized -Db_ndebug=true \
     -Dcpp_link_args=-static-libstdc++ \
@@ -99,6 +101,11 @@ for f in \$(find . -name '*.so*' -type f); do
   glibc=\$(objdump -T \$f | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
   if [ -n \"\$glibc\" ] && [ \"\$(printf '%s\\nGLIBC_2.39\\n' \$glibc | sort -V | tail -n 1)\" != GLIBC_2.39 ]; then
     echo \"!!! \$f needs \$glibc, newer than the base's 2.39\"; bad=1
+  fi
+  # An exported C++ runtime replaces the system's in every process that loads the library: its
+  # unique symbols are shared even with RTLD_LOCAL, and locale facets then resolve to the wrong one.
+  if objdump -T \$f | grep -v ' \*UND\*' | grep -Eq ' (_ZNK?St|_ZT[ISV]N?St|__cxa_)'; then
+    echo \"!!! \$f exports the C++ runtime linked into it\"; bad=1
   fi
   for n in \$(objdump -p \$f | awk '/NEEDED/ {print \$2}'); do
     echo \"\$n\" | grep -Eq \"\$allowed\" || { echo \"!!! \$f needs \$n\"; bad=1; }

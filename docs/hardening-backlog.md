@@ -1595,11 +1595,16 @@ bans for it. Guests without our tools
 keep video some 200 ms ahead of its sound over a Bluetooth headset until it lands; with them,
 `limina-agent-session` sets it (`sound_delay.rs`), and withdraws once PipeWire counts it itself.
 
-### mpv freezes and Showtime is green with hardware decode
-On the enhanced guest, VP9: `mpv --hwdec=vaapi --vo=gpu --gpu-api=opengl` stops on its first frames
-(3 of 3) as virglrs refuses `Transfer3d: the format has more than one plane and cannot be transferred
-as one`; Showtime shows a plain green picture, and the right one without the VA decoders. Next: which
-resource each reads back, and whether the refusal should be a per-plane copy.
+### GTK copies hardware-decoded video through the CPU
+GTK's Vulkan renderer takes a decoded NV12 picture only if the driver images it, and our venus lists no
+two-plane format for DRM modifiers, so GTK maps each picture and uploads it again (Showtime, 1280x720:
+"Unoptimized upload for dmabuf NV12"). The picture is right. Next: venus importing the two-plane
+surface of a decode target.
+
+### A packed 4:2:2 surface cannot be read back
+`R8G8_R8B8_422_UNORM` is stored as RGBA8, four bytes a pixel, where the guest's pages hold two, so
+virglrs refuses the readback ("the pages do not hold the transfer"). mpv maps one while it probes
+formats and carries on. No program seen needing it.
 
 ### Firefox skips more frames of a 60 fps clip with hardware decode
 Of a 1080p60 VP9 clip on 2560x1440, M1 Max, release build, 19 to 35 % of the frames never reach the
