@@ -179,9 +179,9 @@ The route every crashing copy took is unchanged: `kk_CmdCopyBufferToImage2` →
 `cs_get_compute(cmd, true)`, the pre_gfx slot.
 
 **A new macOS turns the canary off.** It arms only on the driver builds in `limina_ctx_known`, and
-prints `pass-state canary OFF (driver build not listed)` once at start on any other. The crash in
-`resume-2026-12-22/` happened on such a build (macOS 27.0.1), so its zero counters say nothing about
-the context. Re-measure the offset and add the UUID after each macOS update.
+prints `pass-state canary OFF (driver build not listed)` once at start on any other. The crashes in
+`resume-2026-12-22/` and `boot-2026-12-30/` happened on such a build (macOS 27.0.1), seconds into the
+worker's life, so their zero counters say nothing about the context. Re-measure the offset and add the UUID after each macOS update.
 
 ### Guard liveness, and what pacing it wrong looked like
 
