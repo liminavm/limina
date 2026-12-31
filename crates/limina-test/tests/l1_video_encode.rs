@@ -50,6 +50,49 @@ fn said_of(console: &str, n: u32) -> Option<&str> {
     Some(line.trim_end())
 }
 
+/// How long the guest waited for the frame a line is of.
+fn ms_of(said: &str) -> u64 {
+    let ms = said.split_once(" ms=").and_then(|(_, rest)| {
+        let (ms, _) = rest.split_once(' ')?;
+        ms.parse().ok()
+    });
+    ms.unwrap_or_else(|| panic!("no time in {said:?}"))
+}
+
+/// How long the guest was held up, all told, by frames that failed while the encoder's process was
+/// coming up. The probe asks for its first frame until it is encoded.
+fn held_up_starting(console: &str) -> u64 {
+    console
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .filter(|line| line.contains("venc: frame 1 ") && !line.contains(" status=2 "))
+        .map(ms_of)
+        .sum()
+}
+
+/// The worker waits 2 s for a process to start, once: a wait for each frame would add up.
+const HELD_UP_MS: u64 = 3500;
+
+#[test]
+fn what_a_guest_waited_for_is_added_up() {
+    let line = |n, status, ms| {
+        format!("venc: frame {n} ran=true waited=true status={status} size=0 ms={ms} coded=<>\r\n")
+    };
+    let console = [
+        line(1, 3, 2004),
+        line(1, 3, 2001),
+        line(1, 2, 70),
+        line(2, 3, 900),
+    ];
+    assert_eq!(held_up_starting(&console.concat()), 4005);
+    assert!(held_up_starting(&console.concat()) > HELD_UP_MS);
+    assert_eq!(ms_of(&console[3]), 900);
+    assert_eq!(
+        held_up_starting("venc: frame 1 ran=true waited=true sta"),
+        0
+    );
+}
+
 #[test]
 fn a_line_that_is_still_arriving_is_not_read() {
     let first = "venc: frame 1 status=2 coded=<a>\r\n";
@@ -123,6 +166,11 @@ fn ends_well(mut guest: Guest) {
     guest
         .wait_for("venc: done", Duration::from_secs(30))
         .expect("the probe did not finish");
+    let held_up = held_up_starting(&guest.console());
+    assert!(
+        held_up < HELD_UP_MS,
+        "{held_up} ms while the encoder started"
+    );
     let outcome = guest
         .shutdown(Duration::from_secs(15))
         .expect("supervisor did not stop");
@@ -167,6 +215,23 @@ fn a_guests_frames_are_encoded_in_another_process() {
     assert!(!alive(pid), "the encoder outlived its VM");
 }
 
+/// A binary macOS has yet to scan takes a minute and more to start. The guest goes on meanwhile, and
+/// has its encoder in the end.
+#[test]
+fn an_encoder_that_is_slow_to_start_does_not_hold_the_guest_up() {
+    let Some(mut guest) = boot(
+        "an_encoder_that_is_slow_to_start_does_not_hold_the_guest_up",
+        Some("slow:30"),
+    ) else {
+        return;
+    };
+    let said = frame(&mut guest, 2, Duration::from_secs(60));
+    assert!(said.contains("status=2"), "{said}");
+    let refused = guest.console().matches("venc: frame 1 ").count() - 1;
+    assert!(refused > 2, "the premise: {refused} frames were refused");
+    ends_well(guest);
+}
+
 #[test]
 fn an_encoder_that_dies_costs_a_frame() {
     let Some(mut guest) = boot("an_encoder_that_dies_costs_a_frame", Some("crash:2")) else {
@@ -195,10 +260,13 @@ fn a_hung_encoder_costs_the_guest_seconds_and_outlives_the_vm() {
     };
     let said = frame(&mut guest, 2, Duration::from_secs(130));
     assert!(said.contains("waited=true status=3 size=0"), "{said}");
+    // The process gives its encoder 3 s, and is itself given 5.
+    assert!((2900..4900).contains(&ms_of(&said)), "{said}");
     let parked = Parked(encoders(&guest));
     assert_eq!(parked.0.len(), 1);
     let said = frame(&mut guest, 3, Duration::from_secs(10));
     assert!(said.contains("status=3 size=0"), "{said}");
+    assert!(ms_of(&said) < 1000, "nothing is waited for twice: {said}");
     assert_eq!(parked.0, encoders(&guest), "none was started after it");
     ends_well(guest);
     std::thread::sleep(Duration::from_secs(2));

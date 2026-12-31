@@ -80,7 +80,9 @@ fn open(helper: &Arc<Helper>) -> limina_encoder::client::Stream {
     loop {
         match helper.open(&SPEC) {
             Ok(stream) => return stream,
-            Err(why) if why.contains("still starting") && Instant::now() < deadline => {}
+            Err(why) if why.contains("still starting") && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Err(why) => panic!("no stream: {why}"),
         }
     }
@@ -266,7 +268,9 @@ fn one_vm_encodes_at_a_time() {
     let stream = first.open();
     let refused = loop {
         match second.helper.open(&SPEC) {
-            Err(why) if why.contains("still starting") => {}
+            Err(why) if why.contains("still starting") => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Err(why) => break why,
             Ok(_) => panic!("two at once"),
         }
@@ -281,6 +285,71 @@ fn one_vm_encodes_at_a_time() {
     );
     drop(stream);
     encode(&mut second.open()).expect("it is free now");
+}
+
+/// How long a stream that is refused with `reason` is held up first.
+fn refused_after(helper: &Arc<Helper>, reason: &str) -> Duration {
+    let asked = Instant::now();
+    let why = helper.open(&SPEC).err().expect("there is nothing to open");
+    assert!(why.contains(reason), "{why}");
+    asked.elapsed()
+}
+
+/// Every frame asks for a stream until it gets one, so what each is held up for adds up.
+#[test]
+fn a_slow_start_holds_up_one_frame_and_no_more() {
+    if !has_gui_domain() {
+        return;
+    }
+    let mut rig = Rig::new("slow", "slow:6");
+    let first = refused_after(&rig.helper, "still starting");
+    assert!(first < Duration::from_secs(3), "{first:?}");
+    for _ in 0..3 {
+        let next = refused_after(&rig.helper, "still starting");
+        assert!(next < Duration::from_millis(500), "{next:?}");
+    }
+    encode(&mut rig.open()).expect("and it is there in the end");
+}
+
+/// The patience runs from the start and not from the first frame, which a guest may ask for hours
+/// after its VM was started.
+#[test]
+fn a_process_started_ahead_has_been_waited_for_by_the_first_frame() {
+    if !has_gui_domain() {
+        return;
+    }
+    let mut rig = Rig::new("ahead", "slow:4");
+    rig.helper.warm_up();
+    std::thread::sleep(Duration::from_millis(2500));
+    let first = refused_after(&rig.helper, "still starting");
+    assert!(first < Duration::from_millis(500), "{first:?}");
+    rig.helper.warm_up();
+    encode(&mut rig.open()).expect("and one process is all there is");
+}
+
+#[test]
+fn a_process_that_ends_before_it_can_be_spoken_to_is_not_waited_for() {
+    if !has_gui_domain() {
+        return;
+    }
+    let backend = Backend::Fake {
+        how: "succeed".parse().unwrap(),
+        lock: "/nonexistent".into(),
+    };
+    let helper = Helper::new("/usr/bin/false".into(), backend);
+    let asked = Instant::now();
+    let why = loop {
+        let why = helper.open(&SPEC).err().expect("nobody serves it");
+        if !why.contains("still starting") {
+            break why;
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(15),
+            "still waited for"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(why.contains("ended"), "{why}");
 }
 
 #[test]

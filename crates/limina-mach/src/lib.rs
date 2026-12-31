@@ -419,6 +419,18 @@ pub fn call(
     ports: &[(mach_port_t, u8)],
     timeout_ms: u32,
 ) -> io::Result<Message> {
+    call_while(dest, msg, ports, (1, timeout_ms), || Ok(()))
+}
+
+/// [`call`], waiting `slices.0` times `slices.1` ms, and asking `still` between two of those
+/// whether there is anything left to wait for. Its error is the call's.
+pub fn call_while(
+    dest: &Port,
+    msg: &Message,
+    ports: &[(mach_port_t, u8)],
+    slices: (u32, u32),
+    mut still: impl FnMut() -> io::Result<()>,
+) -> io::Result<Message> {
     let reply_port = ReceivePort::new()?;
     let mut words = msg.build(
         dest.name(),
@@ -440,14 +452,22 @@ pub fn call(
             MACH_PORT_NULL,
         )
     })?;
-    match reply_port.receive(Some(timeout_ms))? {
-        Some(m) if m.id == msg.id + REPLY_ID_OFFSET => Ok(m),
-        Some(m) => Err(io::Error::other(format!(
-            "reply id {:#x} to request {:#x}",
-            m.id, msg.id
-        ))),
-        None => Err(io::Error::new(io::ErrorKind::TimedOut, "no reply came")),
+    for slice in 0..slices.0 {
+        if slice > 0 {
+            still()?;
+        }
+        match reply_port.receive(Some(slices.1))? {
+            Some(m) if m.id == msg.id + REPLY_ID_OFFSET => return Ok(m),
+            Some(m) => {
+                return Err(io::Error::other(format!(
+                    "reply id {:#x} to request {:#x}",
+                    m.id, msg.id
+                )));
+            }
+            None => {}
+        }
     }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "no reply came"))
 }
 
 /// A send right to the service registered under `name` in this process's bootstrap namespace.

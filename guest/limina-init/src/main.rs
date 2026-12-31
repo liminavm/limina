@@ -1871,7 +1871,8 @@ unsafe fn encode_three(fd: libc::c_int) {
         let made = virgl_batch(fd, &cmds, &[y.bo, uv.bo]);
         blob_result("venc_codec", made);
         let it = [y, uv, desc, feedback, coded];
-        // The encoder's process is started by the first frame, which fails if that takes long.
+        // The encoder's process may still be starting, and frames fail until it is there. The host
+        // side of the test adds up what each of these was held up for.
         for _ in 0..200 {
             if encode_one(fd, 1, 0x41, &it) {
                 break;

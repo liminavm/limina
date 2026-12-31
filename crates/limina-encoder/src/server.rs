@@ -73,6 +73,7 @@ fn serve(label: &str, worker: libc::pid_t, backend: Backend) -> io::Result<()> {
     let to_self = private.make_send()?;
     // Before anything is said, so that a worker that died meanwhile is noticed too.
     watch(worker, to_self)?;
+    backend.starting();
     let public = ReceivePort::check_in(label)?;
     welcome(&public, &private, worker, HELLO_MS)?;
     let mut server = Server {

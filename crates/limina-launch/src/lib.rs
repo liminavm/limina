@@ -523,6 +523,32 @@ fn write_plist(plist: &Path, text: &str) -> io::Result<()> {
         .write_all(text.as_bytes())
 }
 
+/// Whether the process of a job [`start_job`] loaded has ended. launchd holds the job's Mach service
+/// all the same, so a message sent there is not refused: it waits for a process that is not coming.
+///
+/// Where launchd cannot be asked, or says it in words not known here, the answer is no.
+pub fn has_ended(label: &str) -> bool {
+    Command::new("/bin/launchctl")
+        .arg("print")
+        .arg(format!("{}/{label}", gui_domain()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| says_ended(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Whether `launchctl print` tells of a process that ended, by an exit or by a signal.
+fn says_ended(printed: &str) -> bool {
+    printed.lines().any(|line| {
+        line.trim()
+            .split_once(" = ")
+            .is_some_and(|(what, how)| match what {
+                "last exit code" => how != "(never exited)",
+                "last terminating signal" => true,
+                _ => false,
+            })
+    })
+}
+
 /// Unload a job, which ends its process if it has one.
 pub fn unload(label: &str) {
     bootout(label);
@@ -1069,6 +1095,34 @@ mod tests {
         );
         // SAFETY: ours to drop.
         unsafe { mach_port_mod_refs(t, port, MACH_PORT_RIGHT_RECEIVE, -1) };
+    }
+
+    /// Lines of what `launchctl print` said of three jobs: one being started, one running, and one
+    /// that exited with a message in its queue.
+    #[test]
+    fn a_job_that_ended_is_told_from_one_that_is_coming_up() {
+        for (printed, ended) in [
+            (
+                "\tstate = xpcproxy\n\truns = 1\n\tpid = 9\n\tlast exit code = (never exited)\n",
+                false,
+            ),
+            (
+                "\tstate = running\n\tlast exit code = (never exited)\n",
+                false,
+            ),
+            (
+                "\tstate = not running\n\truns = 1\n\tlast exit code = 1\n",
+                true,
+            ),
+            (
+                "\tstate = not running\n\tlast terminating signal = Killed: 9\n",
+                true,
+            ),
+            ("", false),
+        ] {
+            assert_eq!(says_ended(printed), ended, "{printed}");
+        }
+        assert!(!has_ended("eti.noronha.limina.no-such-job"));
     }
 
     /// launchd starts a job from `/`, so a relative program (`--vmm-bin target/debug/limina-vmm`,

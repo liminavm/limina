@@ -4,8 +4,9 @@
 //! The worker's side: start the encoder's process, ask it for frames, and decide when to stop
 //! asking.
 //!
-//! The process is started by the first stream, as a launchd job outside this process's tree, and
-//! nothing here ever ends it: it goes by itself when this process does, unless it is parked.
+//! The process is started by [`Helper::warm_up`], or by the first stream, as a launchd job outside
+//! this process's tree, and nothing here ever ends it: it goes by itself when this process does,
+//! unless it is parked.
 //!
 //! **When it fails.** A process that ended took nothing with it that is still at work, so another is
 //! started, once. One that is late may still have an encoder at work behind it: it is left alone and
@@ -33,13 +34,15 @@ pub const JOB_PREFIX: &str = "eti.noronha.limina.encoder.";
 /// say that an encoder hung.
 const PATIENCE: Duration = Duration::from_secs(policy::DEADLINE.as_secs() + 2);
 
-/// How long a stream waits for the process to come up. Starting one takes a fraction of a second,
-/// or a minute and more for a binary macOS has yet to scan, and a guest's fences wait meanwhile: past
-/// this its frames fail until the process is there.
+/// How long streams wait for a process to come up, all of them together, from when it was started.
+/// It takes a fraction of a second, or a minute and more for a binary macOS has yet to scan, and a
+/// guest's fences wait meanwhile, and what waits for those: past this its frames fail at once until
+/// the process is there.
 const START_PATIENCE: Duration = Duration::from_secs(2);
 
-/// How long the process has to say hello, whoever is still waiting for it.
-const HELLO_MS: u32 = 120_000;
+/// How long the process has to say hello, whoever is still waiting for it: so many times so many
+/// ms, and between two of them it is asked whether there is still a process.
+const HELLO: (u32, u32) = (120, 1_000);
 
 /// How many more are started after one ended by itself.
 const RESTARTS: u32 = 1;
@@ -61,7 +64,11 @@ struct State {
 enum Process {
     /// None yet, or the last one ended.
     None,
-    Starting(Receiver<io::Result<Up>>),
+    Starting {
+        came: Receiver<io::Result<Up>>,
+        /// Until when a stream waits for it.
+        until: Instant,
+    },
     Up(Up),
     /// There will be no other, for this reason.
     GivenUp(String),
@@ -96,6 +103,14 @@ impl Helper {
             backend,
             state: Mutex::new(state),
         })
+    }
+
+    /// Start the process now, and wait for nothing. The first stream then finds it there.
+    pub fn warm_up(&self) {
+        let mut state = self.lock();
+        if let Process::None = state.process {
+            state.process = self.start();
+        }
     }
 
     /// The process there is, and the name of its launchd job: for a test or a log.
@@ -138,22 +153,21 @@ impl Helper {
     /// Have a process to talk to, or say why there is none.
     fn bring_up(&self, state: &mut State) -> Result<(), String> {
         if let Process::None = state.process {
-            state.process = Process::Starting(self.start());
+            state.process = self.start();
         }
-        let started = match &state.process {
+        let (started, until) = match &state.process {
             Process::Up(_) => return Ok(()),
             Process::GivenUp(why) => return Err(why.clone()),
-            Process::Starting(started) => started,
+            Process::Starting { came, until } => (came, *until),
             Process::None => unreachable!("started above"),
         };
-        let deadline = Instant::now() + START_PATIENCE;
         let came = loop {
             match started.try_recv() {
                 Ok(came) => break came,
                 Err(TryRecvError::Disconnected) => {
                     break Err(io::Error::other("the thread that starts it is gone"));
                 }
-                Err(TryRecvError::Empty) if Instant::now() >= deadline => {
+                Err(TryRecvError::Empty) if Instant::now() >= until => {
                     return Err("the video encoder is still starting".into());
                 }
                 Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
@@ -175,7 +189,7 @@ impl Helper {
         }
     }
 
-    fn start(&self) -> Receiver<io::Result<Up>> {
+    fn start(&self) -> Process {
         static STARTED: AtomicU32 = AtomicU32::new(0);
         let n = STARTED.fetch_add(1, Ordering::Relaxed);
         let label = format!("{JOB_PREFIX}{}.{n}", std::process::id());
@@ -189,7 +203,10 @@ impl Helper {
         let _ = std::thread::Builder::new()
             .name("encoder-start".into())
             .spawn(begin);
-        came
+        Process::Starting {
+            came,
+            until: Instant::now() + START_PATIENCE,
+        }
     }
 }
 
@@ -206,7 +223,12 @@ fn start(exe: &std::path::Path, backend: &Backend, label: String) -> io::Result<
     let hello = || -> io::Result<Up> {
         let public = mach::look_up(&label)?;
         let hello = Message::new(proto::HELLO, &proto::encode_hello());
-        let mut answer = mach::call(&public, &hello, &[], HELLO_MS)?;
+        let mut answer = mach::call_while(&public, &hello, &[], HELLO, || {
+            if limina_launch::has_ended(&label) {
+                return Err(io::Error::other("it ended before it said hello"));
+            }
+            Ok(())
+        })?;
         match (Answer::decode(&answer.data)?, answer.ports.pop()) {
             (Answer::Done(pid), Some(service)) => Ok(Up {
                 label: label.clone(),

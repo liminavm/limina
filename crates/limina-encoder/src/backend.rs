@@ -8,6 +8,7 @@
 //! nothing and is what the tests drive, misbehaving in each way the rest has to survive.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
@@ -28,7 +29,8 @@ pub enum Backend {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Fake {
     pub does: Act,
-    /// The first of a session's frames it does it to, from 1. The ones before are encoded.
+    /// The first of a session's frames it does it to, from 1. The ones before are encoded. For
+    /// [`Act::Slow`], the seconds the process takes to come up.
     pub from: u32,
 }
 
@@ -44,14 +46,17 @@ pub enum Act {
     Crash,
     /// Never return.
     Hang,
+    /// Take long to start, as a binary macOS has yet to scan does, and then encode every frame.
+    Slow,
 }
 
-const ACTS: [(&str, Act); 5] = [
+const ACTS: [(&str, Act); 6] = [
     ("succeed", Act::Succeed),
     ("fail", Act::Fail),
     ("overflow", Act::Overflow),
     ("crash", Act::Crash),
     ("hang", Act::Hang),
+    ("slow", Act::Slow),
 ];
 
 impl std::str::FromStr for Fake {
@@ -65,7 +70,8 @@ impl std::str::FromStr for Fake {
         match (does, from) {
             (Some(does), Some(from)) => Ok(Fake { does, from }),
             _ => Err(format!(
-                "{s:?} is none of {}, with the first frame it happens to after a colon",
+                "{s:?} is none of {}, with the first frame it happens to (for slow, the \
+                 seconds it takes) after a colon",
                 ACTS.map(|(n, _)| n).join(", ")
             )),
         }
@@ -128,6 +134,15 @@ impl Backend {
         }
     }
 
+    /// Called as the process comes up, before it can be spoken to.
+    pub fn starting(&self) {
+        if let Backend::Fake { how, .. } = self
+            && how.does == Act::Slow
+        {
+            std::thread::sleep(Duration::from_secs(how.from.into()));
+        }
+    }
+
     /// Start a session. The caller has the lock.
     pub fn open(&self, plan: &Plan) -> Result<Box<dyn Session>, String> {
         self.available()?;
@@ -172,7 +187,7 @@ impl Session for FakeSession {
             return Ok(coded);
         }
         match self.how.does {
-            Act::Succeed => {}
+            Act::Succeed | Act::Slow => {}
             Act::Fail => return Err("the fake encoder lost the frame".into()),
             Act::Overflow => coded.resize(input.room + 1, 0xff),
             // By a signal, as a crash is, but one macOS writes no crash report for.
