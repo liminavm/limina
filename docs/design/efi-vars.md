@@ -57,12 +57,5 @@ The firmware measures these into PCR 7 (`third_party/cardea/crates/varstore/src/
 - A snapshot carries the store like RAM (it lies below the SHM window), and a restore rolls it
   back to its contents at snapshot time. That's what the restored guest's `efivarfs` view
   expects.
-- A VM whose drives start in another order than the usual one (`[boot] order`) has one boot entry
-  of limina's in its store, "limina: the drives in order", which names the default loader by its
-  file alone, so Cardea starts the first drive that has one, in the order the worker attached
-  them. limina writes it, and its place in `BootOrder`, into the file at each start from off,
-  before the worker maps it, and takes it out again when the order is the usual one
-  (`crates/limina/src/vmlib/boot_entry.rs`). It never touches another entry, and it leaves alone
-  a store Cardea would not open.
 - A new store means one fallback boot: fallback records the entry and resets (with a TPM), and
   every later boot goes straight to it. PCR 4 is the same on every boot after that first one.

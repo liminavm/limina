@@ -23,8 +23,7 @@ pub struct VmConfig {
     #[serde(default)]
     pub hardware: Hardware,
     /// Ordered — attach order IS device order (M10): the first disk is `vda` (the
-    /// boot disk), the second `vdb`, and so on, unless `boot.order` gives the drives another
-    /// order. Relative paths live in the bundle.
+    /// boot disk), the second `vdb`, and so on. Relative paths live in the bundle.
     #[serde(default, rename = "disk", skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<DiskEntry>,
     #[serde(default, rename = "cdrom", skip_serializing_if = "Vec::is_empty")]
@@ -370,11 +369,6 @@ pub struct BootCfg {
     /// shows before the firmware's first frame (relative paths are the bundle's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logo: Option<PathBuf>,
-    /// The order the VM tries its drives in at start: the path of each disk and CD-ROM as its
-    /// own entry writes it. Empty is the disks as listed, then the CD-ROMs
-    /// ([`super::start_order`]).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub order: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -967,10 +961,10 @@ mod edge_hold_tests {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
-    pub(crate) fn minimal() -> VmConfig {
+    fn minimal() -> VmConfig {
         VmConfig {
             config_version: CONFIG_VERSION,
             identity: Identity {

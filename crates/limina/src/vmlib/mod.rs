@@ -20,7 +20,6 @@
 //! would make a running VM look stopped.
 
 pub mod approval;
-pub mod boot_entry;
 pub mod bundle;
 pub mod colour;
 pub mod disk_image;
@@ -32,6 +31,5 @@ pub mod resume;
 pub mod rules;
 pub mod runtime;
 pub mod schema;
-pub mod start_order;
 pub mod state;
 pub mod usage;

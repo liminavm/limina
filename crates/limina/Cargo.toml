@@ -26,7 +26,6 @@ arc-swap   = { workspace = true }
 clap       = { workspace = true }
 libc       = { workspace = true }
 cardea-gfx = { workspace = true }
-cardea-varstore = { workspace = true }
 log        = { workspace = true }
 # Managed VM definitions (.liminavm bundles / vm.toml) — src/vmlib.
 serde      = { workspace = true }

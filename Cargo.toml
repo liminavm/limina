@@ -69,9 +69,6 @@ virglrs            = { path = "third_party/virglrs" }
 # The firmware's BMP decoder and logo placement, so the window pre-paints a VM's boot logo
 # exactly as Cardea will draw it, and refuses one Cardea would not draw.
 cardea-gfx         = { path = "third_party/cardea/crates/gfx" }
-# The firmware's variable store, so a VM's start order can be written into its `efi.vars` in
-# the format Cardea reads it in.
-cardea-varstore    = { path = "third_party/cardea/crates/varstore" }
 
 # --- shared third-party ---
 anyhow            = "1"

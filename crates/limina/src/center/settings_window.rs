@@ -83,6 +83,8 @@ const SECURITY: usize = 5;
 const ADVANCED: usize = 6;
 
 const SIDEBAR_W: f64 = 200.0;
+/// The narrowest the window goes.
+const MIN_W: f64 = SIDEBAR_W + 24.0 + dv::LIST_W + 24.0;
 const LABEL_W: f64 = 130.0;
 const HELP_W: f64 = 400.0;
 
@@ -157,6 +159,8 @@ pub struct SettingsIvars {
     revert: RefCell<Option<Retained<NSButton>>>,
     state: Cell<MachineState>,
     tpm_reset_armed: Cell<bool>,
+    /// What the list of drives found at the paths it looked at, kept between redraws.
+    seen: drives::Seen,
     /// The CD-ROM images as they will be saved, as `vm.toml` writes them.
     cdroms: RefCell<Vec<PathBuf>>,
     /// The VM's disks Save takes out of `vm.toml`, by place, and those it adds.
@@ -164,11 +168,6 @@ pub struct SettingsIvars {
     added: RefCell<Vec<NewDisk>>,
     /// Each disk's size as Save would make it, by place: what Grow chose, or the size it is.
     sizes: RefCell<Vec<String>>,
-    /// The order the drives start in, as chosen: the keys of the rows that were given a place.
-    /// Empty is the usual order ([`Form::order`]).
-    order: RefCell<Vec<PathBuf>>,
-    /// The keys of the rows as the list shows them now, top to bottom.
-    shown: RefCell<Vec<PathBuf>>,
     /// The sheet sizing a disk, while it is up: its slider and its field report here.
     size_sheet: RefCell<Option<Rc<dv::SizeSheet>>>,
     selected: Cell<usize>,
@@ -311,44 +310,9 @@ define_class!(
             if let Some(path) = self.pick_cdrom_image(Some(i))
                 && let Some(slot) = self.ivars().cdroms.borrow_mut().get_mut(i)
             {
-                // The drive keeps its place in the order with another image in it.
-                for key in self.ivars().order.borrow_mut().iter_mut() {
-                    if *key == *slot {
-                        *key = path.clone();
-                    }
-                }
                 *slot = path;
             }
             self.update();
-        }
-
-        // The button's tag is the row's place in the list.
-        #[unsafe(method(driveUpClicked:))]
-        fn drive_up_clicked(&self, sender: &AnyObject) {
-            // SAFETY: only NSButtons send this action, and `tag` is an NSControl property.
-            let tag: NSInteger = unsafe { msg_send![sender, tag] };
-            if let Ok(i) = usize::try_from(tag)
-                && i > 0
-            {
-                self.move_drive(i, i - 1);
-            }
-        }
-
-        #[unsafe(method(driveDownClicked:))]
-        fn drive_down_clicked(&self, sender: &AnyObject) {
-            // SAFETY: as for moving up.
-            let tag: NSInteger = unsafe { msg_send![sender, tag] };
-            if let Ok(i) = usize::try_from(tag) {
-                self.move_drive(i, i + 1);
-            }
-        }
-
-        // A row was dragged to another place: the list says from where to where.
-        #[unsafe(method(driveDragged:))]
-        fn drive_dragged(&self, sender: &dv::DragList) {
-            if let Some((from, to)) = sender.asked() {
-                self.move_drive(from, to);
-            }
         }
 
         // Detach, or Keep once detached: the tag is the disk's place.
@@ -413,12 +377,11 @@ impl SettingsWindow {
             revert: RefCell::new(None),
             state: Cell::new(row.state),
             tpm_reset_armed: Cell::new(false),
+            seen: drives::Seen::default(),
             cdroms: RefCell::new(Vec::new()),
             detached: RefCell::new(Vec::new()),
             added: RefCell::new(Vec::new()),
             sizes: RefCell::new(Vec::new()),
-            order: RefCell::new(Vec::new()),
-            shown: RefCell::new(Vec::new()),
             size_sheet: RefCell::new(None),
             selected: Cell::new(PROCESSORS),
             closed: Cell::new(false),
@@ -534,9 +497,6 @@ impl SettingsWindow {
             iv.detached.borrow_mut().iter_mut().for_each(|d| *d = false);
             iv.added.borrow_mut().clear();
         }
-        if suspended && let Some(o) = iv.opened.borrow().as_ref() {
-            *iv.order.borrow_mut() = o.cfg.boot.order.clone();
-        }
         if self.is_dirty() {
             self.update();
         } else {
@@ -581,7 +541,8 @@ impl SettingsWindow {
         };
         // Owned by this controller, which the center keeps; not released by closing.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setContentMinSize(NSSize::new(700.0, 440.0));
+        // No narrower than the sidebar and the widest page, the list of drives, with its margins.
+        window.setContentMinSize(NSSize::new(MIN_W, 440.0));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         let content = window.contentView().expect("window content view");
 
@@ -787,13 +748,13 @@ impl SettingsWindow {
         let max_cpus = s::host_cpus().max(cfg.hardware.cpus).max(1);
         let cpu_values: Vec<u8> = (1..=max_cpus).collect();
         let tpm_has_state = iv.bundle.tpm_state().exists();
+        iv.seen.forget();
         let disks = DiskView::of(&iv.bundle, &cfg);
         let form = Form::from_config(&cfg, &nic_choices);
         *iv.cdroms.borrow_mut() = form.cdroms.clone();
         *iv.detached.borrow_mut() = vec![false; disks.len()];
         *iv.sizes.borrow_mut() = disks.iter().map(DiskView::size_text).collect();
         iv.added.borrow_mut().clear();
-        *iv.order.borrow_mut() = form.order.clone();
 
         let mut built = SectionBuilder::new(self, mtm);
         let (sections, controls) =
@@ -908,7 +869,6 @@ impl SettingsWindow {
             disk_sizes: self.ivars().sizes.borrow().clone(),
             detached: self.ivars().detached.borrow().clone(),
             added: self.ivars().added.borrow().clone(),
-            order: self.ivars().order.borrow().clone(),
         })
     }
 
@@ -1053,12 +1013,11 @@ impl SettingsWindow {
                     detached: &iv.detached.borrow(),
                     added: &iv.added.borrow(),
                     cdroms: &iv.cdroms.borrow(),
-                    order: &iv.order.borrow(),
+                    seen: &iv.seen,
                 },
                 disks_open,
                 cdroms_open,
             );
-            *iv.shown.borrow_mut() = rows.iter().map(|r| r.key.clone()).collect();
             let locked = !(disks_open && cdroms_open);
             c.drive_holder.addView_inGravity(
                 &dv::list(mtm, self.as_ref(), &rows, locked),
@@ -1328,14 +1287,6 @@ impl SettingsWindow {
     }
 
     /// Run a size sheet on the window; `Some(GB)` when it was taken.
-    /// Move the drive at place `from` in the list to place `to`.
-    fn move_drive(&self, from: usize, to: usize) {
-        // From here the order is the list as it stands, every row named.
-        let moved = drives::moved(&self.ivars().shown.borrow(), from, to);
-        *self.ivars().order.borrow_mut() = moved;
-        self.update();
-    }
-
     fn run_size_sheet(&self, sheet: dv::SizeSheet) -> Option<u64> {
         let window = self.window()?;
         // SAFETY: this window implements the protocol and outlives the sheet.

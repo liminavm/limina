@@ -400,10 +400,7 @@ nothing: with a Grow waiting in a stopped machine's window, put a `run/snapshot.
 bundle and Save; `stat -f %z` of the disk is unchanged.
 
 **C10. The list of drives.** Disks shows one card with a row per drive, in the order the machine
-tries them at start: its disks, then its CD-ROM drives, until the order is changed (C14). With more
-than one drive each row has its place in a circle (the first in the accent colour), the first says
-"Starts first" beside its name unless it has something else to say, and under the card is "Starts
-from 1. If nothing there can start, it tries the next. Drag to reorder." The pictures are drawn, not
+tries them at start: its disks, then its CD-ROM drives. The pictures are drawn, not
 symbols: a light drive with a green light, a disc with coloured segments, a dashed box with a plus
 for a new disk, a dashed outline with a red badge for a file that is gone; a filled bar is the same
 blue whatever the accent colour. A disk has a drive picture, its name
@@ -413,7 +410,12 @@ proportion, none narrower than a quarter. A disk kept outside the bundle has an 
 picture and "Linked from <folder>"; a qcow2 image adds "· qcow2" and shows the size of the disk it
 holds, not of its file (a 64 GB image reads "of 64 GB"); a read-only one adds "· Read-only". A CD
 row has a disc, the file's name and "CD · <folder>". Every row's tooltip is the full path. A
-machine with neither says "No disks or CD-ROM drives." Check the page in light and in dark.
+machine with neither says "No disks or CD-ROM drives." Check the page in light and in dark. Make the
+window as narrow as it goes: the list and Add… are still whole. A disk as large as the largest,
+kept in a folder with a long name, has a full-width bar, both its buttons at their full width,
+and a detail line that ends in "…". Delete a machine that has a disk detached in Settings (its
+file is still in the bundle's `disks` folder) with Keep Disks: that file is moved out to the
+library with the others, not sent to the Trash.
 
 **C11. CD-ROMs.** Stopped, Disks ▸ Add… opens a sheet, "What do you want to add?", with three
 cards (New disk, Disk image, CD or installer) and Cancel; Escape cancels. CD or installer, and pick
@@ -461,22 +463,6 @@ now have Detach; the first disk has none. Detach the third: it says "Detached wh
 its Grow, the button reads Keep, and Save takes its `[[disk]]` out while the image stays where it
 was. Started, the guest's `lsblk` shows the empty 10G disk. With a `[[disk]]` in `vm.toml` whose
 `disks/data.raw` is missing, its row says "File not found" and a new disk is named `data-2`.
-
-**C14. The start order.** Stopped, with a bootable disk and an installer ISO in a CD-ROM drive:
-each row has two small buttons, up and down, the first row's up and the last row's down disabled.
-Down on the disk, or dragging the CD row above it (a line in the accent colour shows the gap it will
-go to while it is dragged; a button is not a handle): the CD is 1 and says "Starts first", Save is
-enabled, and Save writes `[boot] order` to `vm.toml` with every drive's path, the CD's first. Start:
-the supervisor's log says "start order: the boot entry is now First in efi.vars" and the installer
-comes up, not the system on the disk; stop it and start again and it is the installer again. Move
-the CD back under the disks and Save: `order` is gone from `vm.toml`, the next start logs "Absent"
-and the disk's system starts. With the first disk left first and the others reordered the log says
-"Last", and the disk's system still starts. A disk added while the order is the usual one goes
-before the CD-ROMs and writes no `order`. Suspended or running, the rows keep their numbers and
-have no buttons, the text under the card does not offer dragging, and dragging does nothing; a
-suspended machine whose `order` is edited by hand is refused at resume as for any held setting.
-With one drive there are no numbers and no text under the card. `spikes/start-order/` has the two
-relabelled installer images this was first checked with.
 
 ### D. Broken machines
 

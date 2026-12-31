@@ -2609,25 +2609,21 @@ impl CenterController {
     /// Delete = move to the macOS Trash (recoverable), with a choice about disks:
     /// "Move to Trash" trashes the whole bundle (in-bundle disks included);
     /// "Keep Disks" first relocates in-bundle disk images out beside the bundle,
-    /// then trashes the rest. Disks referenced by absolute path are never touched.
+    /// detached ones included, then trashes the rest. Disks referenced by absolute path are never touched.
     fn run_delete_flow(&self, row: &VmRow) {
         if row.state.is_up() {
             self.alert("VM is running", "Stop the VM before deleting it.");
             return;
         }
         let mtm = self.mtm();
-        // Which disks live inside the bundle? (broken bundle: unknown → whole-bundle trash only)
-        let bundle_disks: Vec<PathBuf> = row
+        // Which disks live inside the bundle? Those its definition names, and any it no longer
+        // does: a detached disk is still there (a broken bundle has only the second kind).
+        let named: Vec<PathBuf> = row
             .bundle
             .load()
-            .map(|cfg| {
-                cfg.disks
-                    .iter()
-                    .filter(|d| !d.path.is_absolute())
-                    .map(|d| d.path.clone())
-                    .collect()
-            })
+            .map(|cfg| cfg.disks.iter().map(|d| d.path.clone()).collect())
             .unwrap_or_default();
+        let bundle_disks = super::drives::images_in_bundle(&row.bundle, &named);
 
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(&format!(
