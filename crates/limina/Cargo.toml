@@ -132,6 +132,8 @@ objc2-app-kit = { version = "0.3", features = [
     "NSUserInterfaceLayout",
     "NSBox",
     "NSScrollView",
+    # Settings ▸ Disks: the size sheets' slider.
+    "NSSlider",
     "NSClipView",
     "NSScreen",
     "NSLayoutConstraint",
