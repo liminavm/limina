@@ -623,13 +623,15 @@ combination of settings has been cleared since. `Backend::VideoToolbox`
 (`crates/limina-encoder/src/backend.rs`) is a name that always answers that it is not available, so
 a VM with the setting on is offered nothing and its worker log says why.
 `LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in its
-place, for the tests.
+place, for the tests; `slow:<seconds>` is one whose process takes that long to come up.
 
 - **virglrs is the mechanism** (`src/vrend/video/encoder.rs`): it checks `ENCODE_BITSTREAM`, copies
   the picture on the GPU, holds the fence, and writes the coded bytes and the feedback into the
   guest's pages. A frame that is not encoded fails by its feedback; it never holds the desktop.
 - **`limina-encoder` is the policy, and the only process that touches an encoder.** The worker starts
-  it at the first frame, through launchd, so that stopping the VM does not end it. The protocol
+  it as it makes the guest the offer, through launchd, so that stopping the VM does not end it. A VM
+  with the setting off has no such process, and an idle one costs 2 MB. Frames wait 2 s for it to
+  come up, counted once from its start, and fail at once after that until it is there. The protocol
   carries a size, a rate and a key-frame wish and has no field for a setting of the encoder's; the
   settings are a closed list (`policy.rs`), and sizes, rates and session starts are held to limits.
 - **One session for the whole Mac**, by a lock the process holds (`lock.rs`).
@@ -638,8 +640,9 @@ place, for the tests.
   every signal but `SIGKILL`. **Do not kill a parked `limina-encoder`**: that closes the session,
   which is what comes before a panic. Restart the Mac. The lock file says which process it is.
 - **One restart per VM run**, and only after the process ended by itself with nothing overdue.
-- **A suspended guest keeps the offer it had.** With the setting off by the resume, the offer stands
-  and every frame fails.
+- **A suspended guest keeps the offer it had.** With the setting off by the resume, or no encoder
+  there any more, the offer stands and every frame fails. The resume record goes by what the worker
+  offered (`video offered` on the state link), not by the setting.
 
 `VIDEO_ENCODE_H264` is a bit of virglrs's own that no guest Mesa reads, so only the raw commands of
 `crates/limina-test/tests/l1_video_encode.rs` reach any of this from a guest.

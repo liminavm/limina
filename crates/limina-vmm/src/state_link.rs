@@ -8,6 +8,7 @@
 //! - `diskroom`: it runs on.
 //! - `suspend saving`: the guest is quiet and its snapshot is being written, however long it takes.
 //! - `suspend over`: this suspend is not going to happen, and the guest runs on.
+//! - `video offered`: the guest is told of a video encoder, whether or not there is one behind it.
 
 use std::fs::File;
 use std::io::Write;

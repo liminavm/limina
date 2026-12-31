@@ -1409,6 +1409,46 @@ SABOTAGES = [
         'crates/limina-encoder',
         'a_port_that_fails_ends_the_process_unless_it_is_parked',
     ),
+    (
+        "every frame waits for the encoder's process to start",
+        'crates/limina-encoder/src/client.rs',
+        'Process::Starting { came, until } => (came, *until),',
+        'Process::Starting { came, .. } => (came, Instant::now() + START_PATIENCE),',
+        'crates/limina-encoder',
+        'a_slow_start_holds_up_one_frame',
+    ),
+    (
+        "an encoder's process that died as it started is waited for",
+        'crates/limina-encoder/src/client.rs',
+        '            if limina_launch::has_ended(&label) {',
+        '            if false {',
+        'crates/limina-encoder',
+        'a_process_that_ends_before_it_can_be_spoken_to',
+    ),
+    (
+        'a resumed guest whose encoder is gone is offered none',
+        'crates/limina-vmm/src/krun/encoder.rs',
+        '        Err(why) if resumed => {',
+        '        Err(why) if resumed && false => {',
+        'crates/limina-vmm',
+        'a_resumed_guest_whose_encoder_is_gone_keeps_the_offer',
+    ),
+    (
+        'a booting guest is recorded as told of an encoder there may not be',
+        'crates/limina/src/supervisor.rs',
+        '    asked.filter(|_| resumed).map(|_| true)',
+        '    asked.map(|_| true)',
+        'crates/limina',
+        'the_record_has_an_encoder_once_the_worker_says',
+    ),
+    (
+        'that the guest was told of an encoder is not kept',
+        'crates/limina/src/supervisor.rs',
+        '    run.spawned.video_encode = Some(true);\n',
+        '',
+        'crates/limina',
+        'the_record_has_an_encoder_once_the_worker_says',
+    ),
 ]
 
 

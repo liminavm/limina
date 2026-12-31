@@ -240,7 +240,7 @@ fn build_resources(
     let gpu = spec
         .display
         .as_ref()
-        .map(|display| gpu_device(display, &spec.disks))
+        .map(|display| gpu_device(display, &spec.disks, spec.restore_file.is_some()))
         .transpose()?;
 
     // The USB HID keyboard gadget is built here, before the input devices, because the key
@@ -521,7 +521,7 @@ fn boot_identity(disks: &[DiskSpec]) -> EdidIdentity {
     }
 }
 
-fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
+fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec], resumed: bool) -> Result<GpuDevice> {
     // Power-user escape hatch: LIMINA_VIRGL_FLAGS=0x.. forces a specific renderer flag set
     // (and thus the renderer/coexist path) without recompiling — for experiments/sweeps. libkrun
     // adjusts two sets: VENUS always runs the render server, and NO_VIRGL without VENUS leaves no
@@ -629,7 +629,7 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
         }),
     }
     let gpu = gpu.renderer_callbacks(RendererCallbacks {
-        encoders: encoder::encoders(display.video_encode.filter(|_| !software_2d)),
+        encoders: encoder::encoders(display.video_encode.filter(|_| !software_2d), resumed),
         ..renderer_callbacks(&display.sink)
     });
     // A key that cannot be read or made costs the guest its warm caches, never the boot.

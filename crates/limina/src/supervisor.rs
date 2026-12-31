@@ -172,6 +172,7 @@ fn note_state(line: &str) {
         ("diskroom", _) => set_disk_full(None),
         ("suspend", "saving") => *bracket() = Bracket::Saving,
         ("suspend", "over") => *bracket() = Bracket::Over,
+        ("video", "offered") => note_video_offered(),
         _ => log::warn!("the worker said something unknown of the VM's state: {line:?}"),
     }
 }
@@ -481,6 +482,7 @@ pub struct ResumePaths<'a> {
 }
 
 /// What this supervisor knows of its run that a suspend records and a refused resume puts back.
+#[derive(Default)]
 struct Run {
     /// The disks, with whether each is read-only.
     disks: Vec<(PathBuf, bool)>,
@@ -489,6 +491,8 @@ struct Run {
     held: std::collections::BTreeMap<String, String>,
     /// What the worker last spawned was started with.
     spawned: Suspended,
+    /// The snapshot `spawned` is recorded beside, for a managed machine.
+    recorded: Option<PathBuf>,
     /// What the session it resumed had recorded.
     taken: Option<resume::Found>,
 }
@@ -500,13 +504,7 @@ struct RunGuard(std::sync::MutexGuard<'static, Option<Run>>);
 
 fn lock_run() -> RunGuard {
     let mut guard = RUN.lock().unwrap_or_else(|p| p.into_inner());
-    guard.get_or_insert_with(|| Run {
-        disks: Vec::new(),
-        ipa_granule: Default::default(),
-        held: Default::default(),
-        spawned: Suspended::default(),
-        taken: None,
-    });
+    guard.get_or_insert_default();
     RunGuard(guard)
 }
 
@@ -598,6 +596,27 @@ fn video_encode_for_spawn(
         _ => configured,
     };
     told.then_some(if configured { "on" } else { "refuse" })
+}
+
+/// What is known of the guest's having been told of an encoder as its worker is started: a resumed one
+/// was. Whether a booting one will be is the worker's to find out and say ([`note_video_offered`]).
+fn video_encode_known(asked: Option<&'static str>, resumed: bool) -> Option<bool> {
+    asked.filter(|_| resumed).map(|_| true)
+}
+
+/// The worker's guest is being told of an encoder. The record says so from here on, on disk too: it is
+/// what a session is resumed by if this process is gone when it is saved.
+fn note_video_offered() {
+    let mut run = lock_run();
+    if run.spawned.video_encode == Some(true) {
+        return;
+    }
+    run.spawned.video_encode = Some(true);
+    if let Some(snap) = &run.recorded
+        && let Err(e) = resume::begin(snap, &run.spawned)
+    {
+        log::warn!("that the guest was told of a video encoder is not recorded: {e}");
+    }
 }
 
 /// Whether this spawn gives the guest EL2. A cold boot takes what the VM is configured with. A
@@ -999,15 +1018,16 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             ipa_granule: Some(run.ipa_granule),
             nested_virt: Some(nested_virt),
             gpu_metal: Some(gpu_metal),
-            video_encode: video_encode.map(|_| true),
+            video_encode: video_encode_known(video_encode, resumed),
             machine: Some(machine),
             mem_layout: Some(mem_layout),
             page_reporting: Some(page_reporting),
             held: Some(run.held.clone()),
             ..Default::default()
         };
-        if spec.suspend_state_file.is_some()
-            && let Some(snap) = &spec.snapshot_file
+        let managed = spec.suspend_state_file.is_some();
+        run.recorded = spec.snapshot_file.clone().filter(|_| managed);
+        if let Some(snap) = &run.recorded
             && let Err(e) = resume::begin(snap, &run.spawned)
         {
             log::warn!("what this start gives the guest is not recorded: {e}");
@@ -1641,6 +1661,50 @@ mod tests {
             Some("refuse")
         );
         assert_eq!(video_encode_for_spawn(true, true, Some(&untold)), None);
+    }
+
+    /// The setting is no proof of an offer: the worker may have found no encoder. A session recorded
+    /// as told of one it never saw would be made an offer in the middle of its run.
+    #[test]
+    fn the_record_has_an_encoder_once_the_worker_says_the_guest_was_told_of_one() {
+        let _serial = resume_tests();
+        assert_eq!(video_encode_known(Some("on"), false), None);
+        assert_eq!(video_encode_known(None, true), None);
+        for how in ["on", "refuse"] {
+            assert_eq!(video_encode_known(Some(how), true), Some(true));
+        }
+
+        let dir = scratch("video-offered");
+        let snap = dir.join("snapshot.bin");
+        let shape = Suspended {
+            ipa_granule: Some(Default::default()),
+            nested_virt: Some(false),
+            gpu_metal: Some(false),
+            machine: Some(Machine::Acpi),
+            mem_layout: Some(crate::elastic_mem::MemLayout::Probe),
+            page_reporting: Some(true),
+            held: Some(Default::default()),
+            ..Default::default()
+        };
+        resume::begin(&snap, &shape).unwrap();
+        {
+            let mut run = lock_run();
+            run.spawned = shape;
+            run.recorded = Some(snap.clone());
+        }
+        note_state("video offered");
+        let run = std::mem::take(&mut *lock_run());
+        assert_eq!(
+            run.spawned.video_encode,
+            Some(true),
+            "for this process to save"
+        );
+        let text = std::fs::read_to_string(resume::record_path(&snap)).unwrap();
+        assert!(
+            text.contains("video_encode = true"),
+            "and for the next: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

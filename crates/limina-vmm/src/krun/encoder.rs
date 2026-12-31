@@ -35,24 +35,49 @@ pub enum VideoEncode {
     Refuse,
 }
 
-/// The renderer's encoders for `asked`. `None` tells the guest of nothing.
-pub fn encoders(asked: Option<VideoEncode>) -> Option<Arc<dyn Encoders>> {
-    let backend = match asked? {
-        VideoEncode::Refuse => {
-            log::info!(
-                "video encoding is off: the guest was told of an encoder before, and its frames fail"
-            );
-            return Some(Arc::new(Refusing));
-        }
-        VideoEncode::On => backend(std::env::var_os(FAKE_ENV).as_deref()),
-    };
-    if let Err(why) = backend.available() {
-        log::warn!("video encoding is on for this VM, and there is none: {why}");
-        return None;
+/// The renderer's encoders for `asked`. `None` tells the guest of nothing, which is not for one that
+/// is `resumed`: it is asked about only where it was told of an encoder, and a codec it goes on to
+/// make has to be there.
+pub fn encoders(asked: Option<VideoEncode>, resumed: bool) -> Option<Arc<dyn Encoders>> {
+    let backend = backend(std::env::var_os(FAKE_ENV).as_deref());
+    offer(asked?, resumed, backend, encoder_exe())
+}
+
+fn offer(
+    asked: VideoEncode,
+    resumed: bool,
+    backend: Backend,
+    exe: Result<PathBuf, String>,
+) -> Option<Arc<dyn Encoders>> {
+    if asked == VideoEncode::Refuse {
+        log::info!(
+            "video encoding is off: the guest was told of an encoder before, and its frames fail"
+        );
+        return Some(Arc::new(Refusing(
+            "video encoding is turned off for this VM",
+        )));
     }
-    let exe = encoder_exe()?;
+    let exe = backend.available().map_err(String::from).and(exe);
+    let exe = match exe {
+        Ok(exe) => exe,
+        Err(why) if resumed => {
+            log::warn!(
+                "video encoding is on for this VM, and the encoder its guest was told of is gone: \
+                 {why}; its frames fail"
+            );
+            return Some(Arc::new(Refusing("there is no encoder any more")));
+        }
+        Err(why) => {
+            log::warn!("video encoding is on for this VM, and there is none: {why}");
+            return None;
+        }
+    };
     log::info!("video encoding is offered to the guest ({backend:?})");
-    Some(Arc::new(Offered(Helper::new(exe, backend))))
+    let helper = Helper::new(exe, backend);
+    // Its first start may take minutes, with macOS scanning the binary, and this is a VM that is
+    // meant to encode. Idle, the process costs 2 MB.
+    helper.warm_up();
+    Some(Arc::new(Offered(helper)))
 }
 
 /// Which encoder: the Mac's, unless a test asked for the fake.
@@ -74,17 +99,13 @@ fn backend(fake: Option<&OsStr>) -> Backend {
 }
 
 /// The encoder's binary, beside this one.
-fn encoder_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let exe = exe.parent()?.join("limina-encoder");
+fn encoder_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("where this binary is: {e}"))?;
+    let exe = exe.with_file_name("limina-encoder");
     if !exe.exists() {
-        log::error!(
-            "video encoding is on for this VM, and {} is not there",
-            exe.display()
-        );
-        return None;
+        return Err(format!("{} is not there", exe.display()));
     }
-    Some(exe)
+    Ok(exe)
 }
 
 const OFFER: Offer = Offer {
@@ -92,17 +113,23 @@ const OFFER: Offer = Offer {
     max_height: policy::MAX_HEIGHT,
 };
 
-struct Refusing;
+/// Make the offer. The renderer asks for it only to pass it on to the guest, so this is where the
+/// supervisor learns that a session saved from here on is one of a guest that was told.
+fn offered() -> Option<Offer> {
+    crate::state_link::say("video offered");
+    Some(OFFER)
+}
+
+/// An offer behind which there is nothing, for this reason.
+struct Refusing(&'static str);
 
 impl Encoders for Refusing {
     fn offer(&self) -> Option<Offer> {
-        Some(OFFER)
+        offered()
     }
 
     fn open(&self, _: &Stream) -> Result<Box<dyn Encoder>, Unavailable> {
-        Err(Unavailable(
-            "video encoding is turned off for this VM".into(),
-        ))
+        Err(Unavailable(self.0.into()))
     }
 }
 
@@ -110,7 +137,7 @@ struct Offered(Arc<Helper>);
 
 impl Encoders for Offered {
     fn offer(&self) -> Option<Offer> {
-        Some(OFFER)
+        offered()
     }
 
     fn open(&self, stream: &Stream) -> Result<Box<dyn Encoder>, Unavailable> {
@@ -167,7 +194,8 @@ mod tests {
 
     #[test]
     fn a_vm_that_did_not_ask_offers_nothing() {
-        assert!(encoders(None).is_none());
+        assert!(encoders(None, false).is_none());
+        assert!(encoders(None, true).is_none());
     }
 
     /// On, and still nothing: the Mac's encoder is not one to be used yet.
@@ -182,7 +210,29 @@ mod tests {
 
     #[test]
     fn a_vm_turned_off_since_it_was_suspended_offers_and_refuses() {
-        let encoders = encoders(Some(VideoEncode::Refuse)).expect("the guest has seen the offer");
+        let encoders = encoders(Some(VideoEncode::Refuse), true);
+        refuses(encoders.expect("the guest has seen the offer"));
+    }
+
+    /// An encoder may go between a suspend and the resume: a setting nobody clears any more, or a
+    /// bundle without the binary. The guest still has what it was told.
+    #[test]
+    fn a_resumed_guest_whose_encoder_is_gone_keeps_the_offer_and_a_fresh_one_gets_none() {
+        let gone: [(Backend, Result<PathBuf, String>); 2] = [
+            (Backend::VideoToolbox, Ok("/bin/limina-encoder".into())),
+            (
+                backend(Some(OsStr::new("succeed"))),
+                Err("not there".into()),
+            ),
+        ];
+        for (backend, exe) in gone {
+            let made = |resumed| offer(VideoEncode::On, resumed, backend.clone(), exe.clone());
+            assert!(made(false).is_none(), "{backend:?}");
+            refuses(made(true).expect("the guest has seen the offer"));
+        }
+    }
+
+    fn refuses(encoders: Arc<dyn Encoders>) {
         assert_eq!(encoders.offer(), Some(OFFER));
         let stream = Stream {
             profile: H264Profile::Main,

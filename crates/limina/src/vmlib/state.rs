@@ -154,9 +154,10 @@ pub struct Suspended {
     /// record written before it was kept, when no managed VM offered the transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_metal: Option<bool>,
-    /// Whether the guest was offered hardware video encoding. It keeps what it was told, so a
-    /// resume makes the offer again, and refuses every frame if `display.video_encode` is off by
-    /// then. `None` for no: the resume of a session saved without it follows nothing.
+    /// Whether the guest was told of a hardware video encoder, by the worker's word and not by the
+    /// setting: there may have been none to tell of. It keeps what it was told, so a resume makes
+    /// the offer again, and refuses every frame if `display.video_encode` is off by then, or the
+    /// encoder gone. `None` for no: the resume of a session saved without it follows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_encode: Option<bool>,
     /// The machine the guest was saved on. Its kernel took ACPI or a device tree at boot and keeps
