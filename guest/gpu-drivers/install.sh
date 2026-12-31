@@ -83,9 +83,13 @@ need_packages() {
   case "$pm" in
     dnf)
       dnf install -y "${user[@]}" "${kernel[@]}"
-      # The headers can bring a newer libzstd, and Fedora's zstd program runs only with the libzstd
-      # it was built for: on a guest behind on updates every dracut run fails from here on.
-      if rpm -q zstd >/dev/null 2>&1; then dnf upgrade -y zstd; fi ;;
+      # Fedora's zstd program runs only with the libzstd it was built for, and its package does not
+      # say so. The headers can bring a newer libzstd alone, and every dracut run fails from there:
+      # bring both up, and only then. Upgrading one of a pair that matches is what parts them.
+      if rpm -q zstd >/dev/null 2>&1 &&
+        [ "$(rpm -q --qf '%{VERSION}\n' zstd libzstd | sort -u | wc -l)" -gt 1 ]; then
+        dnf upgrade -y zstd libzstd
+      fi ;;
     apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y "${user[@]}" "${kernel[@]}" ;;
     pacman) pacman -S --needed --noconfirm "${user[@]}" "${kernel[@]}" ;;
     zypper) zypper --non-interactive install "${user[@]}" "${kernel[@]}" ;;
