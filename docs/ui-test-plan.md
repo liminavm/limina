@@ -492,6 +492,9 @@ wrong box has the whole error; for Bad Toml, also the line itself, numbered, wit
 underlined in red. Copy Error puts the raw error, path included, on the clipboard and reads
 "Copied ✓" for a moment. Open vm.toml opens the file in the text editor; No Toml has no such button.
 Put each file right: within two seconds the page becomes the machine's own, without a click.
+In card view with a machine that starts beside them, press Start on its card and force-stop it nine
+times over: through all of it each unreadable card keeps its name and state level with its
+neighbour's. Starting from the terminal does not test this.
 
 **D3. Cannot start.** No Disk is Stopped with Start disabled, Start's tooltip says why ("Cannot
 start: …not found"), and `limina check "No Disk"` exits 1 with the same reason. The card says it

@@ -1139,7 +1139,8 @@ at `<LIMINA_KK_POOL_SNAPSHOT>.dispatch.<pid>`. AGX reusing one ComputeContext ac
 encoders is normal; two live on one is the signal. The hook knows AGX's layout by the driver's UUID
 (`limina_ctx_known`) and is off for one it does not list: macOS 27.0.1's
 (`00B55E63-2C95-333C-A1FB-011998810142`) is missing, so nothing is watching there until its layout is
-checked and added. If the hook names AGX, a Radar is owed. Full
+checked and added. That is the next step: this macOS has crashed twice, both times within seconds of
+the worker starting (a resume on 2026-12-22, a plain boot on 2026-12-30). If the hook names AGX, a Radar is owed. Full
 record: `spikes/kk-alloc-pool/RESULTS.md`.
 
 ### The kernel logs a shared-event fault continuously while any VM runs

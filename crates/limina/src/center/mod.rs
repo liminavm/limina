@@ -24,6 +24,7 @@ mod controller;
 mod disks_view;
 mod drive_art;
 mod drives;
+mod layout;
 mod live;
 mod menus;
 mod model;

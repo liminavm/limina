@@ -4,10 +4,10 @@
 126 patches audited (at base `07a3f40973ce`). Schema + protocol: `README.md`.
 Rows are keyed by SUBJECT; ordinals refer to the retired `patches/libkrun/` series.
 
-**Current state (2026-12-28):** `liminavm/libkrun` branch `limina` is pinned at
-`ead72224` on upstream base `04d1f052`, four commits past the 2.0.0 release
-(`third_party/manifest.toml`): 366 commits
-in `04d1f052..ead72224`. Of those, 144 have a row in the two tables below and 221 only a skeleton
+**Current state (2026-12-30):** `liminavm/libkrun` branch `limina` is pinned at
+`f5c2b16a` on upstream base `04d1f052`, four commits past the 2.0.0 release
+(`third_party/manifest.toml`): 368 commits
+in `04d1f052..f5c2b16a`. Of those, 144 have a row in the two tables below and 223 only a skeleton
 row under the *Unaudited commits* sections at the end of this file; the remaining one is 0043,
 whose subject was reworded and which matches through an alias. Every `checked`
 cell records a verdict made against
@@ -787,3 +787,5 @@ researched against upstream.
 | `74196171` | gpu: store each context's snapshot as the renderer's own parts | `src/devices/src/virtio/gpu/virtio_gpu.rs`, `src/devices/src/virtio/gpu_snapshot.rs`, `src/rutabaga_gfx/src/rutabaga_core.rs` +4 |  | carry, fold into the snapshot/replay commits — replaces their per-kind hooks. sec: no |
 | `d898e2f3` | gpu: pass the renderer the VMM's callbacks when it is made | `src/libkrun/src/api/device_builders.rs`, `src/devices/src/virtio/gpu/virtio_gpu.rs`, `src/rutabaga_gfx/src/rutabaga_core.rs` +3 |  | carry — the builder half of virglrs's `Embedder`. sec: no |
 | `ead72224` | tpm: keep a fingerprint of the stored state, not a copy of it | `Cargo.lock`, `src/devices/Cargo.toml`, `src/devices/src/tpm/janus_backend.rs` |  | carry with the janus backend; fold with `be54fb31`. sec: hardening — the copy it drops held the TPM's seeds and was never wiped. |
+| `75e103ad` | block: let the embedder keep a request while the host has no room | `src/devices/src/virtio/block/{device,mod,worker}.rs`, `src/devices/src/virtio/mod.rs`, `src/libkrun/src/api/device_builders.rs` |  | upstreamable: mechanism only, no change without the callback. A refused write reached the guest as an I/O error and its file system went read-only. |
+| `f5c2b16a` | virtio: a chain outside guest memory is handed back, not a panic | `src/devices/src/virtio/fs/{device,device_tests,server,worker}.rs`, `src/devices/src/virtio/gpu/{device,virtio_gpu,worker}.rs` |  | upstreamable. sec: hardening — a guest kernel could end its own VM's GPU or file-share worker thread with one bad address; nothing outside that VM. |

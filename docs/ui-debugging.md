@@ -23,6 +23,10 @@ says how to open a test center and drive it; `spikes/center-layout-trace/` has t
   takes no focus, and gives dozens of tries a minute. Confirm the result with real clicks at the end.
 - **Sweep the cadence.** A timing fault can fail at one period every run and at its neighbours never:
   every third tick failed, every second and every fifth did not. No failures at one cadence say nothing.
+- **Start things the way a person does.** A machine started from its card passes through "Working…" and
+  rebuilds the page at other moments than one started by `limina start`: a card went wrong in most
+  rounds of the first and none of the second. Press the button through accessibility (`AXPress`), which
+  needs no mouse.
 - **Count the tries.** Print how many transitions of the failing kind ran beside how many failed.
 
 ## Finding the cause
@@ -35,6 +39,10 @@ says how to open a test center and drive it; `spikes/center-layout-trace/` has t
   for a view that is not marked.
 - **Frames and constraints can disagree.** Dump both. Constraints that add up to the right height, with
   a frame that does not match and nothing marked for layout, mean a missed layout, not a bad constraint.
+- **Ask whether more than one layout fits.** `exerciseAmbiguityInLayout` on a view and everything in it
+  moves each to another place its constraints allow. A height that then changes is one AppKit may place
+  the contents by and draw the box without. `crates/limina/tests/center_layout.rs` asks this without a
+  window, on the main thread; put the view beside the neighbours it has in the page, or it settles.
 - **Queries can cure the fault.** With `hasAmbiguousLayout` called at every tick it never happened. Ask
   such questions once, after the fault, and rerun without them before believing a clean run.
 
