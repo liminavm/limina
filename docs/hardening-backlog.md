@@ -195,6 +195,8 @@ the next absolute send yanks the guest's pointer back to the stale value. Our ow
 longer leave the desktop (`fit::held_range_step`, `Desktop::wire`), which removed the cause seen
 there. A general echo→range re-base has to wait out echo lag the way the fit's `EchoGate` does,
 or it drags the pointer back a step behind every crossing; design that before building it.
+A guest that rearranges its monitors is handled (`InputState::replace_after_layout`), but only from
+its report: without the session helper a display joining can still carry the captured cursor to it.
 
 ### Per-key aux-key settings, and the Accessibility cliff in the UI
 The aux-key buckets in `crates/limina-input/src/auxkey.rs` (`Media`/`Volume` hard-grab only,
@@ -213,6 +215,12 @@ Moving onto a text field and stopping there leaves the arrow up until the next m
 two tries out of five on the enhanced F45 image (measured 2026-12-22: 37 of 80). In the cases
 traced the guest never sent the new shape. Next: the same probe in a guest on another hypervisor,
 to say whether it is the guest's compositor.
+
+### The guest's cursor can stay short of the pointer after the last motion
+Once in 24 entries to fullscreen on two displays with the hand moving, the last cursor update never
+came: the cursor stood 36 px short for 7 s, until something else redrew the screen, while the guest's
+own pointer was where we had sent it (measured 2026-12-31, enhanced F45 image). Next: find whether the
+guest skipped the plane update or was waiting for a vblank of the display that had just joined.
 
 ### `limina input type` outruns the guest
 Text sent with `limina input type` arrives with characters missing. Next: pace the keystrokes, with

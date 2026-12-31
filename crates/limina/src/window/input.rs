@@ -722,6 +722,15 @@ pub struct InputState {
     /// Which guest cursor echoes the captured estimate may still be re-based from
     /// (`follow_guest_echo`). See [`EchoGate`].
     echo_seen: Cell<EchoGate>,
+    /// The guest arrangement the captured position was last placed through
+    /// ([`super::arrangement::layout_epoch`], [`Self::replace_after_layout`]).
+    layout_seen: Cell<u64>,
+    /// That arrangement itself: what the device position last sent is read against once the
+    /// guest has moved on to another one ([`Self::hand_place`]).
+    layout_placed: RefCell<Option<super::arrangement::Desktop>>,
+    /// Whether the absolute device placed the guest's pointer last. Motion the guest applies
+    /// itself ([`Self::guest_mouse_motion`]) leaves the last position sent behind.
+    tablet_placed: Cell<bool>,
     /// The slot whose window the park currently sits in: the grab's window at the engage, then
     /// the panel the guest's cursor crossed to after each re-park (`repark_if_quiescent`). The
     /// re-pin's warp expectation is this slot's displays; `capture_slot` may already be a
@@ -989,6 +998,9 @@ impl InputState {
             seam_holding: Cell::new(super::seams::Holding::default()),
             capture_range: Cell::new(None),
             echo_seen: Cell::new(EchoGate::default()),
+            layout_seen: Cell::new(0),
+            layout_placed: RefCell::new(None),
+            tablet_placed: Cell::new(false),
             park_slot: Cell::new(0),
             stale_park_reported: Cell::new(false),
             last_captured_motion: Cell::new(None),
@@ -1340,6 +1352,7 @@ impl InputState {
             // estimate follows the guest's echo from the first fresh one.
             self.capture_range.set(None);
             self.echo_seen.set(EchoGate::engaged(self.echo_key_now()));
+            self.note_layout(super::arrangement::layout_epoch());
             // The park is judged in the capture window's space: the (possibly just-seeded)
             // cursor clamped into that window's fit. With nothing placed — or a remembered
             // position whose window has no surface this tick — fall back to the primary, and
@@ -2275,6 +2288,7 @@ impl InputState {
         injected: u64,
     ) -> u64 {
         let seq = super::echo::note_send();
+        self.tablet_placed.set(true);
         let probe = self.probe.get().is_some();
         if !probe {
             self.hand_sends.set(self.hand_sends.get() + 1);
@@ -2563,6 +2577,9 @@ impl InputState {
         dy: f64,
         primary_view: &NSView,
     ) -> Option<CapturedStep> {
+        // The running range is in the arrangement it was last sent through: a step taken in a
+        // new one before the tick has seen it would read it as another place.
+        self.replace_after_layout(primary_view);
         // Nothing has ever placed the cursor: it seeds at the primary content's centre
         // (`fit::capture_step` on `None`), so the primary is its window.
         if self.capture_pos.get().is_none() {
@@ -2972,12 +2989,6 @@ impl InputState {
         }
     }
 
-    /// Follow the guest: re-base the captured estimate onto the slot and pixel the guest's
-    /// cursor echo names, and log every crossing. Called from the render tick while
-    /// captured. The guest decides which display a range value lands on, so the echo is the
-    /// truth the fit-space estimate (drawing, edge press, release target) is kept in step
-    /// with; a seam the guest crossed moves the capture window with it, and the estimate
-    /// leaves the old fit's edge before any release charge could accumulate there.
     /// Where the guest's cursor is right now, as an [`EchoGate`] key — the position an
     /// engaging grab must not mistake for an answer to what it is about to send.
     fn echo_key_now(&self) -> Option<(usize, i32, i32)> {
@@ -2987,6 +2998,95 @@ impl InputState {
         (c.w != 0 && c.h != 0).then_some((on, c.x, c.y))
     }
 
+    /// Put the captured pointer back where the hand has it once the guest rearranges its
+    /// monitors. Called from the render tick, before [`Self::follow_guest_echo`], and before a
+    /// captured step.
+    ///
+    /// The device spans the guest's whole desktop, so the same number names another place in
+    /// the new arrangement: a position sent while a second display was joining came out about
+    /// 1000 px away (measured 2026-12-31). One sent before the guest rearranged goes wrong too,
+    /// because the guest keeps the pointer's old coordinates. Nothing else would correct either
+    /// until the hand moved again.
+    pub(crate) fn replace_after_layout(&self, primary_view: &NSView) {
+        let now = super::arrangement::layout_epoch();
+        if !self.is_captured() || self.probe.get().is_some() || self.layout_seen.get() == now {
+            return;
+        }
+        let place = |slot: usize, unit: (f64, f64)| {
+            let (_, fit) = self.slot_surface(slot, primary_view)?;
+            if fit.w <= 0.0 || fit.h <= 0.0 {
+                return None;
+            }
+            let at = super::absfit::abs_position(slot, unit.0, unit.1, ABS_MAX as i32)?;
+            Some((slot, unit, fit, at))
+        };
+        // No surface, or a slot the new report leaves out: try again on a later tick.
+        let Some((slot, unit, fit, (x, y))) = self
+            .hand_place()
+            .and_then(|(s, u)| place(s, u))
+            .or_else(|| {
+                let pr = self.capture_projection(primary_view)?;
+                let unit = super::fit::unit_through_fit(pr.point.0, pr.point.1, pr.fit);
+                place(pr.slot, unit)
+            })
+        else {
+            return;
+        };
+        self.note_layout(now);
+        self.echo_seen.set(EchoGate::engaged(self.echo_key_now()));
+        self.capture_slot.set(slot);
+        self.capture_pos
+            .set(Some(super::fit::fit_point_of_unit(unit, fit)));
+        self.send_device((slot, unit), (f64::from(x), f64::from(y)));
+        log::info!(
+            "display: the guest rearranged its monitors; pointer put back on slot {} at ({:.4},{:.4})",
+            slot,
+            unit.0,
+            unit.1,
+        );
+    }
+
+    /// The captured position is placed through the guest's current arrangement, number `epoch`.
+    fn note_layout(&self, epoch: u64) {
+        self.layout_seen.set(epoch);
+        *self.layout_placed.borrow_mut() = super::arrangement::desktop_in_range(f64::from(ABS_MAX));
+    }
+
+    /// Where the hand last put the pointer: the slot, and the unit position on it. Read from
+    /// the device position we sent, against the arrangement it was sent through.
+    ///
+    /// Not from the captured estimate: that follows the guest's echo, and a guest rearranging
+    /// its monitors moves its own pointer and echoes the move just before it reports the new
+    /// arrangement. `None` when the last position sent does not say: no report to read it
+    /// against, or the guest has moved the pointer itself since.
+    fn hand_place(&self) -> Option<(usize, (f64, f64))> {
+        if !self.tablet_placed.get() {
+            return None;
+        }
+        let prefer = self.sent.get()?.slot;
+        self.layout_placed
+            .borrow()
+            .as_ref()?
+            .locate(self.sent_range()?, prefer)
+    }
+
+    /// The device position the guest last had from us: the captured range, or before the first
+    /// captured step, the position the grab was engaged with.
+    fn sent_range(&self) -> Option<(f64, f64)> {
+        let range = f64::from(ABS_MAX);
+        self.capture_range.get().or_else(|| {
+            self.sent
+                .get()
+                .map(|s| (s.device.0 * range, s.device.1 * range))
+        })
+    }
+
+    /// Follow the guest: re-base the captured estimate onto the slot and pixel the guest's
+    /// cursor echo names, and log every crossing. Called from the render tick while
+    /// captured. The guest decides which display a range value lands on, so the echo is the
+    /// truth the fit-space estimate (drawing, edge press, release target) is kept in step
+    /// with; a seam the guest crossed moves the capture window with it, and the estimate
+    /// leaves the old fit's edge before any release charge could accumulate there.
     pub(crate) fn follow_guest_echo(&self, primary_view: &NSView) {
         if !self.is_captured() {
             return;
@@ -3006,7 +3106,7 @@ impl InputState {
             was,
             &echo,
             desktop.as_ref(),
-            self.capture_range.get(),
+            self.sent_range(),
             &self.seam_holding.get(),
         ) else {
             return;
@@ -3579,6 +3679,9 @@ impl InputState {
     /// already gone to the relative mouse ([`HidMouse`]), unless none came — no permission, a
     /// Universal Control or remote mouse — and macOS's deltas stand in.
     pub(crate) fn guest_mouse_motion(&self, from_trackpad: bool, dx: f64, dy: f64) {
+        if (dx, dy) != (0.0, 0.0) {
+            self.tablet_placed.set(false);
+        }
         if from_trackpad
             || !self.guest_moves_captured()
             || self.hid_mouse.get().is_some_and(HidMouse::moving)

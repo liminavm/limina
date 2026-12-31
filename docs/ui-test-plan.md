@@ -298,14 +298,20 @@ cold-boots, and nothing of the session is left. This is not `limina reset`, whic
 The machine keeps running (SSH still answers). Open the center again: the card is Running with its
 true running time, not the center's.
 
-**B12. Fullscreen on two displays.** With "Displays have separate Spaces" on and Display ▸ Use Other
+**B12. Fullscreen on two displays.** With "Displays have separate Spaces" on and Displays ▸ Use Other
 Screens When Fullscreen ticked, put the VM window on the display without the camera housing and press
 ⌃⌘F. The second display goes fullscreen just after the first, and typing reaches the guest without a
 click (`limina`'s focused window, `value of attribute "AXFocusedWindow"`, is the VM's, never an unnamed
 one 33 points tall). Push the pointer to the top of the second display and ease off: the menu bar and
-under it the window's title bar come out, the strip beside the housing stays away until the title bar
+under it the window's title bar come out, the strip beside the housing (`notch = "extend"` only) stays away until the title bar
 is gone, and both go when the pointer comes back down. Do it over three or four entries: a fault here
 is per entry. Move a captured pointer by deltas only (`spikes/fullscreen-title-bar`).
+The guest's cursor stays where the hand left it on every entry. Enter at least ten times from
+different places on the first display, half of them with the guest rearranging late: start `sleep 0.3;
+pkill -STOP -x gnome-shell; sleep 2; pkill -CONT -x gnome-shell` over SSH together with the ⌃⌘F. Judge
+it by position: with the `edge-trace` lever on, the `guest=` of the last `[ECHO]` line is within a few
+pixels of where the pointer was before the ⌃⌘F. The warnings alone do not show it, because a wrong
+place sent back to the guest agrees with the guest.
 
 **B12a. No room for the disk.** Put a stopped machine's bundle on a small disk image (`hdiutil create
 -size 3g -fs APFS`), start it with a window, and write more in the guest than the volume holds
