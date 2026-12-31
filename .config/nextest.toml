@@ -59,3 +59,12 @@ binary(balloon) | binary(balloon_burst) | binary(balloon_inflate) | binary(ballo
 # the host compresses is already billed once, so a co-resident guest that makes the host compress
 # leaves the sweep less to debit (1750 MiB alone, 500 MiB with 8 GiB compressed beside it).
 threads-required = "num-test-threads"
+
+# The fake video encoder has one lock for all of a user's VMs, as the real one has for the Mac, and
+# one of these tests hangs it on purpose. Others may run beside them.
+[[profile.default.overrides]]
+filter = 'binary(l1_video_encode)'
+test-group = 'video-encoder'
+
+[test-groups]
+video-encoder = { max-threads = 1 }
