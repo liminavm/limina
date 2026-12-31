@@ -16,6 +16,7 @@ use super::settings::{DiskView, NewDisk, cdrom_problem, gb};
 use crate::vmlib::bundle::VmBundle;
 use crate::vmlib::disk_image::{self, Kind};
 use crate::vmlib::schema::DiskFormat;
+use crate::vmlib::start_order;
 
 pub const GB: u64 = 1 << 30;
 
@@ -46,6 +47,8 @@ pub enum Tone {
     Pending,
     /// Something wrong with the drive as it is.
     Bad,
+    /// That the VM starts from this one.
+    First,
 }
 
 /// What a row's button does; the number is the place of its disk, added disk or CD-ROM drive.
@@ -102,6 +105,11 @@ pub struct Row {
     pub acts: Vec<Act>,
     /// Where the file is on this Mac, for the row's tooltip.
     pub path: PathBuf,
+    /// What the start order knows the drive by: its path as `vm.toml` writes it.
+    pub key: PathBuf,
+    /// Whether the row can be moved one place up, and one down.
+    pub up: bool,
+    pub down: bool,
 }
 
 /// The VM's drives as the window holds them: its disks as they were when it opened, and the
@@ -114,6 +122,9 @@ pub struct Drives<'a> {
     pub detached: &'a [bool],
     pub added: &'a [NewDisk],
     pub cdroms: &'a [PathBuf],
+    /// The order the VM starts its drives in, by [`Row::key`]; a drive it leaves out follows
+    /// those it names.
+    pub order: &'a [PathBuf],
     /// What was found at each path that is not one of `disks`.
     pub seen: &'a Seen,
 }
@@ -185,10 +196,58 @@ pub fn images_in_bundle(bundle: &VmBundle, named: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// The rows, in the order the VM tries them at start: its disks, the disks Save adds, then its
-/// CD-ROM drives. `disks_open` and `cdroms_open` say whether each kind can be changed now (not
-/// while the VM runs or is suspended); a row that cannot be changed has no buttons.
+/// The rows, in the order the VM tries them at start. `disks_open` and `cdroms_open` say whether
+/// each kind can be changed now (not while the VM runs or is suspended); a row that cannot be
+/// changed has no buttons, and the order can be changed only when both can.
 pub fn rows(d: &Drives, disks_open: bool, cdroms_open: bool) -> Vec<Row> {
+    let unordered = unordered_rows(d, disks_open, cdroms_open);
+    let keyed: Vec<(usize, &Path)> = unordered
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (i, row.key.as_path()))
+        .collect();
+    let places = start_order::ordered(&keyed, d.order);
+    let mut rows: Vec<Row> = places.iter().map(|i| unordered[*i].clone()).collect();
+    let (count, movable) = (rows.len(), disks_open && cdroms_open);
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.up = movable && i > 0;
+        row.down = movable && i + 1 < count;
+    }
+    // Said only where there is an order to speak of, and nothing more pressing to say.
+    if let Some(first) = rows.first_mut()
+        && count > 1
+        && first.note.is_none()
+    {
+        first.note = Some(("Starts first".to_string(), Tone::First));
+    }
+    rows
+}
+
+/// The keys of `keys` with the one at `from` moved to place `to`.
+pub fn moved(keys: &[PathBuf], from: usize, to: usize) -> Vec<PathBuf> {
+    let mut keys = keys.to_vec();
+    if from < keys.len() && to < keys.len() {
+        let key = keys.remove(from);
+        keys.insert(to, key);
+    }
+    keys
+}
+
+/// The place a row dragged from place `from` takes when let go `y` points below the top of a
+/// list of `count` rows, each `pitch` tall: it goes into the gap nearest to `y`.
+pub fn drop_place(y: f64, pitch: f64, count: usize, from: usize) -> usize {
+    if count == 0 || pitch <= 0.0 {
+        return 0;
+    }
+    let gap = (y / pitch).round().clamp(0.0, count as f64) as usize;
+    // The gaps on either side of the row itself leave it where it is.
+    let place = if gap > from { gap - 1 } else { gap };
+    place.min(count - 1)
+}
+
+/// The rows as `vm.toml` lists their drives: its disks, the disks Save adds, then its CD-ROM
+/// drives.
+fn unordered_rows(d: &Drives, disks_open: bool, cdroms_open: bool) -> Vec<Row> {
     let added: Vec<(&NewDisk, Option<disk_image::Image>)> = d
         .added
         .iter()
@@ -232,7 +291,12 @@ pub fn rows(d: &Drives, disks_open: bool, cdroms_open: bool) -> Vec<Row> {
         if disk.ro && disk.image.is_some() {
             row.detail.push_str(" · Read-only");
         }
-        out.push(Row { note, acts, ..row });
+        out.push(Row {
+            note,
+            acts,
+            key: disk.entry.clone(),
+            ..row
+        });
     }
     for (j, (new, image)) in added.iter().enumerate() {
         let acts = if disks_open {
@@ -249,10 +313,14 @@ pub fn rows(d: &Drives, disks_open: bool, cdroms_open: bool) -> Vec<Row> {
                 detail: format!("New, {} · In this machine", amount(*size)),
                 acts,
                 path: d.bundle.resolve_path(path),
+                key: path.clone(),
+                up: false,
+                down: false,
             },
             NewDisk::Existing { path, .. } => Row {
                 note: Some(("Attached when you save".to_string(), Tone::Pending)),
                 acts,
+                key: path.clone(),
                 ..image_row(d.bundle, path, *image, largest)
             },
         });
@@ -282,6 +350,9 @@ pub fn rows(d: &Drives, disks_open: bool, cdroms_open: bool) -> Vec<Row> {
                 Vec::new()
             },
             path: on_mac,
+            key: path.clone(),
+            up: false,
+            down: false,
         });
     }
     out
@@ -328,6 +399,9 @@ fn image_row(
         detail,
         acts: Vec::new(),
         path: path.to_path_buf(),
+        key: path.to_path_buf(),
+        up: false,
+        down: false,
     }
 }
 
@@ -504,6 +578,7 @@ mod tests {
         DiskView {
             path: path.to_path_buf(),
             shown: path.display().to_string(),
+            entry: path.to_path_buf(),
             ro: false,
             image: disk_image::inspect(path, None).ok(),
         }
@@ -532,6 +607,7 @@ mod tests {
             added: &added,
             cdroms: &[iso.clone(), "gone.iso".into()],
             seen: &Seen::default(),
+            order: &[],
         };
         let rows = rows(&drives, true, true);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
@@ -567,6 +643,141 @@ mod tests {
         assert_eq!(rows[4].note, Some(("File not found".into(), Tone::Bad)));
     }
 
+    /// Three drives that are there: two disks and a CD, known to the order as `root`, `photos`
+    /// and `cd`.
+    fn three(name: &str) -> (VmBundle, Vec<DiskView>, PathBuf) {
+        let b = bundle(name);
+        let mut disks = vec![
+            image(&b.path.join("disks/root.raw"), 40 * GB, 0),
+            image(&b.path.join("disks/photos.raw"), 20 * GB, 0),
+        ];
+        disks[0].entry = "root".into();
+        disks[1].entry = "photos".into();
+        let iso = b.path.join("cd");
+        std::fs::write(&iso, b"cd").unwrap();
+        (b, disks, iso)
+    }
+
+    #[test]
+    fn the_rows_follow_the_start_order_and_the_first_says_so() {
+        let (b, disks, iso) = three("startorder");
+        let sizes: Vec<String> = disks.iter().map(DiskView::size_text).collect();
+        let cdroms = [iso.clone()];
+        let named = |order: &[PathBuf], open: bool| {
+            rows(
+                &Drives {
+                    seen: &Seen::default(),
+                    bundle: &b,
+                    disks: &disks,
+                    sizes: &sizes,
+                    detached: &[false, false],
+                    added: &[],
+                    cdroms: &cdroms,
+                    order,
+                },
+                open,
+                open,
+            )
+        };
+        // No order: the disks, then the CD.
+        let usual = named(&[], true);
+        let keys: Vec<&Path> = usual.iter().map(|r| r.key.as_path()).collect();
+        assert_eq!(
+            keys,
+            [Path::new("root"), Path::new("photos"), iso.as_path()]
+        );
+        assert_eq!(usual[0].note, Some(("Starts first".into(), Tone::First)));
+        assert_eq!(usual[1].note, None);
+        // Each can move where there is somewhere to move to.
+        let moves: Vec<(bool, bool)> = usual.iter().map(|r| (r.up, r.down)).collect();
+        assert_eq!(moves, [(false, true), (true, true), (true, false)]);
+
+        // The CD first: it is the one that says so, and the buttons stay with their drives.
+        let cd_first = named(std::slice::from_ref(&iso), true);
+        let names: Vec<&str> = cd_first.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["cd", "root", "photos"]);
+        assert_eq!(cd_first[0].note, Some(("Starts first".into(), Tone::First)));
+        assert_eq!(cd_first[0].acts, [Act::Change(0), Act::Eject(0)]);
+        assert_eq!(cd_first[1].acts, [Act::Grow(0)]);
+        assert_eq!(cd_first[2].acts, [Act::Grow(1), Act::Detach(1)]);
+
+        // A VM that cannot be changed shows its order and cannot have it moved.
+        let locked = named(std::slice::from_ref(&iso), false);
+        assert_eq!(locked[0].name, "cd");
+        assert!(locked.iter().all(|r| !r.up && !r.down));
+    }
+
+    #[test]
+    fn the_first_row_says_what_is_wrong_with_it_before_that_it_starts_first() {
+        let (b, disks, _) = three("firstbad");
+        let sizes: Vec<String> = disks.iter().map(DiskView::size_text).collect();
+        let cdroms = [PathBuf::from("/nowhere/gone.iso")];
+        let rows = rows(
+            &Drives {
+                seen: &Seen::default(),
+                bundle: &b,
+                disks: &disks,
+                sizes: &sizes,
+                detached: &[false, false],
+                added: &[],
+                cdroms: &cdroms,
+                order: &cdroms,
+            },
+            true,
+            true,
+        );
+        assert_eq!(rows[0].note, Some(("File not found".into(), Tone::Bad)));
+        // With one drive there is no order to speak of.
+        let one = super::rows(
+            &Drives {
+                seen: &Seen::default(),
+                bundle: &b,
+                disks: &disks[..1],
+                sizes: &sizes[..1],
+                detached: &[false],
+                added: &[],
+                cdroms: &[],
+                order: &[],
+            },
+            true,
+            true,
+        );
+        assert_eq!(one[0].note, None);
+        assert!(!one[0].up && !one[0].down);
+    }
+
+    #[test]
+    fn a_row_moves_to_the_place_it_is_given() {
+        let keys: Vec<PathBuf> = ["a", "b", "c"].iter().map(PathBuf::from).collect();
+        let names = |keys: Vec<PathBuf>| -> Vec<String> {
+            keys.iter().map(|k| k.display().to_string()).collect()
+        };
+        assert_eq!(names(moved(&keys, 2, 0)), ["c", "a", "b"]);
+        assert_eq!(names(moved(&keys, 0, 1)), ["b", "a", "c"]);
+        assert_eq!(names(moved(&keys, 0, 2)), ["b", "c", "a"]);
+        // A place that is not in the list moves nothing.
+        assert_eq!(names(moved(&keys, 0, 3)), ["a", "b", "c"]);
+        assert_eq!(names(moved(&keys, 5, 0)), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_dragged_row_lands_in_the_gap_nearest_to_where_it_is_let_go() {
+        // Three rows, each 69 points from the next.
+        let at = |y: f64, from: usize| drop_place(y, 69.0, 3, from);
+        // The last row, let go at the very top, becomes the first.
+        assert_eq!(at(2.0, 2), 0);
+        // Let go just past the middle of the second row, it goes under it: second of three.
+        assert_eq!(at(110.0, 0), 1);
+        // Either gap beside the row itself leaves it where it is.
+        assert_eq!(at(60.0, 1), 1);
+        assert_eq!(at(140.0, 1), 1);
+        // Below the list is the last place, above it the first.
+        assert_eq!(at(900.0, 0), 2);
+        assert_eq!(at(-50.0, 2), 0);
+        // A list with nothing in it has nowhere to go.
+        assert_eq!(drop_place(10.0, 69.0, 0, 0), 0);
+    }
+
     #[test]
     fn drawing_the_list_again_does_not_look_at_the_files_again() {
         let b = bundle("seen");
@@ -583,6 +794,7 @@ mod tests {
         let notes = || -> Vec<(Picture, Option<Bar>)> {
             rows(
                 &Drives {
+                    order: &[],
                     bundle: &b,
                     disks: &[],
                     sizes: &[],
@@ -656,6 +868,7 @@ mod tests {
             added: &[],
             cdroms: &[],
             seen: &Seen::default(),
+            order: &[],
         };
         let rows = rows(&drives, true, true);
         assert_eq!(
@@ -687,6 +900,7 @@ mod tests {
             added: &[],
             cdroms: &["a.iso".into()],
             seen: &Seen::default(),
+            order: &[],
         };
         assert!(
             rows(&drives, false, false)
@@ -719,6 +933,7 @@ mod tests {
             added: &[],
             cdroms: &[],
             seen: &Seen::default(),
+            order: &[],
         };
         let rows = rows(&drives, true, true);
         // The size of the disk it holds, not of the file: it reads 64 GB, and is not grown here.

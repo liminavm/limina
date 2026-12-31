@@ -257,6 +257,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cardea-crc32"
+version = "0.1.0"
+
+[[package]]
+name = "cardea-devpath"
+version = "0.1.0"
+
+[[package]]
 name = "cardea-fallible"
 version = "0.1.0"
 
@@ -265,6 +273,14 @@ name = "cardea-gfx"
 version = "0.1.0"
 dependencies = [
  "cardea-fallible",
+]
+
+[[package]]
+name = "cardea-varstore"
+version = "0.1.0"
+dependencies = [
+ "cardea-crc32",
+ "cardea-devpath",
 ]
 
 [[package]]
@@ -1325,6 +1341,7 @@ dependencies = [
  "arc-swap",
  "block2",
  "cardea-gfx",
+ "cardea-varstore",
  "ciborium",
  "clap",
  "libc",

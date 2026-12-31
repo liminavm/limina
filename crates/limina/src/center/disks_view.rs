@@ -7,16 +7,23 @@
 //! What they show is decided in `drives`; this only draws it. Every button sends its action to
 //! the Settings window, with its drive's place in its tag.
 
-use objc2::rc::Retained;
+use std::cell::Cell;
+
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSFont, NSImage,
-    NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute, NSLayoutConstraint, NSSlider,
-    NSStackView, NSStackViewDistribution, NSStackViewGravity, NSTextAlignment, NSTextField,
-    NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
-use objc2_foundation::{NSArray, NSEdgeInsets, NSInteger, NSPoint, NSRect, NSSize, NSString};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont,
+    NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
+    NSResponder, NSSlider, NSStackView, NSStackViewDistribution, NSStackViewGravity,
+    NSTextAlignment, NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
+    NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSArray, NSEdgeInsets, NSInteger, NSObject, NSPoint, NSRect, NSSize, NSString,
+};
 
 use super::drive_art::{Art, Hatch};
 use super::drives::{self, Act, Bar, GB, Picture, Row, Tone};
@@ -27,8 +34,12 @@ use crate::vmlib::disk_image::Image;
 pub const LIST_W: f64 = 530.0;
 /// The room the bar of the VM's largest disk takes in its row.
 const BAR_W: f64 = 250.0;
+/// The same in a list that shows the order, whose rows also hold a number and two movers.
+const BAR_NUMBERED_W: f64 = 190.0;
 /// How tall a drive's row is.
 const ROW_H: f64 = 68.0;
+/// From the top of one row to the top of the next: a row and the rule under it.
+const ROW_PITCH: f64 = ROW_H + 1.0;
 /// The blue of a bar's filled part: the same on every Mac, so it reads as "filled" whatever
 /// the accent colour is.
 const FILLED: u32 = 0x4a7fc1;
@@ -146,7 +157,7 @@ fn card(mtm: MainThreadMarker, content: &NSView, fill_colour: &NSColor) -> Retai
     b
 }
 
-/// What Save will do, and the space a sheet is about to add:
+/// What Save will do, the drive the VM starts from, and the space a sheet is about to add:
 /// the Mac's accent colour. Where that space is a bar it is striped as well ([`Hatch`]), which
 /// tells it from a filled bar on a Mac whose accent is blue.
 fn pending_colour() -> Retained<NSColor> {
@@ -192,8 +203,8 @@ fn picture(mtm: MainThreadMarker, what: Picture, points: f64) -> Retained<NSView
 
 /// A disk's bar in its row: as wide as its share of the largest disk, filled as far as the
 /// image takes room on this Mac.
-fn bar(mtm: MainThreadMarker, b: Bar) -> Retained<NSView> {
-    let width = (BAR_W * b.width).round();
+fn bar(mtm: MainThreadMarker, b: Bar, full: f64) -> Retained<NSView> {
+    let width = (full * b.width).round();
     let holder = rounded(mtm, width, 8.0);
     let track = fill(mtm, &track_colour());
     let filled = fill(mtm, &filled_colour());
@@ -282,7 +293,77 @@ fn yields(text: &NSTextField, priority: f32) {
     );
 }
 
-fn row_view(mtm: MainThreadMarker, target: &AnyObject, row: &Row, dim: bool) -> Retained<NSView> {
+/// A row's place in the order, in a circle: filled with the accent colour for the first.
+fn number(mtm: MainThreadMarker, place: usize, dim: bool) -> Retained<NSView> {
+    // In a list that cannot be changed every number is the plain grey one: a faded accent
+    // colour under white digits does not read on a light window.
+    let first = place == 0 && !dim;
+    let colour = match first {
+        true => pending_colour(),
+        false => track_colour(),
+    };
+    let disc = fill(mtm, &colour);
+    disc.setCornerRadius(13.0);
+    sized(&disc, Some(26.0), Some(26.0));
+    let digits = label(mtm, &(place + 1).to_string(), 12.0, true);
+    if first {
+        digits.setTextColor(Some(&NSColor::whiteColor()));
+    }
+    digits.setTranslatesAutoresizingMaskIntoConstraints(false);
+    disc.addSubview(&digits);
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+        digits
+            .centerXAnchor()
+            .constraintEqualToAnchor(&disc.centerXAnchor()),
+        digits
+            .centerYAnchor()
+            .constraintEqualToAnchor(&disc.centerYAnchor()),
+    ]));
+    Retained::into_super(disc)
+}
+
+/// The two small buttons that move a row one place up or down.
+fn movers(mtm: MainThreadMarker, target: &AnyObject, row: &Row, place: usize) -> Retained<NSView> {
+    let v = column(mtm, NSLayoutAttribute::CenterX, 3.0);
+    for (name, action, able, tip) in [
+        (
+            "chevron.up",
+            sel!(driveUpClicked:),
+            row.up,
+            "Start it earlier",
+        ),
+        (
+            "chevron.down",
+            sel!(driveDownClicked:),
+            row.down,
+            "Start it later",
+        ),
+    ] {
+        let b = button(mtm, target, "", action, place as NSInteger);
+        if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            Some(&NSString::from_str(tip)),
+        ) {
+            b.setImage(Some(&image));
+            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageOnly);
+        }
+        b.setControlSize(objc2_app_kit::NSControlSize::Small);
+        b.setEnabled(able);
+        b.setToolTip(Some(&NSString::from_str(tip)));
+        sized(&b, Some(26.0), None);
+        add(&v, &b);
+    }
+    Retained::into_super(v)
+}
+
+fn row_view(
+    mtm: MainThreadMarker,
+    target: &AnyObject,
+    row: &Row,
+    place: usize,
+    numbered: bool,
+    dim: bool,
+) -> Retained<NSView> {
     let h = line(mtm, NSLayoutAttribute::CenterY, 12.0);
     h.setEdgeInsets(NSEdgeInsets {
         top: 0.0,
@@ -304,7 +385,7 @@ fn row_view(mtm: MainThreadMarker, target: &AnyObject, row: &Row, dim: bool) -> 
     if let Some((words, tone)) = &row.note {
         let note = label(mtm, words, 11.0, false);
         let colour = match tone {
-            Tone::Pending => pending_colour(),
+            Tone::Pending | Tone::First => pending_colour(),
             Tone::Bad => NSColor::systemRedColor(),
         };
         note.setTextColor(Some(&colour));
@@ -314,7 +395,9 @@ fn row_view(mtm: MainThreadMarker, target: &AnyObject, row: &Row, dim: bool) -> 
     }
     add(&text, &top);
     if let Some(b) = row.bar {
-        add(&text, &bar(mtm, b));
+        // A numbered row gives room to its number and its two movers.
+        let full = if numbered { BAR_NUMBERED_W } else { BAR_W };
+        add(&text, &bar(mtm, b, full));
     }
     let detail = small(mtm, &row.detail);
     // Where a row is short of room it is the words that give way, never a button: the detail
@@ -325,6 +408,10 @@ fn row_view(mtm: MainThreadMarker, target: &AnyObject, row: &Row, dim: bool) -> 
     if dim {
         pic.setAlphaValue(0.55);
         text.setAlphaValue(0.6);
+    }
+    if numbered {
+        let n = number(mtm, place, dim);
+        add(&h, &n);
     }
     add(&h, &pic);
     add(&h, &text);
@@ -343,11 +430,180 @@ fn row_view(mtm: MainThreadMarker, target: &AnyObject, row: &Row, dim: bool) -> 
         );
         add(&h, &b);
     }
+    if row.up || row.down {
+        add(&h, &movers(mtm, target, row, place));
+    }
     h.setToolTip(Some(&NSString::from_str(&row.path.display().to_string())));
     Retained::into_super(h)
 }
 
-/// The list: one row per drive in a card, or a line saying there are none.
+pub struct DragIvars {
+    target: Weak<AnyObject>,
+    count: usize,
+    /// The row the pointer went down on, and where.
+    from: Cell<Option<(usize, f64)>>,
+    /// Whether the pointer has moved far enough since for this to be a drag.
+    dragging: Cell<bool>,
+    /// The move the last drag asked for: from which place to which.
+    asked: Cell<Option<(usize, usize)>>,
+    /// The line that shows where the row would go.
+    marker: Retained<NSBox>,
+}
+
+define_class!(
+    /// The list of drives while its order can be changed: a row dragged up or down is let go
+    /// in the gap it should move to, and the Settings window is told (`driveDragged:`).
+    // SAFETY: NSView has no subclassing requirements; DragList does not implement Drop; the
+    // overridden methods' signatures match NSView's.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiminaDriveList"]
+    #[ivars = DragIvars]
+    pub struct DragList;
+
+    impl DragList {
+        // Measured from the top, as the rows are counted.
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        // A row is dragged by any part of it that is not a button: its labels and pictures
+        // would otherwise take the click and do nothing with it.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            self.row_or_button(point)
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let y = self.y_of(event);
+            let row = (y / ROW_PITCH).floor();
+            let iv = self.ivars();
+            iv.dragging.set(false);
+            iv.from
+                .set((row >= 0.0 && (row as usize) < iv.count).then_some((row as usize, y)));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let iv = self.ivars();
+            let Some((from, start)) = iv.from.get() else {
+                return;
+            };
+            let y = self.y_of(event);
+            if !iv.dragging.get() && (y - start).abs() < 4.0 {
+                return;
+            }
+            iv.dragging.set(true);
+            let to = drives::drop_place(y, ROW_PITCH, iv.count, from);
+            // The line stands in the gap the row would move into: over the row that is at
+            // `to` now when it moves up, under it when it moves down.
+            let gap = if to > from { to + 1 } else { to };
+            iv.marker.setHidden(to == from);
+            iv.marker.setFrame(NSRect::new(
+                NSPoint::new(10.0, (gap as f64 * ROW_PITCH - 2.0).max(0.0)),
+                NSSize::new(LIST_W - 20.0, 3.0),
+            ));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let iv = self.ivars();
+            iv.marker.setHidden(true);
+            let from = iv.from.take();
+            if !iv.dragging.replace(false) {
+                return;
+            }
+            let Some((from, _)) = from else { return };
+            let to = drives::drop_place(self.y_of(event), ROW_PITCH, iv.count, from);
+            if to == from {
+                return;
+            }
+            iv.asked.set(Some((from, to)));
+            if let Some(target) = iv.target.load() {
+                // SAFETY: the Settings window implements `driveDragged:` taking its sender.
+                let _: () = unsafe { msg_send![&*target, driveDragged: self] };
+            }
+        }
+    }
+);
+
+impl DragList {
+    fn new(
+        mtm: MainThreadMarker,
+        target: &AnyObject,
+        content: &NSView,
+        count: usize,
+    ) -> Retained<DragList> {
+        let marker = fill(mtm, &pending_colour());
+        marker.setCornerRadius(1.5);
+        marker.setTranslatesAutoresizingMaskIntoConstraints(true);
+        marker.setHidden(true);
+        let this = DragList::alloc(mtm).set_ivars(DragIvars {
+            target: Weak::new(target),
+            count,
+            from: Cell::new(None),
+            dragging: Cell::new(false),
+            asked: Cell::new(None),
+            marker: marker.clone(),
+        });
+        // SAFETY: NSView's plain initializer, on the main thread.
+        let this: Retained<DragList> = unsafe { msg_send![super(this), init] };
+        this.setTranslatesAutoresizingMaskIntoConstraints(false);
+        content.setTranslatesAutoresizingMaskIntoConstraints(false);
+        this.addSubview(content);
+        this.addSubview(&marker);
+        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+            content
+                .topAnchor()
+                .constraintEqualToAnchor(&this.topAnchor()),
+            content
+                .bottomAnchor()
+                .constraintEqualToAnchor(&this.bottomAnchor()),
+            content
+                .leadingAnchor()
+                .constraintEqualToAnchor(&this.leadingAnchor()),
+            content
+                .trailingAnchor()
+                .constraintEqualToAnchor(&this.trailingAnchor()),
+        ]));
+        this
+    }
+
+    /// What a click at `point` (in the superview's space) lands on: a button, or the list.
+    fn row_or_button(&self, point: NSPoint) -> Option<Retained<NSView>> {
+        // SAFETY: NSView's own hitTest:, with the point it was given.
+        let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+        let hit = hit?;
+        let me: &NSView = self.as_super();
+        let mut at = Some(hit.clone());
+        while let Some(view) = at {
+            if std::ptr::eq(&*view, me) {
+                break;
+            }
+            if view.downcast_ref::<NSButton>().is_some() {
+                return Some(hit);
+            }
+            // SAFETY: a view's superview is read on the main thread, where views live.
+            at = unsafe { view.superview() };
+        }
+        Some(me.retain())
+    }
+
+    /// How far below the list's top `event` happened.
+    fn y_of(&self, event: &NSEvent) -> f64 {
+        self.convertPoint_fromView(event.locationInWindow(), None).y
+    }
+
+    /// The move the drag that just ended asked for: the row at the first place to the second.
+    pub fn asked(&self) -> Option<(usize, usize)> {
+        self.ivars().asked.take()
+    }
+}
+
+/// The list: one row per drive in a card, or a line saying there are none. Under it, while
+/// the order can be changed, what the order is and how to change it.
 pub fn list(
     mtm: MainThreadMarker,
     target: &AnyObject,
@@ -367,15 +623,34 @@ pub fn list(
         add(&none, &small(mtm, "No disks or CD-ROM drives."));
         add(&all, &none);
     }
+    // With one drive there is no order to show.
+    let numbered = rows.len() > 1;
     for (i, row) in rows.iter().enumerate() {
         if i > 0 {
             let rule = fill(mtm, &NSColor::separatorColor());
             sized(&rule, Some(LIST_W), Some(1.0));
             add(&all, &rule);
         }
-        add(&all, &row_view(mtm, target, row, dim));
+        add(&all, &row_view(mtm, target, row, i, numbered, dim));
     }
-    Retained::into_super(card(mtm, &all, &NSColor::controlBackgroundColor()))
+    let boxed = Retained::into_super(card(mtm, &all, &NSColor::controlBackgroundColor()));
+    if !numbered {
+        return boxed;
+    }
+    let movable = rows.iter().any(|r| r.up || r.down);
+    let whole = column(mtm, NSLayoutAttribute::Leading, 8.0);
+    let about = match movable {
+        true => {
+            add(&whole, &DragList::new(mtm, target, &boxed, rows.len()));
+            "Starts from 1. If nothing there can start, it tries the next. Drag to reorder."
+        }
+        false => {
+            add(&whole, &boxed);
+            "Starts from 1. If nothing there can start, it tries the next."
+        }
+    };
+    add(&whole, &small(mtm, about));
+    Retained::into_super(whole)
 }
 
 /// The one line over the list while its VM cannot be changed: what it is doing, and what to do.

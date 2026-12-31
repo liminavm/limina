@@ -55,6 +55,10 @@ pub struct Form {
     pub detached: Vec<bool>,
     /// Disks Save adds after the VM's own.
     pub added: Vec<NewDisk>,
+    /// The order the VM tries its drives in at start: each one's path as `vm.toml` writes it
+    /// ([`crate::vmlib::start_order`]). A drive left out follows those named, so empty is the
+    /// usual order, in which a disk added here still comes before the CD-ROMs.
+    pub order: Vec<PathBuf>,
 }
 
 /// A disk the Disks section attaches.
@@ -153,6 +157,7 @@ impl Form {
             disk_sizes: Vec::new(),
             detached: Vec::new(),
             added: Vec::new(),
+            order: cfg.boot.order.clone(),
         }
     }
 
@@ -284,6 +289,7 @@ impl Form {
             .map(|(_, d)| d.clone())
             .chain(self.added.iter().map(NewDisk::entry))
             .collect();
+        crate::vmlib::start_order::set(&mut cfg, &self.order);
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
         if caps.suspended {
             return crate::vmlib::rules::keep(base, &cfg);
@@ -305,6 +311,8 @@ pub struct DiskView {
     pub path: PathBuf,
     /// As `vm.toml` names it.
     pub shown: String,
+    /// Its path as `vm.toml` writes it, which is what the start order knows it by.
+    pub entry: PathBuf,
     pub ro: bool,
     /// `None` when it is not there (or cannot be read).
     pub image: Option<disk_image::Image>,
@@ -320,6 +328,7 @@ impl DiskView {
                 DiskView {
                     image: disk_image::inspect(&path, d.format).ok(),
                     shown: d.path.display().to_string(),
+                    entry: d.path.clone(),
                     ro: d.ro,
                     path,
                 }
@@ -1609,6 +1618,7 @@ mod tests {
         DiskView {
             path: PathBuf::from(format!("/vm/disks/{name}")),
             shown: format!("disks/{name}"),
+            entry: format!("disks/{name}").into(),
             ro,
             image: Some(disk_image::Image {
                 kind,
@@ -1710,6 +1720,57 @@ mod tests {
         let choices = nic_choices(Some(&unset), &wifi());
         let i = nic_index(Some(&unset), &choices);
         assert_eq!(choices[i as usize], NicChoice::BridgedUnset);
+    }
+
+    #[test]
+    fn the_start_order_is_written_only_when_it_is_not_the_usual_one() {
+        let mut cfg = with_disks("Order", &["disks/root.raw", "/data/old.raw"]);
+        cfg.cdroms = vec![schema::CdromEntry {
+            path: "/isos/f.iso".into(),
+        }];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        assert!(form.order.is_empty());
+        // A disk added to a VM in the usual order comes before its CD-ROM, and writes no list.
+        form.added = vec![NewDisk::Blank {
+            path: "disks/data.raw".into(),
+            size: 1 << 30,
+        }];
+        assert!(form.apply(&cfg, BOTH[0]).unwrap().boot.order.is_empty());
+        form.added.clear();
+
+        // The CD first: the list names every drive, by the path its own entry has.
+        form.order = vec!["/isos/f.iso".into()];
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        let order: Vec<String> = saved
+            .boot
+            .order
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert_eq!(order, ["/isos/f.iso", "disks/root.raw", "/data/old.raw"]);
+        // What it saved is what the next window opens on.
+        assert_eq!(
+            Form::from_config(&saved, &nic_choices(None, &[])).order,
+            saved.boot.order
+        );
+
+        // A drive that Save takes out leaves the list with it, and what is left in the usual
+        // order needs no list.
+        let mut form = Form::from_config(&saved, &nic_choices(None, &[]));
+        form.cdroms.clear();
+        assert!(form.apply(&saved, BOTH[0]).unwrap().boot.order.is_empty());
+
+        // A suspended VM keeps the order its session was saved with.
+        let mut form = Form::from_config(&saved, &nic_choices(None, &[]));
+        form.order.clear();
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        assert_eq!(
+            form.apply(&saved, suspended).unwrap().boot.order,
+            saved.boot.order
+        );
     }
 
     #[test]
