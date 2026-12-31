@@ -21,6 +21,7 @@ mod asking;
 mod capture;
 pub(crate) mod cards;
 mod controller;
+mod layout;
 mod live;
 mod menus;
 mod model;

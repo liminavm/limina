@@ -14,12 +14,13 @@ use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSClipView, NSColor, NSEvent, NSFont, NSImage, NSImageScaling,
     NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLineBreakMode, NSMenu, NSResponder, NSStackView, NSStackViewDistribution, NSStackViewGravity,
-    NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
+    NSTextField, NSTitlePosition, NSView,
 };
-use objc2_foundation::{NSArray, NSEdgeInsets, NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSObject, NSPoint, NSRect, NSSize, NSString};
 
 use super::cards::Segment;
 use super::controller::CenterController;
+pub use super::layout::{card_body, fixed_size, same_width, stack};
 
 /// Which of the controller's things a [`Pick`] stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,30 +466,6 @@ pub fn set_text(label: &NSTextField, text: &str) {
     }
 }
 
-pub fn stack(
-    mtm: MainThreadMarker,
-    vertical: bool,
-    spacing: f64,
-    views: &[&NSView],
-) -> Retained<NSStackView> {
-    let s = NSStackView::stackViewWithViews(&NSArray::new(), mtm);
-    s.setOrientation(if vertical {
-        NSUserInterfaceLayoutOrientation::Vertical
-    } else {
-        NSUserInterfaceLayoutOrientation::Horizontal
-    });
-    s.setAlignment(if vertical {
-        NSLayoutAttribute::Leading
-    } else {
-        NSLayoutAttribute::CenterY
-    });
-    s.setSpacing(spacing);
-    for v in views {
-        s.addView_inGravity(v, NSStackViewGravity::Leading);
-    }
-    s
-}
-
 /// A stack whose children share its width equally (a row of cards).
 pub fn equal_row(mtm: MainThreadMarker, spacing: f64, views: &[&NSView]) -> Retained<NSStackView> {
     let s = stack(mtm, false, spacing, views);
@@ -521,21 +498,6 @@ impl TopClip {
         // SAFETY: NSView's plain initializer, on the main thread.
         unsafe { msg_send![TopClip::alloc(mtm), init] }
     }
-}
-
-/// Pin `v`'s width to `to`'s, less `inset`.
-pub fn same_width(v: &NSView, to: &NSView, inset: f64) {
-    v.widthAnchor()
-        .constraintEqualToAnchor_constant(&to.widthAnchor(), -inset)
-        .setActive(true);
-}
-
-pub fn fixed_size(v: &NSView, w: f64, h: f64) {
-    v.setTranslatesAutoresizingMaskIntoConstraints(false);
-    v.widthAnchor().constraintEqualToConstant(w).setActive(true);
-    v.heightAnchor()
-        .constraintEqualToConstant(h)
-        .setActive(true);
 }
 
 pub fn spacer(mtm: MainThreadMarker) -> Retained<NSView> {

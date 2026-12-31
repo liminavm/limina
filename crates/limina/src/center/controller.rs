@@ -2173,34 +2173,12 @@ impl CenterController {
         }
         bottom.addView_inGravity(&more, NSStackViewGravity::Trailing);
 
-        // It costs nothing the Mac can tell, so it has no figures.
-        numbers.setHidden(row.broken);
-        let info = view::stack(mtm, true, 6.0, &[&title, &config, &numbers]);
         if row.broken {
-            view::same_width(&config, &info, 0.0);
             view::same_width(&compute_label, &config, 0.0);
         }
-        if row.broken {
-            // Its text can be shorter than the picture: the button still goes at the bottom, and
-            // the space above it is this view's, not the title's to stretch into.
-            info.addView_inGravity(&NSView::new(mtm), NSStackViewGravity::Top);
-        }
-        info.addView_inGravity(&bottom, NSStackViewGravity::Top);
-        view::same_width(&bottom, &info, 0.0);
-        let body = view::stack(mtm, false, 12.0, &[&picture, &info]);
-        body.setAlignment(NSLayoutAttribute::Top);
-        if row.broken {
-            info.heightAnchor()
-                .constraintGreaterThanOrEqualToAnchor(&picture.heightAnchor())
-                .setActive(true);
-        }
-        info.setContentHuggingPriority_forOrientation(
-            1.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        let body = view::card_body(
+            mtm, &picture, &title, &config, &numbers, &bottom, row.broken,
         );
-        info.trailingAnchor()
-            .constraintEqualToAnchor(&body.trailingAnchor())
-            .setActive(true);
         let card = Pick::new(mtm, self, Target::Vm(index), &body, 12.0);
         CardRefs {
             index,
