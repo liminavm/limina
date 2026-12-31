@@ -96,6 +96,8 @@ ro   = false
 [boot]
 # firmware = "…"                # unset: a windowed start uses the bundled one; headless needs it
 # logo = "logo.bmp"
+# order = ["/isos/installer.iso", "disks/root.raw"]   # the drives in the order to start them,
+                               # by path; absent = the disks as listed, then the CD-ROMs
 
 [display]
 window     = true

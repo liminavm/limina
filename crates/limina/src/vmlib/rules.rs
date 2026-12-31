@@ -74,6 +74,7 @@ const RULES: &[(&str, Rule)] = &[
     ("share.path", Held("the shared folders")),
     ("share.ro", Held("the shared folders")),
     ("boot.firmware", Free),
+    ("boot.order", Held("the order the drives start in")),
     ("boot.logo", Free),
     ("display.window", Held("whether it has a window")),
     ("display.gpu", Held("the graphics device")),
@@ -270,6 +271,7 @@ mod tests {
             boot: BootCfg {
                 firmware: Some("/efi.fd".into()),
                 logo: Some("/logo.bmp".into()),
+                order: vec!["/a".into()],
             },
             display: DisplayCfg::default(),
             input: InputCfg::default(),
