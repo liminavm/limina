@@ -232,13 +232,19 @@ fn a_lost_frame_and_one_too_long_leave_the_stream_open() {
     if !has_gui_domain() {
         return;
     }
-    for does in ["fail:2", "overflow:2"] {
+    // Said by the process: the worker checks a length as well, by when the frame has been copied.
+    let reasons = [
+        "the fake encoder lost the frame",
+        "the frame came to 4097 bytes",
+    ];
+    for (does, reason) in ["fail:2", "overflow:2"].into_iter().zip(reasons) {
         let mut rig = Rig::new(&does.replace(':', "-"), does);
         let mut stream = rig.open();
         encode(&mut stream).expect("the first is encoded");
         for _ in 0..2 {
             let lost = encode(&mut stream).expect_err("the rest are lost");
-            assert!(matches!(lost, Lost::Frame(_)), "{does}: {lost:?}");
+            let named = matches!(&lost, Lost::Frame(why) if why.contains(reason));
+            assert!(named, "{does}: {lost:?}");
         }
         drop(stream);
         let mut stream = rig.open();
@@ -322,6 +328,8 @@ fn an_encoder_that_hangs_is_left_alone_with_its_lock() {
 
     let asked = Instant::now();
     assert!(rig.helper.open(&SPEC).is_err(), "there is no other");
+    // The lock would refuse a session, so a refusal alone does not say that none was started.
+    assert!(rig.helper.job().is_none(), "another process was started");
     assert!(
         asked.elapsed() < Duration::from_secs(1),
         "and nobody waits for it"

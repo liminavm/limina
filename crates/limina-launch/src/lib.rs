@@ -478,9 +478,8 @@ fn plist_for(label: &str, program: &Path, args: &[&str]) -> io::Result<String> {
 /// The transient plist is written in `plist_dir` and gone when this returns. The job's stdio is
 /// `/dev/null`, so that it holds nothing of its starter's open.
 pub fn start_job(label: &str, program: &Path, args: &[&str], plist_dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(plist_dir)?;
     let plist = plist_dir.join(format!("{label}.plist"));
-    std::fs::write(&plist, plist_for(label, program, args)?)?;
+    write_plist(&plist, &plist_for(label, program, args)?)?;
     let out = Command::new("/bin/launchctl")
         .arg("bootstrap")
         .arg(gui_domain())
@@ -499,6 +498,29 @@ pub fn start_job(label: &str, program: &Path, args: &[&str], plist_dir: &Path) -
         )));
     }
     Ok(())
+}
+
+/// Write a job's file so that launchd takes it: one that others can write is refused, and this may
+/// run in a process whose umask leaves files open to all.
+fn write_plist(plist: &Path, text: &str) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = plist.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    // The mode is given to a new file only, and one left by a crash may have any.
+    match std::fs::remove_file(plist) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(plist)?
+        .write_all(text.as_bytes())
 }
 
 /// Unload a job, which ends its process if it has one.
@@ -1068,6 +1090,25 @@ mod tests {
             ),
             Path::new("/Applications/L.app/limina-vmm")
         );
+    }
+
+    /// launchd refuses a job file that others can write, and the VM worker, which starts jobs of its
+    /// own, has a umask that leaves files open to all.
+    #[test]
+    fn a_job_file_is_its_owners_alone_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("limina-plist-{}", std::process::id()));
+        let plist = dir.join("a.plist");
+        // SAFETY: umask only sets a number of this process's.
+        let was = unsafe { libc::umask(0) };
+        let written = write_plist(&plist, "one").and_then(|()| write_plist(&plist, "two"));
+        // SAFETY: as above.
+        unsafe { libc::umask(was) };
+        written.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&plist)), (0o700, 0o600));
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), "two");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
