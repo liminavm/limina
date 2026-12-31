@@ -1,0 +1,27 @@
+# limina-encoder — the host's video encoder, in a process of its own.
+#
+# The binary is the only code that ever touches an encoder. The library also holds the worker's
+# client of it, so both ends of the protocol live in one place.
+[package]
+name = "limina-encoder"
+description = "Out-of-process video encoder for limina's guests, and the worker's client of it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+limina-launch = { workspace = true }
+limina-mach = { workspace = true }
+libc = { workspace = true }
+log = { workspace = true }
+objc2-io-surface = { version = "0.3", features = ["IOSurfaceRef", "IOSurfaceTypes", "libc"] }
+objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
+
+[dev-dependencies]
+objc2-core-foundation = { version = "0.3", features = [
+    "CFArray",
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }

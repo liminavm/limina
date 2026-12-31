@@ -442,19 +442,23 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn plist_for(label: &str, program: &Path, supervisor: u32) -> io::Result<String> {
+/// The plist of a transient job that runs `program` with `args` once, and holds the Mach service
+/// name `label` from the moment it is loaded.
+fn plist_for(label: &str, program: &Path, args: &[&str]) -> io::Result<String> {
     let program = program
         .to_str()
         .ok_or_else(|| io::Error::other(format!("{program:?} is not UTF-8")))?;
     let label = xml_escape(label);
+    let argv: String = std::iter::once(program)
+        .chain(args.iter().copied())
+        .map(|arg| format!("<string>{}</string>", xml_escape(arg)))
+        .collect();
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{label}</string>
-  <key>ProgramArguments</key><array>
-    <string>{}</string><string>{LAUNCHER_FLAG}</string><string>{label}</string><string>{supervisor}</string>
-  </array>
+  <key>ProgramArguments</key><array>{argv}</array>
   <key>MachServices</key><dict><key>{label}</key><true/></dict>
   <key>ProcessType</key><string>Interactive</string>
   <key>RunAtLoad</key><true/>
@@ -463,9 +467,43 @@ fn plist_for(label: &str, program: &Path, supervisor: u32) -> io::Result<String>
   <key>StandardOutPath</key><string>/dev/null</string>
   <key>StandardErrorPath</key><string>/dev/null</string>
 </dict></plist>
-"#,
-        xml_escape(program)
+"#
     ))
+}
+
+/// Load a job that runs `program` with `args`, as a process of its own that belongs to no app and
+/// to no VM: nothing here ever unloads it but [`unload`]. `label` is its name, and the Mach service
+/// name it checks in; a message sent there waits for it to start.
+///
+/// The transient plist is written in `plist_dir` and gone when this returns. The job's stdio is
+/// `/dev/null`, so that it holds nothing of its starter's open.
+pub fn start_job(label: &str, program: &Path, args: &[&str], plist_dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(plist_dir)?;
+    let plist = plist_dir.join(format!("{label}.plist"));
+    std::fs::write(&plist, plist_for(label, program, args)?)?;
+    let out = Command::new("/bin/launchctl")
+        .arg("bootstrap")
+        .arg(gui_domain())
+        .arg(&plist)
+        .stdin(std::process::Stdio::null())
+        .output();
+    // launchd has read it (or refused it); either way the file has done its job.
+    let _ = std::fs::remove_file(&plist);
+    let out = out?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "launchctl bootstrap {}: {} {}",
+            gui_domain(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Unload a job, which ends its process if it has one.
+pub fn unload(label: &str) {
+    bootout(label);
 }
 
 /// The program as the job must name it. launchd starts a job from `/`, so a relative path is
@@ -531,33 +569,8 @@ pub fn launch(spec: LaunchSpec<'_>) -> Result<Launched, LaunchError> {
         }
     }
 
-    std::fs::create_dir_all(spec.plist_dir).map_err(Unavailable)?;
-    let plist = spec.plist_dir.join(format!("{label}.plist"));
-    std::fs::write(
-        &plist,
-        plist_for(&label, &program, supervisor).map_err(Unavailable)?,
-    )
-    .map_err(Unavailable)?;
-    let out = Command::new("/bin/launchctl")
-        .arg("bootstrap")
-        .arg(gui_domain())
-        .arg(&plist)
-        .stdin(std::process::Stdio::null())
-        .output();
-    // launchd has read it (or refused it); either way the file has done its job.
-    let _ = std::fs::remove_file(&plist);
-    match out {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            return Err(Unavailable(io::Error::other(format!(
-                "launchctl bootstrap {}: {} {}",
-                gui_domain(),
-                o.status,
-                String::from_utf8_lossy(&o.stderr).trim()
-            ))));
-        }
-        Err(e) => return Err(Unavailable(e)),
-    }
+    let args = [LAUNCHER_FLAG, &label, &supervisor.to_string()];
+    start_job(&label, &program, &args, spec.plist_dir).map_err(Unavailable)?;
 
     let send = || -> io::Result<()> {
         let name = cstring(&label)?;
@@ -1059,7 +1072,8 @@ mod tests {
 
     #[test]
     fn the_plist_escapes_what_it_embeds() {
-        let p = plist_for("a&b", Path::new("/x/<y>/limina-vmm"), 42).unwrap();
+        let p = plist_for("a&b", Path::new("/x/<y>/limina-vmm"), &["--x", "<42>"]).unwrap();
+        assert!(p.contains("<string>--x</string><string>&lt;42&gt;</string>"));
         assert!(p.contains("<string>a&amp;b</string>"));
         assert!(p.contains("/x/&lt;y&gt;/limina-vmm"));
         assert!(p.contains("<key>ProcessType</key><string>Interactive</string>"));

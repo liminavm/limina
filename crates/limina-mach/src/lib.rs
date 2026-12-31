@@ -1,10 +1,12 @@
-//! The Mach primitives both processes use: ports, messages with port descriptors, semaphores and
-//! memory entries. Hand-rolled FFI, like `crates/limina-launch`: `libc` covers only a few of these.
+//! The Mach primitives limina's processes talk to each other with: ports, messages with port
+//! descriptors, names in the bootstrap namespace, semaphores and memory entries. Hand-rolled FFI,
+//! like `crates/limina-launch`: `libc` covers only a few of these.
 #![allow(deprecated)] // libc deprecates mach_task_self in favour of the mach2 crate.
 
+use std::ffi::{CString, c_char};
 use std::io;
 
-use libc::mach_port_t;
+pub use libc::mach_port_t;
 
 pub const MACH_PORT_NULL: mach_port_t = 0;
 const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
@@ -20,6 +22,12 @@ const MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
 const SEND_MSG: i32 = 0x1;
 const RCV_MSG: i32 = 0x2;
 const RCV_TIMEOUT: i32 = 0x100;
+/// `MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT)`: append the sender's audit token.
+const RCV_TRAILER_AUDIT: i32 = 3 << 24;
+/// Offset of the sender's pid in a `mach_msg_audit_trailer_t`: type, size, seqno, the 8-byte
+/// security token, then `audit_token_t.val[5]`.
+const AUDIT_PID_OFFSET: usize = 4 + 4 + 4 + 8 + 5 * 4;
+const AUDIT_TRAILER_BYTES: usize = 52;
 pub const RCV_TIMED_OUT: i32 = 0x1000_4003;
 
 const HEADER_BYTES: usize = 24;
@@ -43,6 +51,9 @@ struct MachTimespec {
 }
 
 unsafe extern "C" {
+    static bootstrap_port: mach_port_t;
+    fn bootstrap_look_up(bp: mach_port_t, name: *const c_char, sp: *mut mach_port_t) -> i32;
+    fn bootstrap_check_in(bp: mach_port_t, name: *const c_char, sp: *mut mach_port_t) -> i32;
     fn mach_port_allocate(task: mach_port_t, right: u32, name: *mut mach_port_t) -> i32;
     fn mach_port_insert_right(
         task: mach_port_t,
@@ -160,6 +171,17 @@ impl ReceivePort {
         Ok(Self(name))
     }
 
+    /// Takes the receive right for `name`, a `MachServices` name of the launchd job this process is.
+    pub fn check_in(name: &str) -> io::Result<Self> {
+        let name = CString::new(name).map_err(io::Error::other)?;
+        let mut port = MACH_PORT_NULL;
+        // SAFETY: a NUL-terminated name, and an out-pointer to a local.
+        check("bootstrap_check_in", unsafe {
+            bootstrap_check_in(bootstrap_port, name.as_ptr(), &mut port)
+        })?;
+        Ok(Self(port))
+    }
+
     pub fn name(&self) -> mach_port_t {
         self.0
     }
@@ -176,8 +198,32 @@ impl ReceivePort {
 
     /// Receives one message. `Ok(None)` on timeout.
     pub fn receive(&self, timeout_ms: Option<u32>) -> io::Result<Option<Message>> {
+        let received = self.receive_into(timeout_ms, 0)?;
+        received.map(|mut buf| Message::parse(&mut buf)).transpose()
+    }
+
+    /// Receives one message and the pid of the process that sent it, as the kernel knows it: on a
+    /// port with a public name, anyone may send.
+    pub fn receive_from(
+        &self,
+        timeout_ms: Option<u32>,
+    ) -> io::Result<Option<(Message, libc::pid_t)>> {
+        let Some(mut buf) = self.receive_into(timeout_ms, RCV_TRAILER_AUDIT)? else {
+            return Ok(None);
+        };
+        // The trailer follows the message, on the next word.
+        let at = (buf[1] as usize).next_multiple_of(4);
+        let message = Message::parse(&mut buf)?;
+        if at + AUDIT_TRAILER_BYTES > RECV_BUFFER_BYTES {
+            return Err(io::Error::other("a message with no room for its sender"));
+        }
+        let sender = buf[(at + AUDIT_PID_OFFSET) / 4] as libc::pid_t;
+        Ok(Some((message, sender)))
+    }
+
+    fn receive_into(&self, timeout_ms: Option<u32>, trailer: i32) -> io::Result<Option<Vec<u32>>> {
         let mut buf = vec![0u32; RECV_BUFFER_BYTES / 4];
-        let mut opts = RCV_MSG;
+        let mut opts = RCV_MSG | trailer;
         if timeout_ms.is_some() {
             opts |= RCV_TIMEOUT;
         }
@@ -197,7 +243,7 @@ impl ReceivePort {
             return Ok(None);
         }
         check("mach_msg(receive)", kr)?;
-        Message::parse(&mut buf).map(Some)
+        Ok(Some(buf))
     }
 }
 
@@ -400,11 +446,20 @@ pub fn call(
             "reply id {:#x} to request {:#x}",
             m.id, msg.id
         ))),
-        None => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "GPU host did not reply",
-        )),
+        None => Err(io::Error::new(io::ErrorKind::TimedOut, "no reply came")),
     }
+}
+
+/// A send right to the service registered under `name` in this process's bootstrap namespace.
+pub fn look_up(name: &str) -> io::Result<Port> {
+    let name = CString::new(name).map_err(io::Error::other)?;
+    let mut port = MACH_PORT_NULL;
+    // SAFETY: a NUL-terminated name, and an out-pointer to a local.
+    check("bootstrap_look_up", unsafe {
+        bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port)
+    })?;
+    // SAFETY: the lookup gave us a send right.
+    Ok(unsafe { Port::from_send(port) })
 }
 
 /// A reply's id is its request's plus this, the MIG convention.
@@ -638,6 +693,20 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_message_names_the_process_that_sent_it() {
+        let service = ReceivePort::new().expect("service port");
+        let to = service.make_send().expect("send right");
+        send(&to, &Message::new(3, b"four"), &[]).expect("sent");
+        let (message, sender) = service
+            .receive_from(Some(1000))
+            .expect("received")
+            .expect("one");
+        assert_eq!((message.id, &message.data[..]), (3, &b"four"[..]));
+        assert_eq!(sender, std::process::id() as libc::pid_t);
+        assert!(service.receive_from(Some(10)).expect("a timeout").is_none());
+    }
 
     /// A call that timed out leaves its reply to come later. It must not answer the next call:
     /// two calls of one kind would swap replies, and every later one would read the one before.

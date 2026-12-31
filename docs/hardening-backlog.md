@@ -1411,7 +1411,7 @@ rutabaga resource is never freed. Only a guest kernel can collide ids, so this i
 one owner, with exported arenas filed as rutabaga resources.
 
 ### The GPU host gives up on recoverable Mach errors
-`crates/limina-gpu-host/src/mach.rs` `reply` forgets the send-once right before `mach_msg`, so a
+`crates/limina-mach/src/lib.rs` `reply` forgets the send-once right before `mach_msg`, so a
 failed send leaks it, and `server.rs` exits on any receive error, `MACH_RCV_TOO_LARGE` included,
 which ends every context of the VM. Fix: treat both as recoverable, destroying the message.
 
@@ -1972,7 +1972,7 @@ pick a delay for the PNG encoder. After the flip: fluster verdicts and replay-co
 and the frame oracle reaching the parked path with no knob set.
 
 ### A GPU restore under suite load intermittently loses the extension rings
-A restore test fails with `gpu restore: extension rings: GPU host did not reply`
+A restore test fails with `gpu restore: extension rings: no reply came`
 (libkrun `virtio/gpu/worker.rs`, the `ext.restore_rings` arm), then `staged snapshot replay failed;
 guest session will restart`. Seen on `l2_desktop_restore_landmarks.rs`'s
 `seated_gpu_workload_survives_restore_unchanged` in four full-suite runs on different branches
@@ -1980,7 +1980,7 @@ guest session will restart`. Seen on `l2_desktop_restore_landmarks.rs`'s
 `l2_synoik_restore_landmarks.rs`'s `synoik_desktop_survives_snapshot_restore` in one (2026-11-21),
 so it belongs to the restore path, not to one test. Each time the test passed alone straight after
 (three solo passes in a row on 2026-11-02 and on 2026-11-21). The
-words are the GPU host client's timeout (`crates/limina-gpu-host/src/mach.rs`, the reply wait), and
+words are the GPU host client's timeout (`crates/limina-mach/src/lib.rs`, the reply wait), and
 every GPU-host call, restore included, shares one flat 10 s deadline (`CALL_TIMEOUT_MS`,
 `crates/limina-gpu-host/src/client.rs`). That makes a slow restore under suite load the first
 suspect, not an established cause. Open: what the rings wait on when the host does not reply,

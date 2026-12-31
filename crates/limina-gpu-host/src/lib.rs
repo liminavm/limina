@@ -19,6 +19,6 @@ pub mod client;
 mod exec;
 pub mod ipc;
 pub mod journal;
-pub mod mach;
+pub use limina_mach as mach;
 mod metal;
 pub mod server;
