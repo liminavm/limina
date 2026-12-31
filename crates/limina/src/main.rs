@@ -410,6 +410,12 @@ struct Cli {
     #[arg(long)]
     gpu_metal: bool,
 
+    /// Offer the guest hardware video encoding, where this Mac has an encoder cleared for it. A
+    /// resumed guest goes on with the offer it had or did not have. A managed VM takes it from
+    /// `display.video_encode` (off by default).
+    #[arg(long)]
+    video_encode: bool,
+
     /// Do NOT mirror the host battery into the guest. By default the worker attaches a
     /// virtio-i2c SBS battery mirroring the host's whenever the host has one (stock guests
     /// pick it up via i2c-virtio + sbs-battery and show charge natively); desktops without
@@ -1900,6 +1906,7 @@ fn cli_from_definition(
         // other host capability the guest is offered only where it exists.
         nested_virt: cfg.hardware.nested_virt && nested_virt::host_supports(),
         gpu_metal: cfg.display.metal_transport && cfg.display.gpu != GpuMode::Software2d,
+        video_encode: cfg.display.video_encode && cfg.display.gpu != GpuMode::Software2d,
         no_battery: !cfg.hardware.battery,
         no_snd: !cfg.hardware.snd,
         mic: cfg.hardware.mic,
@@ -2696,6 +2703,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
             snapshot_file: cli.snapshot_file.clone(),
             nested_virt: cli.nested_virt,
             gpu_metal: cli.gpu_metal,
+            video_encode: cli.video_encode,
             page_reporting: cli.balloon_free_page_reporting,
             machine,
             on_window_close: cli.on_window_close,
@@ -2758,6 +2766,7 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         suspend_state_file: cli.suspend_state_file.clone(),
         nested_virt: cli.nested_virt,
         gpu_metal: cli.gpu_metal,
+        video_encode: cli.video_encode,
         page_reporting: cli.balloon_free_page_reporting,
         machine,
         mem,
@@ -3928,6 +3937,7 @@ mod tests {
                 notch: vmlib::schema::NotchPolicy::Extend,
                 edge_resistance: 0.0,
                 metal_transport: true,
+                video_encode: true,
             },
             input: InputCfg {
                 normalize_modifiers: false,
@@ -3982,6 +3992,10 @@ mod tests {
         assert!(cli.gpu_software_2d);
         // A software-2D GPU has no 3D device for the transport to extend.
         assert!(!cli.gpu_metal);
+        assert!(
+            !cli.video_encode,
+            "nor for the encoder, which is reached through one"
+        );
         assert_eq!(
             cli.gpu_cache_key.as_deref(),
             Some(std::path::Path::new(

@@ -133,6 +133,8 @@ pub struct DisplaySpec {
     pub software_2d: bool,
     /// Offer the Metal-level transport (`--gpu-metal`). Ignored with `software_2d`.
     pub metal: bool,
+    /// Offer hardware video encoding (`--video-encode`). Ignored with `software_2d`.
+    pub video_encode: Option<crate::krun::encoder::VideoEncode>,
     /// The file the renderer's pipeline-cache key lives in; `None` makes one per process. See
     /// `--gpu-cache-key`.
     pub pipeline_cache_key: Option<PathBuf>,

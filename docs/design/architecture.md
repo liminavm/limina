@@ -46,6 +46,7 @@ and the source disagree, the source wins.
 | worker (`limina-vmm`, one per VM) | the VMM: libkrun on Hypervisor.framework; holds the entitlement |
 | `limina-netd` | user-mode NAT, spawned by the worker for a NIC that is not on vmnet |
 | `limina-gpu-host` | owns Metal for the Metal-level GPU transport, spawned by the worker when a VM is offered it |
+| `limina-encoder` | the only process that touches a video encoder, for a VM with `display.video_encode`; a launchd job of its own, so that no VM's end closes a hung session |
 
 The worker is started by launchd (`crates/limina-launch`), not as the supervisor's child, because
 macOS Game Mode clamps an app's whole process tree; its fds cross over Mach. It falls back to a
@@ -97,6 +98,8 @@ materializes the trees. The rules, and the trees that are not forks, are in
 | `limina-launch` | starts the worker through launchd |
 | `limina-netd`, `limina-netd-wire`, `limina-ring` | the user-mode NAT, its channel to the worker, and the shared-memory ring under it |
 | `limina-gpu-host`, `limina-gpu-wire` | the Metal GPU host, the worker's client of it, and their protocol |
+| `limina-encoder` | the video encoder's process, its settings and limits, the worker's client of it, and their protocol |
+| `limina-mach` | the Mach ports, messages and shared memory those processes talk over |
 | `limina-display`, `limina-displayctl`, `limina-surfaceport` | worker-side display backends, runtime display commands, IOSurface hand-off |
 | `limina-framecap` | frame-sequence capture encoder and record format |
 | `limina-input` | evdev translation and the virtio-input backends |

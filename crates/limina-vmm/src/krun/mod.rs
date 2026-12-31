@@ -14,6 +14,7 @@ mod battery;
 mod connections;
 mod console;
 mod display_update;
+pub(crate) mod encoder;
 mod lease;
 mod lookups;
 pub(crate) mod metal_ext;
@@ -627,7 +628,10 @@ fn gpu_device(display: &DisplaySpec, disks: &[DiskSpec]) -> Result<GpuDevice> {
             displays,
         }),
     }
-    let gpu = gpu.renderer_callbacks(renderer_callbacks(&display.sink));
+    let gpu = gpu.renderer_callbacks(RendererCallbacks {
+        encoders: encoder::encoders(display.video_encode.filter(|_| !software_2d)),
+        ..renderer_callbacks(&display.sink)
+    });
     // A key that cannot be read or made costs the guest its warm caches, never the boot.
     let gpu = match display
         .pipeline_cache_key
@@ -667,6 +671,7 @@ fn renderer_callbacks(sink: &DisplaySink) -> RendererCallbacks {
         copier: Some(crate::scanout_copier::blitter()),
         // Whether the guest is decoding video, for the supervisor's keep-the-display-awake policy.
         decode_observer: crate::video_state::reporter(*control_fd),
+        ..Default::default()
     }
 }
 

@@ -245,6 +245,12 @@ struct Cli {
     #[arg(long)]
     gpu_metal: bool,
 
+    /// Offer the guest hardware video encoding, by the Mac's one encoder, in a process of its own
+    /// (`limina-encoder`, beside this binary). `refuse` makes the offer and fails every frame.
+    /// Absent, the guest is told of nothing.
+    #[arg(long, value_enum)]
+    video_encode: Option<krun::encoder::VideoEncode>,
+
     /// Keep the key the renderer signs the guest's pipeline-cache data with in FILE (32 bytes,
     /// mode 0600), made from the OS random source when absent. The same key on every boot keeps
     /// the guest's saved shader caches warm; without it the key lives only as long as this
@@ -950,6 +956,7 @@ fn run(cli: Cli) -> Result<()> {
                     sink,
                     software_2d: cli.gpu_software_2d,
                     metal: cli.gpu_metal,
+                    video_encode: cli.video_encode,
                     pipeline_cache_key: cli.gpu_cache_key.clone(),
                     control_socket: listen_at(cli.display_control_socket, cli.display_control_fd),
                 })

@@ -614,6 +614,36 @@ the grain-applied picture into whichever surface the guest *displays*, which is 
 necessarily `target`. Real AV1 web content leans on grain, so getting this backwards would
 present as a corruption bug.
 
+## 4.6 Hardware video encode: the same protocol, an encoder in its own process
+
+`display.video_encode` in a VM's `vm.toml` (off by default; `--video-encode` on a flat run) offers
+its guest H.264 encoding. **There is no encoder to offer yet**: a VideoToolbox session with a
+variable bitrate and a VBV buffer hung the encoder hardware and then the whole Mac, and no
+combination of settings has been cleared since. `Backend::VideoToolbox`
+(`crates/limina-encoder/src/backend.rs`) is a name that always answers that it is not available, so
+a VM with the setting on is offered nothing and its worker log says why.
+`LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in its
+place, for the tests.
+
+- **virglrs is the mechanism** (`src/vrend/video/encoder.rs`): it checks `ENCODE_BITSTREAM`, copies
+  the picture on the GPU, holds the fence, and writes the coded bytes and the feedback into the
+  guest's pages. A frame that is not encoded fails by its feedback; it never holds the desktop.
+- **`limina-encoder` is the policy, and the only process that touches an encoder.** The worker starts
+  it at the first frame, through launchd, so that stopping the VM does not end it. The protocol
+  carries a size, a rate and a key-frame wish and has no field for a setting of the encoder's; the
+  settings are a closed list (`policy.rs`), and sizes, rates and session starts are held to limits.
+- **One session for the whole Mac**, by a lock the process holds (`lock.rs`).
+- **A hung session is never closed.** Anything asked of the encoder has 3 s. Past that the process
+  parks: it fails what is asked, keeps the session and the lock, and ignores its worker's end and
+  every signal but `SIGKILL`. **Do not kill a parked `limina-encoder`**: that closes the session,
+  which is what comes before a panic. Restart the Mac. The lock file says which process it is.
+- **One restart per VM run**, and only after the process ended by itself with nothing overdue.
+- **A suspended guest keeps the offer it had.** With the setting off by the resume, the offer stands
+  and every frame fails.
+
+`VIDEO_ENCODE_H264` is a bit of virglrs's own that no guest Mesa reads, so only the raw commands of
+`crates/limina-test/tests/l1_video_encode.rs` reach any of this from a guest.
+
 ## 5. Host GPU-memory budget
 
 Host memory allocated on the guest's behalf is invisible to the guest, so a guest-side leak ends

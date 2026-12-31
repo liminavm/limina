@@ -451,6 +451,9 @@ pub struct WorkerSpec {
     /// Offer a cold-booted guest the Metal-level GPU transport (`--gpu-metal`). Decided per spawn
     /// like [`Self::nested_virt`] ([`gpu_metal_for_spawn`]).
     pub gpu_metal: bool,
+    /// Offer the guest hardware video encoding (`--video-encode`). Decided per spawn
+    /// ([`video_encode_for_spawn`]).
+    pub video_encode: bool,
     /// Offer free page reporting whatever the guest has taught (`--balloon-free-page-reporting`).
     /// Otherwise a cold boot follows what was learned and a resume its record
     /// (`crate::page_reporting`).
@@ -579,6 +582,22 @@ fn gpu_metal_for_spawn(configured: bool, resumed: bool, record: Option<&Suspende
         (true, Some(rec)) => rec.gpu_metal.unwrap_or(false),
         (true, None) => configured,
     }
+}
+
+/// What this spawn says of video encoding, as the worker's `--video-encode` takes it; `None` says
+/// nothing. A guest keeps what it was told when it booted, so a resume neither offers it to one that
+/// was not told, nor takes the offer back from one that was. Turning the setting off counts at once
+/// all the same: the offer stands and nothing is encoded.
+fn video_encode_for_spawn(
+    configured: bool,
+    resumed: bool,
+    record: Option<&Suspended>,
+) -> Option<&'static str> {
+    let told = match (resumed, record) {
+        (true, Some(rec)) => rec.video_encode.unwrap_or(false),
+        _ => configured,
+    };
+    told.then_some(if configured { "on" } else { "refuse" })
 }
 
 /// Whether this spawn gives the guest EL2. A cold boot takes what the VM is configured with. A
@@ -950,6 +969,10 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
     if gpu_metal {
         args.push("--gpu-metal".into());
     }
+    let video_encode = video_encode_for_spawn(spec.video_encode, resumed, record.as_ref());
+    if let Some(how) = video_encode {
+        args.extend(["--video-encode".into(), how.into()]);
+    }
     let page_reporting = crate::page_reporting::for_spawn(
         spec.page_reporting,
         crate::page_reporting::learned(spec.suspend_state_file.as_deref()),
@@ -976,6 +999,7 @@ pub fn spawn_worker(spec: &WorkerSpec, inherit_fds: &[i32]) -> Result<Spawned> {
             ipa_granule: Some(run.ipa_granule),
             nested_virt: Some(nested_virt),
             gpu_metal: Some(gpu_metal),
+            video_encode: video_encode.map(|_| true),
             machine: Some(machine),
             mem_layout: Some(mem_layout),
             page_reporting: Some(page_reporting),
@@ -1480,6 +1504,7 @@ pub fn run(
             links: spec.links.clone(),
             nested_virt: spec.nested_virt,
             gpu_metal: spec.gpu_metal,
+            video_encode: spec.video_encode,
             page_reporting: spec.page_reporting,
             machine: spec.machine,
             mem: spec.mem.clone(),
@@ -1594,6 +1619,28 @@ mod tests {
         assert!(!gpu_metal_for_spawn(true, true, Some(&rec(Some(false)))));
         assert!(gpu_metal_for_spawn(false, true, Some(&rec(Some(true)))));
         assert!(gpu_metal_for_spawn(true, true, None));
+    }
+
+    /// A guest is offered video encoding when it boots or not at all, and one whose VM has it off
+    /// has nothing encoded, whatever it was told.
+    #[test]
+    fn video_encoding_is_offered_as_it_was_and_done_only_while_it_is_on() {
+        let rec = |video_encode| Suspended {
+            video_encode,
+            ..Default::default()
+        };
+        let (told, untold) = (rec(Some(true)), rec(None));
+        assert_eq!(video_encode_for_spawn(false, false, None), None);
+        assert_eq!(video_encode_for_spawn(true, false, None), Some("on"));
+        assert_eq!(video_encode_for_spawn(true, true, None), Some("on"));
+        // A cold boot does not ask what an earlier session was told.
+        assert_eq!(video_encode_for_spawn(false, false, Some(&told)), None);
+        assert_eq!(video_encode_for_spawn(true, true, Some(&told)), Some("on"));
+        assert_eq!(
+            video_encode_for_spawn(false, true, Some(&told)),
+            Some("refuse")
+        );
+        assert_eq!(video_encode_for_spawn(true, true, Some(&untold)), None);
     }
 
     #[test]

@@ -706,11 +706,12 @@ fn with_venv_mesa(repo: &Path, cmd: &mut Command) {
 
 fn cargo_build_binaries(repo: &Path, release: bool) -> Result<()> {
     eprintln!(
-        "==> building limina + limina-vmm + limina-gpu-host + limina-netd ({})",
+        "==> building limina + limina-vmm + limina-gpu-host + limina-netd + limina-encoder ({})",
         profile_name(release)
     );
-    // The worker starts limina-gpu-host (native-context transport) and limina-netd (a NIC on it)
-    // from its own directory, so a build that leaves either out runs whatever the last build left.
+    // The worker starts limina-gpu-host (native-context transport), limina-netd (a NIC on it) and
+    // limina-encoder (video encoding) from its own directory, so a build that leaves one out runs
+    // whatever the last build left.
     let mut c = Command::new("cargo");
     c.current_dir(repo).args([
         "build",
@@ -722,6 +723,8 @@ fn cargo_build_binaries(repo: &Path, release: bool) -> Result<()> {
         "limina-gpu-host",
         "-p",
         "limina-netd",
+        "-p",
+        "limina-encoder",
     ]);
     with_venv_mesa(repo, &mut c);
     if release {
@@ -745,7 +748,7 @@ fn build(release: bool) -> Result<()> {
     cargo_build_binaries(&repo, release)?;
     sign_worker(&repo, release)?;
     eprintln!(
-        "==> build complete: target/{}/{{limina,limina-vmm,limina-gpu-host,limina-netd}} (worker signed)",
+        "==> build complete: target/{}/{{limina,limina-vmm,limina-gpu-host,limina-netd,limina-encoder}} (worker signed)",
         profile_name(release)
     );
     Ok(())
@@ -848,7 +851,13 @@ fn bundle(release: bool, open: bool) -> Result<()> {
         std::fs::remove_dir_all(&app).with_context(|| format!("rm {app:?}"))?;
     }
     std::fs::create_dir_all(&macos).with_context(|| format!("mkdir {macos:?}"))?;
-    for bin in ["limina", "limina-vmm", "limina-gpu-host", "limina-netd"] {
+    for bin in [
+        "limina",
+        "limina-vmm",
+        "limina-gpu-host",
+        "limina-netd",
+        "limina-encoder",
+    ] {
         std::fs::copy(profile_dir.join(bin), macos.join(bin))
             .with_context(|| format!("copy {bin} into the bundle"))?;
     }
@@ -871,6 +880,9 @@ fn bundle(release: bool, open: bool) -> Result<()> {
     run(Command::new("codesign")
         .args(["-s", "-", "--force"])
         .arg(macos.join("limina-netd")))?;
+    run(Command::new("codesign")
+        .args(["-s", "-", "--force"])
+        .arg(macos.join("limina-encoder")))?;
     run(Command::new("codesign")
         .args(["-s", "-", "--force"])
         .arg(macos.join("limina")))?;

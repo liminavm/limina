@@ -415,6 +415,10 @@ pub struct DisplayCfg {
     /// nothing but an idle GPU host process. Ignored with `gpu = "software-2d"`. A suspended
     /// session resumes with the setting it was saved with. See `--gpu-metal`.
     pub metal_transport: bool,
+    /// Offer the guest hardware video encoding by the Mac's encoder (default false). One VM at a
+    /// time encodes, and only a guest with limina's vendor GPU drivers can. Ignored with
+    /// `gpu = "software-2d"`, and where no encoder is cleared for use. See `--video-encode`.
+    pub video_encode: bool,
 }
 
 impl Default for DisplayCfg {
@@ -428,6 +432,7 @@ impl Default for DisplayCfg {
             notch: NotchPolicy::default(),
             edge_resistance: DEFAULT_EDGE_RESISTANCE,
             metal_transport: false,
+            video_encode: false,
         }
     }
 }
@@ -1156,6 +1161,18 @@ mod tests {
         assert!(d.metal_transport);
         let back = toml::to_string(&d).unwrap();
         assert!(back.contains("metal_transport = true"), "{back}");
+    }
+
+    /// Video encoding is off unless a definition turns it on, including every vm.toml written
+    /// before the key existed.
+    #[test]
+    fn video_encode_defaults_off_and_round_trips() {
+        let d: DisplayCfg = toml::from_str("").unwrap();
+        assert!(!d.video_encode);
+        let d: DisplayCfg = toml::from_str("video_encode = true").unwrap();
+        assert!(d.video_encode);
+        let back = toml::to_string(&d).unwrap();
+        assert!(back.contains("video_encode = true"), "{back}");
     }
 
     /// Input devices on a headless VM change its device set, so a definition that says nothing
