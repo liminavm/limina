@@ -304,6 +304,14 @@ in `view::list_row` when the columns change.
   machine's page and the tooltip have it whole.
 - `limina ls` prints a broken machine's whole TOML error, several lines of it, into its table.
 - `limina create --disk` onto another volume writes the image's holes out too, and can fill the volume.
+- A Suspend the guest refuses leaves the VM window at its waiting state for about 55 s, then back at
+  Running with no message.
+- The sidebar tooltip of a running machine keeps an old running time.
+
+### Control center: two small drawing faults
+- In dark mode the state dot of a selected, stopped machine in the sidebar cannot be seen.
+- With the window 740 points wide and a card saying its network failed, the cards' right margin is 10
+  points instead of 20.
 
 ### Return does not dismiss the VM window's "can't resume" alert
 Seen with synthetic keys only: try it by hand first.
@@ -2009,6 +2017,15 @@ answered `SSH-2.0-OpenSSH_10.2`, but `Guest::wait_for_ssh` (`net.rs`) establishe
 its 30 s, the last ssh attempt itself killed at 30 s. It passed alone straight after, three runs in a
 row. Open: whether the session stalls in the guest (sshd or PAM under load) or on netd's forward
 after the banner; the next sighting wants the guest journal and netd's log kept.
+
+### `settle_sweep_debits_the_task_ledger_and_leaves_the_guest_unharmed` failed once under a full suite
+Seen 2026-12-31 (`ledger_sweep.rs`), cause unknown; it passed alone three runs in a row straight
+after. The next sighting wants its whole log kept and read before any rerun.
+
+### `venus_desktop_pixel_verifies_through_host_capture` fails when the guest boots slowly
+The GDM greeter takes the screen from the test's client, so the capture shows the greeter. Seen once
+under a full suite and reproduced on a slowed guest with two different enhanced images (2026-12-31).
+Next: have the test stop the display manager, or wait for the greeter before it draws.
 
 ### Watch `l1_real_session_helper_bridges_clipboard_via_mock_mutter` for a second failure
 Seen once (2026-08-04): the mock log reached `CLAIMED_NAME / CREATE_SESSION / START / ENABLE_CLIPBOARD`, but
