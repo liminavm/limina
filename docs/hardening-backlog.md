@@ -2018,9 +2018,13 @@ its 30 s, the last ssh attempt itself killed at 30 s. It passed alone straight a
 row. Open: whether the session stalls in the guest (sshd or PAM under load) or on netd's forward
 after the banner; the next sighting wants the guest journal and netd's log kept.
 
-### `settle_sweep_debits_the_task_ledger_and_leaves_the_guest_unharmed` failed once under a full suite
-Seen 2026-12-31 (`ledger_sweep.rs`), cause unknown; it passed alone three runs in a row straight
-after. The next sighting wants its whole log kept and read before any rerun.
+### An SSH session to a guest was reset during a bulk guest write under a full suite
+Seen once (2026-12-31, `ledger_sweep.rs`, on vmnet through the netd forward): `dd` of 1536 MiB was 36 s
+in when the client got `Connection reset by peer`; it takes a few seconds on a quiet host. The guest
+powered off cleanly on request a moment later, the worker and netd logged nothing about the
+connection, and the host's log shows no memory kill. Eight reruns, five of them beside the same tests,
+did not repeat it. Open: whether the guest's sshd, the forward or vmnet dropped it; the next sighting
+wants the guest's journal kept, which the harness deletes with the disk.
 
 ### `venus_desktop_pixel_verifies_through_host_capture` fails when the guest boots slowly
 The GDM greeter takes the screen from the test's client, so the capture shows the greeter. Seen once

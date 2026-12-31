@@ -33,6 +33,7 @@ binary(balloon) | binary(balloon_burst) | binary(balloon_inflate) | binary(ballo
 | binary(scanout_churn_retention) | binary(l2_desktop_restore_landmarks)
 | binary(l2_synoik_restore_landmarks) | binary(venus_scanout_scoping)
 | binary(scanout_copy_shows_presented_frame) | binary(l2_video_av1) | binary(l2_frame_capture)
+| binary(ledger_sweep)
 | test(=managed_windowed_vm_cli_suspend_reports_success)
 | test(=l2_input_inject_windowed_reaches_virtio_nodes)
 '''
@@ -54,4 +55,7 @@ binary(balloon) | binary(balloon_burst) | binary(balloon_inflate) | binary(ballo
 # The two l2_*_restore_landmarks tests are exclusive because their verdict is a pixel compare AND
 # they settle on the frame holding still: a co-resident guest stealing CPU makes the desktop's
 # own compositing jitter, which delays or defeats the settle the whole comparison rests on.
+# ledger_sweep is exclusive because it measures how much double-billed memory a sweep debits: a page
+# the host compresses is already billed once, so a co-resident guest that makes the host compress
+# leaves the sweep less to debit (1750 MiB alone, 500 MiB with 8 GiB compressed beside it).
 threads-required = "num-test-threads"
