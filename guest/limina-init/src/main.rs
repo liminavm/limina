@@ -18,6 +18,12 @@ mod agent;
 const MARKER: &[u8] = b"\n[limina-init] LIMINA_L1_USERSPACE_OK\n";
 
 fn main() {
+    // Not as init: a program somebody runs in a distro's guest.
+    if let [_, loops, again] = std::env::args().collect::<Vec<_>>().as_slice()
+        && loops == "--video-encode-loop"
+    {
+        return run_video_encode_loop(again);
+    }
     mount_pseudo_fs();
     announce();
     // Mount host shares first: agents and test modes below may depend on them.
@@ -1729,8 +1735,14 @@ unsafe fn paint(fd: libc::c_int, plane: &Backed, (w, h): (u32, u32), bytes: u32,
     }
 }
 
-/// Encode a frame of `luma`, and say what came of it. Whether it was encoded.
-unsafe fn encode_one(fd: libc::c_int, n: u32, luma: u8, it: &[Backed; 5]) -> bool {
+/// Encode a frame of `luma` with `codec`. Whether it was encoded, and a line of what came of it.
+unsafe fn encode_one(
+    fd: libc::c_int,
+    codec: u32,
+    n: u32,
+    luma: u8,
+    it: &[Backed; 5],
+) -> (bool, String) {
     let [y, uv, desc, feedback, coded] = it;
     unsafe {
         paint(fd, y, (ENCODE_W, ENCODE_H), 1, luma);
@@ -1739,16 +1751,16 @@ unsafe fn encode_one(fd: libc::c_int, n: u32, luma: u8, it: &[Backed; 5]) -> boo
         coded.map.write_bytes(0, ENCODE_ROOM as usize);
         let cmds = [
             57 | (2 << 16), // BEGIN_FRAME: codec, target
-            1,
+            codec,
             1,
             60 | (5 << 16), // ENCODE_BITSTREAM: codec, source, destination, descriptor, feedback
-            1,
+            codec,
             1,
             coded.res,
             desc.res,
             feedback.res,
             61 | (2 << 16), // END_FRAME: codec, target
-            1,
+            codec,
             1,
         ];
         let bos = it.each_ref().map(|r| r.bo);
@@ -1768,28 +1780,16 @@ unsafe fn encode_one(fd: libc::c_int, n: u32, luma: u8, it: &[Backed; 5]) -> boo
             .filter(|b| b.is_ascii_graphic() || **b == b' ')
             .map(|b| *b as char)
             .collect();
-        klog(
-            format!(
-                "[limina-init] venc: frame {n} ran={ran} waited={waited} status={status} \
-                 size={size} ms={ms} coded=<{text}>"
-            )
-            .as_bytes(),
+        let said = format!(
+            "venc: frame {n} codec={codec} ran={ran} waited={waited} status={status} size={size} \
+             ms={ms} coded=<{text}>"
         );
-        status == 2
+        (status == 2, said)
     }
 }
 
-/// Say whether an encoder is offered, and if it is, encode three frames with it.
-fn run_video_encode_probe() {
-    klog(b"[limina-init] venc: begin");
-    let mut fd = -1;
-    for _ in 0..250 {
-        fd = unsafe { libc::open(c"/dev/dri/card0".as_ptr(), libc::O_RDWR) };
-        if fd >= 0 {
-            break;
-        }
-        unsafe { sleep_ms(20) };
-    }
+/// A virgl context of `fd`'s own, and whether it is told of an encoder.
+fn encode_context(fd: libc::c_int) -> Option<bool> {
     let param = VirtgpuContextSetParam { param: 1, value: 2 };
     let init = VirtgpuContextInit {
         num_params: 1,
@@ -1809,12 +1809,24 @@ fn run_video_encode_probe() {
             libc::ioctl(fd, drm_iowr(0x4b, 16), &init) == 0
                 && libc::ioctl(fd, drm_iowr(0x49, 24), &get) == 0
         };
-    blob_result("venc_context", up);
-    if !up {
-        return;
-    }
     let bits: [u8; 4] = std::array::from_fn(|i| caps[CAPABILITY_BITS_V2 + i]);
-    let offered = u32::from_le_bytes(bits) & CAP_VIDEO_ENCODE_H264 != 0;
+    up.then_some(u32::from_le_bytes(bits) & CAP_VIDEO_ENCODE_H264 != 0)
+}
+
+/// Say whether an encoder is offered, and if it is, encode three frames with it.
+fn run_video_encode_probe() {
+    klog(b"[limina-init] venc: begin");
+    let mut fd = -1;
+    for _ in 0..250 {
+        fd = unsafe { libc::open(c"/dev/dri/card0".as_ptr(), libc::O_RDWR) };
+        if fd >= 0 {
+            break;
+        }
+        unsafe { sleep_ms(20) };
+    }
+    let context = encode_context(fd);
+    blob_result("venc_context", context.is_some());
+    let Some(offered) = context else { return };
     klog(format!("[limina-init] venc: offered={offered}").as_bytes());
     if offered {
         unsafe { encode_three(fd) };
@@ -1823,6 +1835,59 @@ fn run_video_encode_probe() {
 }
 
 unsafe fn encode_three(fd: libc::c_int) {
+    let made = unsafe { encode_resources(fd) };
+    blob_result("venc_resources", made.is_some());
+    let Some(it) = made else { return };
+    let one = |n, luma| {
+        let (encoded, said) = unsafe { encode_one(fd, 1, n, luma, &it) };
+        klog(format!("[limina-init] {said}").as_bytes());
+        encoded
+    };
+    blob_result("venc_codec", unsafe { encode_codec(fd, 1, &it) });
+    // The encoder's process may still be starting, and frames fail until it is there. The host
+    // side of the test adds up what each of these was held up for.
+    for _ in 0..200 {
+        if one(1, 0x41) {
+            break;
+        }
+        unsafe { sleep_ms(500) };
+    }
+    one(2, 0x42);
+    one(3, 0x43);
+}
+
+/// `--video-encode-loop <file>`: encode ten frames a second for as long as this runs, a line on
+/// stdout for each. When `file` appears it is deleted, and a new codec takes the place of the one in
+/// use, as in a program that starts another video.
+fn run_video_encode_loop(again: &str) {
+    let fd = unsafe { libc::open(c"/dev/dri/renderD128".as_ptr(), libc::O_RDWR) };
+    println!("venc: context offered={:?}", encode_context(fd));
+    let Some(it) = (unsafe { encode_resources(fd) }) else {
+        println!("venc: no resources");
+        return;
+    };
+    let mut codec = 1;
+    println!("venc: codec 1 made={}", unsafe {
+        encode_codec(fd, codec, &it)
+    });
+    let mut n = 0u32;
+    loop {
+        n = n.wrapping_add(1);
+        if std::fs::remove_file(again).is_ok() {
+            // DESTROY_VIDEO_CODEC: handle
+            unsafe { virgl_batch(fd, &[54 | (1 << 16), codec], &[]) };
+            codec += 1;
+            let made = unsafe { encode_codec(fd, codec, &it) };
+            println!("venc: codec {codec} made={made}");
+        }
+        println!("{}", unsafe { encode_one(fd, codec, n, n as u8, &it) }.1);
+        unsafe { sleep_ms(100) };
+    }
+}
+
+/// What a frame needs: the planes of a picture, the descriptor, filled in, and the buffers for the
+/// feedback and the coded frame. `None` if the guest's kernel would not make them.
+unsafe fn encode_resources(fd: libc::c_int) -> Option<[Backed; 5]> {
     const TEXTURE: u32 = (1 << 3) | (1 << 1); // SAMPLER_VIEW | RENDER_TARGET
     const CUSTOM: u32 = 1 << 17;
     const VERTEX: u32 = 1 << 4;
@@ -1835,10 +1900,8 @@ unsafe fn encode_three(fd: libc::c_int) {
             backed(fd, [0, 64, CUSTOM, ENCODE_FEEDBACK, 1], ENCODE_FEEDBACK),
             backed(fd, [0, 64, VERTEX, ENCODE_ROOM, 1], ENCODE_ROOM),
         ];
-        let made = it.iter().all(Option::is_some);
-        blob_result("venc_resources", made);
         let [Some(y), Some(uv), Some(desc), Some(feedback), Some(coded)] = it else {
-            return;
+            return None;
         };
         desc.map.write_bytes(0, ENCODE_DESC as usize);
         let put = |at: usize, v: u32| desc.map.add(at).cast::<u32>().write_unaligned(v);
@@ -1848,40 +1911,33 @@ unsafe fn encode_three(fd: libc::c_int) {
         put(336, 1); // .frame_rate_den
         *desc.map.add(384) = 3; // .rate_ctrl_method: constant
         *desc.map.add(2548) = 0; // picture_type: P, which the first frame is not given
-        let cmds = [
-            // CREATE_VIDEO_CODEC: handle, H.264 Main, encode, 4:2:0, level, extent, references
-            53 | (8 << 16),
-            1,
-            9,
-            4,
-            1,
-            41,
-            ENCODE_W,
-            ENCODE_H,
-            1,
-            // CREATE_VIDEO_BUFFER: handle, Y8_U8V8_420_UNORM, extent, planes
-            55 | (6 << 16),
-            1,
-            166,
-            ENCODE_W,
-            ENCODE_H,
-            y.res,
-            uv.res,
-        ];
-        let made = virgl_batch(fd, &cmds, &[y.bo, uv.bo]);
-        blob_result("venc_codec", made);
-        let it = [y, uv, desc, feedback, coded];
-        // The encoder's process may still be starting, and frames fail until it is there. The host
-        // side of the test adds up what each of these was held up for.
-        for _ in 0..200 {
-            if encode_one(fd, 1, 0x41, &it) {
-                break;
-            }
-            sleep_ms(500);
-        }
-        encode_one(fd, 2, 0x42, &it);
-        encode_one(fd, 3, 0x43, &it);
+        Some([y, uv, desc, feedback, coded])
     }
+}
+
+/// Make the codec `codec` and the video buffer over the planes, which replaces the one there is.
+unsafe fn encode_codec(fd: libc::c_int, codec: u32, [y, uv, ..]: &[Backed; 5]) -> bool {
+    let cmds = [
+        // CREATE_VIDEO_CODEC: handle, H.264 Main, encode, 4:2:0, level, extent, references
+        53 | (8 << 16),
+        codec,
+        9,
+        4,
+        1,
+        41,
+        ENCODE_W,
+        ENCODE_H,
+        1,
+        // CREATE_VIDEO_BUFFER: handle, Y8_U8V8_420_UNORM, extent, planes
+        55 | (6 << 16),
+        1,
+        166,
+        ENCODE_W,
+        ENCODE_H,
+        y.res,
+        uv.res,
+    ];
+    unsafe { virgl_batch(fd, &cmds, &[y.bo, uv.bo]) }
 }
 
 /// Write the whole buffer to a raw fd, returning false on any error. Used by the USB/IP client

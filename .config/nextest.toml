@@ -36,6 +36,7 @@ binary(balloon) | binary(balloon_burst) | binary(balloon_inflate) | binary(ballo
 | binary(ledger_sweep)
 | test(=managed_windowed_vm_cli_suspend_reports_success)
 | test(=l2_input_inject_windowed_reaches_virtio_nodes)
+| binary(l2_video_encode_restore)
 '''
 # scanout_churn_retention is exclusive for two reasons: its verdict is a memory measurement
 # (a co-resident guest's own scanout traffic lands in the same worker-side accounting the
@@ -49,6 +50,8 @@ binary(balloon) | binary(balloon_burst) | binary(balloon_inflate) | binary(ballo
 # managed_windowed_vm_cli_suspend_reports_success boots a managed VM with its window open.
 # l2_input_inject_windowed_reaches_virtio_nodes opens a real NSWindow too (its subject is
 # injection alongside the window's own input path).
+# l2_video_encode_restore boots a managed VM with its window open, and bounds how long a frame is
+# held.
 # venus_fd_census joined the exclusive set 2026-08-03: its carrier-fd flatness oracle samples
 # after a fixed workload, and under 3-wide load the async fd consumption lags the sample
 # (12 vs baseline 4 — looked exactly like the virgl-0032 leak; solo it is flat).
@@ -63,7 +66,7 @@ threads-required = "num-test-threads"
 # The fake video encoder has one lock for all of a user's VMs, as the real one has for the Mac, and
 # one of these tests hangs it on purpose. Others may run beside them.
 [[profile.default.overrides]]
-filter = 'binary(l1_video_encode)'
+filter = 'binary(l1_video_encode) | binary(l2_video_encode_restore)'
 test-group = 'video-encoder'
 
 [test-groups]

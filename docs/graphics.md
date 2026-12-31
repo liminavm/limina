@@ -645,7 +645,8 @@ place, for the tests; `slow:<seconds>` is one whose process takes that long to c
   offered (`video offered` on the state link), not by the setting.
 
 `VIDEO_ENCODE_H264` is a bit of virglrs's own that no guest Mesa reads, so only the raw commands of
-`crates/limina-test/tests/l1_video_encode.rs` reach any of this from a guest.
+`crates/limina-test/tests/l1_video_encode.rs`, and of `l2_video_encode_restore.rs` across a suspend,
+reach any of this from a guest.
 
 ## 5. Host GPU-memory budget
 
