@@ -80,7 +80,7 @@ tree = "/Volumes/mesa-cs/mesa-metal-guest"
 [virglrs]
 repo = "https://github.com/liminavm/virglrs.git"
 branch = "main"
-rev = "fa38c90b78ee42aa076ab1d62a1a4843f5205b5b"
+rev = "4f5eaddf9b238cc4b1dc3a27283544cf39ab6e82"
 
 # janus: the TPM 2.0 engine behind libkrun's TIS device (docs/design/vtpm.md), ours outright and
 # consumed by libkrun's krun-devices as an optional path dependency (`tpm` feature).

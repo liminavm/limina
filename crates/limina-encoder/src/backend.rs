@@ -3,9 +3,8 @@
 
 //! What encodes.
 //!
-//! [`Backend::VideoToolbox`] is a name and no more: no setting of it has been cleared on any Mac, so
-//! it is never available and there is no code that would make a session. [`Backend::Fake`] encodes
-//! nothing and is what the tests drive, misbehaving in each way the rest has to survive.
+//! [`Backend::VideoToolbox`] is the Mac's encoder. [`Backend::Fake`] encodes nothing and is what the
+//! tests drive, misbehaving in each way the rest has to survive.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,6 +13,7 @@ use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
 use crate::lock;
 use crate::policy::{Plan, Target};
+use crate::videotoolbox;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Backend {
@@ -93,17 +93,6 @@ const REAL_ARG: &str = "videotoolbox";
 const FAKE_ARG: &str = "fake";
 
 impl Backend {
-    /// Whether a guest may be offered an encoder that this would be. Asked by the worker, before
-    /// there is a process.
-    pub fn available(&self) -> Result<(), &'static str> {
-        match self {
-            Backend::VideoToolbox => {
-                Err("no encoder setting has been cleared for use on this Mac yet")
-            }
-            Backend::Fake { .. } => Ok(()),
-        }
-    }
-
     pub fn lock(&self) -> &Path {
         match self {
             Backend::VideoToolbox => Path::new(lock::REAL),
@@ -145,9 +134,8 @@ impl Backend {
 
     /// Start a session. The caller has the lock.
     pub fn open(&self, plan: &Plan) -> Result<Box<dyn Session>, String> {
-        self.available()?;
         match self {
-            Backend::VideoToolbox => unreachable!("never available"),
+            Backend::VideoToolbox => Ok(Box::new(videotoolbox::Encoder::open(plan)?)),
             Backend::Fake { how, .. } => Ok(Box::new(FakeSession {
                 how: *how,
                 plan: *plan,
@@ -274,19 +262,5 @@ mod tests {
         fn map_to_strings(&self) -> Vec<String> {
             self.iter().map(|s| s.to_string()).collect()
         }
-    }
-
-    /// There is no real encoder. This fails the day somebody makes one available, and whoever does
-    /// has read why it was not.
-    #[test]
-    fn the_real_encoder_is_not_available() {
-        assert!(Backend::VideoToolbox.available().is_err());
-        let spec = crate::proto::StreamSpec {
-            profile: crate::proto::Profile::Main,
-            width: 64,
-            height: 64,
-        };
-        let plan = Plan::new(&spec).unwrap();
-        assert!(Backend::VideoToolbox.open(&plan).is_err());
     }
 }

@@ -148,13 +148,14 @@ impl Vm {
                 limina_test::kosmickrisp_icd().expect("checked before"),
             )
             .envs(self.cfg.envs.iter().cloned())
-            .env_remove("LIMINA_VIDEO_ENCODE_FAKE")
+            // Never unset: that would be the Mac's own encoder.
+            .env(
+                "LIMINA_VIDEO_ENCODE_FAKE",
+                if fake { "succeed" } else { "none" },
+            )
             .stdin(Stdio::null())
             .stdout(file.try_clone().expect("cloning the log"))
             .stderr(file);
-        if fake {
-            cmd.env("LIMINA_VIDEO_ENCODE_FAKE", "succeed");
-        }
         KillOnDrop(
             cmd.spawn().expect("spawning limina start"),
             self.cfg.limina_bin.clone(),

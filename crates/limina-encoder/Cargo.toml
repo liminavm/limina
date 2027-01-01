@@ -15,7 +15,12 @@ limina-mach = { workspace = true }
 libc = { workspace = true }
 log = { workspace = true }
 objc2-io-surface = { version = "0.3", features = ["IOSurfaceRef", "IOSurfaceTypes", "libc"] }
-objc2-core-foundation = { version = "0.3", features = ["CFBase"] }
+objc2-core-foundation = { version = "0.3", features = [
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
 
 [dev-dependencies]
 objc2-core-foundation = { version = "0.3", features = [

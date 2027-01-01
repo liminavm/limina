@@ -1290,12 +1290,12 @@ SABOTAGES = [
         'a_blob_flag_nobody_implements_is_refused',
     ),
     (
-        'the video encoder is taken for available with no setting cleared',
-        'crates/limina-encoder/src/backend.rs',
-        '                Err("no encoder setting has been cleared for use on this Mac yet")',
-        '                Ok(())',
-        'crates/limina-encoder',
-        'the_real_encoder_is_not_available',
+        "a test that misspells the fake encoder is given the Mac's",
+        'crates/limina-vmm/src/krun/encoder.rs',
+        '    let how = how.map_err(|why| format!("{FAKE_ENV}: {why}"))?;\n',
+        '    let Ok(how) = how else { return Ok(Backend::VideoToolbox) };\n',
+        'crates/limina-vmm',
+        'the_encoder_is_the_macs_unless',
     ),
     (
         "a hung encoder's process ends when its worker does",

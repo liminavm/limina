@@ -14,7 +14,7 @@
 //! from, and [`proto`] has no field that could carry any other.
 //!
 //! - [`policy`]: the settings, and the limits every request is held to.
-//! - [`backend`]: what encodes. A fake for the tests; the real one is not there, and says so.
+//! - [`backend`]: what encodes: the Mac's encoder (`videotoolbox`), or a fake for the tests.
 //! - [`lock`]: one session for the whole Mac.
 //! - [`client`]: the worker's side, which starts the process and decides when to give up on it.
 
@@ -24,3 +24,4 @@ pub mod lock;
 pub mod policy;
 pub mod proto;
 pub mod server;
+mod videotoolbox;

@@ -2,7 +2,7 @@
 // Copyright © 2026 Gustavo Noronha Silva
 
 //! The encoder's real process, started through launchd as the worker starts it, with the fake
-//! encoder in it. No test here makes an encoder session of the Mac's.
+//! encoder in it. No test here makes an encoder session of the Mac's: that is `real.rs`.
 //!
 //! Skips where there is no gui domain to load a job into (an ssh session).
 
@@ -17,8 +17,11 @@ use limina_encoder::lock::Lock;
 use limina_encoder::policy::DEADLINE;
 use limina_encoder::proto::{Frame, Profile, Rate, StreamSpec};
 use limina_mach::Port;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
-use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
+use objc2_core_foundation::CFRetained;
+use objc2_io_surface::IOSurfaceRef;
+
+mod common;
+use common::{drawn, has_gui_domain};
 
 const SPEC: StreamSpec = StreamSpec {
     profile: Profile::Main,
@@ -32,20 +35,6 @@ struct Rig {
     lock: PathBuf,
     /// Processes to end, whatever became of them.
     jobs: Vec<(libc::pid_t, String)>,
-}
-
-fn has_gui_domain() -> bool {
-    // SAFETY: no arguments, no state.
-    let domain = format!("gui/{}", unsafe { libc::getuid() });
-    let there = Command::new("/bin/launchctl")
-        .arg("print")
-        .arg(domain)
-        .output();
-    let there = there.is_ok_and(|o| o.status.success());
-    if !there {
-        eprintln!("skipping: no gui domain to load a job into");
-    }
-    there
 }
 
 fn helper(does: &str, lock: &Path) -> Arc<Helper> {
@@ -115,64 +104,8 @@ fn ends(pid: libc::pid_t) -> bool {
 }
 
 /// An NV12 surface of one luma and one chroma, and a right to it.
-fn picture(width: i32, height: i32, luma: u8, chroma: u8) -> (CFRetained<IOSurfaceRef>, Port) {
-    let number = |n: i32| CFNumber::new_i32(n);
-    let nv12 = i32::from_be_bytes(*b"420v");
-    let plane = |w: i32, h: i32, bytes: i32, offset: i32| {
-        CFDictionary::from_slices(
-            &[
-                &*CFString::from_static_str("IOSurfacePlaneWidth"),
-                &*CFString::from_static_str("IOSurfacePlaneHeight"),
-                &*CFString::from_static_str("IOSurfacePlaneBytesPerElement"),
-                &*CFString::from_static_str("IOSurfacePlaneBytesPerRow"),
-                &*CFString::from_static_str("IOSurfacePlaneOffset"),
-                &*CFString::from_static_str("IOSurfacePlaneSize"),
-            ],
-            &[
-                &*number(w),
-                &*number(h),
-                &*number(bytes),
-                &*number(width),
-                &*number(offset),
-                &*number(width * h),
-            ],
-        )
-    };
-    let planes = objc2_core_foundation::CFArray::from_retained_objects(&[
-        plane(width, height, 1, 0),
-        plane(width / 2, height / 2, 2, width * height),
-    ]);
-    let (w, h, format, size) = (
-        number(width),
-        number(height),
-        number(nv12),
-        number(width * height * 3 / 2),
-    );
-    let values: [&CFType; 5] = [&w, &h, &format, &size, &planes];
-    let properties: CFRetained<CFDictionary<CFString, CFType>> = CFDictionary::from_slices(
-        &[
-            &*CFString::from_static_str("IOSurfaceWidth"),
-            &*CFString::from_static_str("IOSurfaceHeight"),
-            &*CFString::from_static_str("IOSurfacePixelFormat"),
-            &*CFString::from_static_str("IOSurfaceAllocSize"),
-            &*CFString::from_static_str("IOSurfacePlaneInfo"),
-        ],
-        &values,
-    );
-    // SAFETY: the keys are IOSurface's and the values of the types it documents for them.
-    let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }.expect("a surface");
-    let how = IOSurfaceLockOptions::empty();
-    // SAFETY: locked for writing around writes within each plane.
-    unsafe {
-        assert_eq!(surface.lock(how, std::ptr::null_mut()), 0);
-        for (plane, value, rows) in [(0, luma, height), (1, chroma, height / 2)] {
-            let base = surface.base_address_of_plane(plane).cast::<u8>().as_ptr();
-            base.write_bytes(value, surface.bytes_per_row_of_plane(plane) * rows as usize);
-        }
-        surface.unlock(how, std::ptr::null_mut());
-        let port = Port::from_send(surface.create_mach_port());
-        (surface, port)
-    }
+fn picture(width: u32, height: u32, luma: u8, chroma: u8) -> (CFRetained<IOSurfaceRef>, Port) {
+    drawn(width, height, |plane, _, _| [luma, chroma][plane])
 }
 
 fn frame(key: bool) -> Frame {

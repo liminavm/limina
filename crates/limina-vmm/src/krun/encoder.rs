@@ -22,7 +22,8 @@ use virglrenderer::vrend::video::encoder::{
 use virglrenderer::vrend::video::h264::H264Profile;
 
 /// Puts the fake encoder where a real one would go, for a test: what it does, as
-/// [`Fake`] reads it (`succeed`, `fail:3`, `hang`). Of no effect unless the VM's encoding is on.
+/// [`Fake`] reads it (`succeed`, `fail:3`, `hang`), or `none` for a Mac without an encoder. Of no
+/// effect unless the VM's encoding is on.
 const FAKE_ENV: &str = "LIMINA_VIDEO_ENCODE_FAKE";
 
 /// `--video-encode`: what a guest is given.
@@ -46,7 +47,7 @@ pub fn encoders(asked: Option<VideoEncode>, resumed: bool) -> Option<Arc<dyn Enc
 fn offer(
     asked: VideoEncode,
     resumed: bool,
-    backend: Backend,
+    backend: Result<Backend, String>,
     exe: Result<PathBuf, String>,
 ) -> Option<Arc<dyn Encoders>> {
     if asked == VideoEncode::Refuse {
@@ -57,9 +58,8 @@ fn offer(
             "video encoding is turned off for this VM",
         )));
     }
-    let exe = backend.available().map_err(String::from).and(exe);
-    let exe = match exe {
-        Ok(exe) => exe,
+    let (backend, exe) = match backend.and_then(|backend| Ok((backend, exe?))) {
+        Ok(both) => both,
         Err(why) if resumed => {
             log::warn!(
                 "video encoding is on for this VM, and the encoder its guest was told of is gone: \
@@ -80,22 +80,20 @@ fn offer(
     Some(Arc::new(Offered(helper)))
 }
 
-/// Which encoder: the Mac's, unless a test asked for the fake.
-fn backend(fake: Option<&OsStr>) -> Backend {
+/// Which encoder: the Mac's, unless a test asked for the fake. A test that asked for something else
+/// gets none, and never the Mac's.
+fn backend(fake: Option<&OsStr>) -> Result<Backend, String> {
     let Some(fake) = fake else {
-        return Backend::VideoToolbox;
+        return Ok(Backend::VideoToolbox);
     };
-    match fake.to_str().unwrap_or_default().parse::<Fake>() {
-        Ok(how) => {
-            // One for all of this user's VMs, as the real one is.
-            let lock = std::env::temp_dir().join("limina-video-encoder-fake.lock");
-            Backend::Fake { how, lock }
-        }
-        Err(why) => {
-            log::error!("{FAKE_ENV}: {why}");
-            Backend::VideoToolbox
-        }
+    if fake == "none" {
+        return Err(format!("{FAKE_ENV} says so"));
     }
+    let how = fake.to_str().unwrap_or_default().parse::<Fake>();
+    let how = how.map_err(|why| format!("{FAKE_ENV}: {why}"))?;
+    // One for all of this user's VMs, as the real one is.
+    let lock = std::env::temp_dir().join("limina-video-encoder-fake.lock");
+    Ok(Backend::Fake { how, lock })
 }
 
 /// The encoder's binary, beside this one.
@@ -198,13 +196,13 @@ mod tests {
         assert!(encoders(None, true).is_none());
     }
 
-    /// On, and still nothing: the Mac's encoder is not one to be used yet.
     #[test]
-    fn without_the_fake_there_is_no_encoder_to_offer() {
-        assert_eq!(backend(None), Backend::VideoToolbox);
-        assert!(backend(None).available().is_err());
-        assert_eq!(backend(Some(OsStr::new("sucede"))), Backend::VideoToolbox);
-        let fake = backend(Some(OsStr::new("fail:3")));
+    fn the_encoder_is_the_macs_unless_a_test_asked_for_the_fake() {
+        assert_eq!(backend(None), Ok(Backend::VideoToolbox));
+        for none in ["none", "sucede", ""] {
+            assert!(backend(Some(OsStr::new(none))).is_err(), "{none:?}");
+        }
+        let fake = backend(Some(OsStr::new("fail:3"))).unwrap();
         assert!(matches!(fake, Backend::Fake { how, .. } if how == "fail:3".parse().unwrap()));
     }
 
@@ -214,16 +212,13 @@ mod tests {
         refuses(encoders.expect("the guest has seen the offer"));
     }
 
-    /// An encoder may go between a suspend and the resume: a setting nobody clears any more, or a
-    /// bundle without the binary. The guest still has what it was told.
+    /// An encoder may go between a suspend and the resume, as with a bundle without the binary. The
+    /// guest still has what it was told.
     #[test]
     fn a_resumed_guest_whose_encoder_is_gone_keeps_the_offer_and_a_fresh_one_gets_none() {
-        let gone: [(Backend, Result<PathBuf, String>); 2] = [
-            (Backend::VideoToolbox, Ok("/bin/limina-encoder".into())),
-            (
-                backend(Some(OsStr::new("succeed"))),
-                Err("not there".into()),
-            ),
+        let gone: [(_, Result<PathBuf, String>); 2] = [
+            (backend(None), Err("not there".into())),
+            (backend(Some(OsStr::new("none"))), Ok("/nowhere".into())),
         ];
         for (backend, exe) in gone {
             let made = |resumed| offer(VideoEncode::On, resumed, backend.clone(), exe.clone());

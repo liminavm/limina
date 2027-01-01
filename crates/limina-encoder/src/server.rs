@@ -303,10 +303,6 @@ impl Server {
             Ok(plan) => plan,
             Err(why) => return Answer::Refused(why.into()),
         };
-        // Before the lock and the count: neither is spent on what could not be had anyway.
-        if let Err(why) = self.backend.available() {
-            return Answer::Refused(why.into());
-        }
         if !self.openings.take(Instant::now()) {
             return Answer::Refused("too many videos were started in a short time".into());
         }
