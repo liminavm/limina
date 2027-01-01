@@ -921,6 +921,8 @@ struct SecondaryWindow {
     /// (`true`) or the borderless above-menu-bar cover window (`false`). Decided per
     /// transition by [`native_space_ok`]; meaningless while not covering.
     native_space: bool,
+    /// How the way into that Space is going; `None` while the window was not asked into one.
+    entry: Option<super::space_change::Entry>,
     /// The veil this window wears with the primary's ([`GuestWindows::veil`]): "Suspending…"
     /// while a suspend bracket is in flight (without it a second panel simply stops updating for
     /// the seconds the snapshot takes, with nothing to say why), and the parked and resuming
@@ -946,6 +948,8 @@ pub(crate) struct GuestWindows {
     /// The secondaries keep covering their panels although the primary is out of fullscreen:
     /// it is being moved to another panel, and will be back ([`Self::hold_cover`]).
     cover_held: Cell<bool>,
+    /// Whether the Mac is calm enough to ask a refused window into fullscreen again.
+    calm: super::space_change::Calm,
 }
 
 impl GuestWindows {
@@ -954,6 +958,7 @@ impl GuestWindows {
             primary,
             secondaries: HashMap::new(),
             cover_held: Cell::new(false),
+            calm: super::space_change::Calm::default(),
         }
     }
 
@@ -1142,6 +1147,26 @@ impl GuestWindows {
                 .retain(|slot, _| self.secondaries.contains_key(slot))
         });
 
+        // Looked at only while a window has yet to get into fullscreen, and from the start each
+        // time: what was calm before says nothing of the time nobody looked.
+        let mut calm = false;
+        if self
+            .secondaries
+            .values()
+            .any(|w| matches!(w.entry, Some(super::space_change::Entry::Asked(_))))
+        {
+            calm = self.calm.look(
+                NSScreen::screens(mtm)
+                    .iter()
+                    .map(|s| super::hostdisplay::panel_key(&s))
+                    .collect(),
+                crate::host_state::current().and_then(|s| s.screen_locked) == Some(true),
+                std::time::Instant::now(),
+            );
+        } else {
+            self.calm = super::space_change::Calm::default();
+        }
+
         for SlotSnapshot {
             slot,
             show_id,
@@ -1197,6 +1222,7 @@ impl GuestWindows {
                 entry.covering = cover;
                 entry.restyle(cover, notch, mtm);
             }
+            entry.follow_entry(slot, calm, mtm);
             // The strip overlay first — it decides whether the guest owns the housing band,
             // and therefore what box the refit computes against (the primary orders these the
             // same way for the same reason).
@@ -1415,6 +1441,16 @@ fn native_space_ok(mtm: MainThreadMarker) -> bool {
     NSScreen::screensHaveSeparateSpaces(mtm)
 }
 
+/// Put `window` in the middle of `screen`, at the size it has.
+fn centre_on(window: &NSWindow, screen: &NSScreen) {
+    let f = screen.visibleFrame();
+    let size = window.frame().size;
+    window.setFrameOrigin(NSPoint::new(
+        f.origin.x + (f.size.width - size.width).max(0.0) / 2.0,
+        f.origin.y + (f.size.height - size.height).max(0.0) / 2.0,
+    ));
+}
+
 impl SecondaryWindow {
     /// Open a plain windowed window on the slot's panel. Covering is NOT decided here: the
     /// window comes up `covering: false` and [`GuestWindows::apply`]'s own `covering != cover`
@@ -1531,8 +1567,56 @@ impl SecondaryWindow {
             panel,
             covering: false,
             native_space: false,
+            entry: None,
             cover_inset: 0.0,
             strip_registered: false,
+        }
+    }
+
+    /// See the window into the Space it was asked into, asking again where AppKit refused
+    /// ([`super::space_change::Entry`]).
+    fn follow_entry(&mut self, slot: usize, calm: bool, mtm: MainThreadMarker) {
+        use super::space_change::{Entry, settled};
+        let Some(entry) = &mut self.entry else {
+            return;
+        };
+        let window = &self.core.window;
+        let fullscreen = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        let was = *entry;
+        let again = entry.step(fullscreen, settled(), calm);
+        match *entry {
+            Entry::Asked(times) if again => {
+                let Some(screen) = self.panel.and_then(|key| {
+                    NSScreen::screens(mtm)
+                        .iter()
+                        .find(|s| super::hostdisplay::panel_key(s) == key)
+                }) else {
+                    return;
+                };
+                log::info!(
+                    "window: guest display {slot} did not get into fullscreen; asking again \
+                     (time {times})"
+                );
+                // It goes fullscreen on the screen it is on, and macOS moves a window off a
+                // display that went away.
+                if window
+                    .screen()
+                    .is_none_or(|s| super::hostdisplay::panel_key(&s) != self.panel.unwrap_or(0))
+                {
+                    centre_on(window, &screen);
+                }
+                super::space_change::ask(window);
+            }
+            Entry::Arrived if matches!(was, Entry::Asked(n) if n > 1) => {
+                log::info!("window: guest display {slot} is in fullscreen now");
+            }
+            Entry::GaveUp if was != Entry::GaveUp => {
+                log::warn!(
+                    "window: guest display {slot} was refused fullscreen every time; leaving it \
+                     on the desktop"
+                );
+            }
+            _ => {}
         }
     }
 
@@ -1583,12 +1667,13 @@ impl SecondaryWindow {
                     .styleMask()
                     .contains(NSWindowStyleMask::FullScreen)
                 {
-                    super::space_change::asked(&self.core.window);
-                    self.core.window.toggleFullScreen(None);
+                    super::space_change::ask(&self.core.window);
                 }
+                self.entry = Some(super::space_change::Entry::Asked(1));
                 return;
             }
             self.native_space = false;
+            self.entry = None;
             self.core.window.setStyleMask(NSWindowStyleMask::Borderless);
             self.core
                 .window
@@ -1614,6 +1699,7 @@ impl SecondaryWindow {
             // Leaving a native Space: the toggle animates out and AppKit itself restores the
             // pre-fullscreen frame, so none of the borderless-cover restoration below applies.
             self.native_space = false;
+            self.entry = None;
             self.cover_inset = 0.0;
             if self
                 .core
@@ -1637,12 +1723,7 @@ impl SecondaryWindow {
             let (w, h) = self.geom;
             self.resize(w, h);
             if let Some(screen) = screen {
-                let f = screen.visibleFrame();
-                let size = self.core.window.frame().size;
-                self.core.window.setFrameOrigin(NSPoint::new(
-                    f.origin.x + (f.size.width - size.width).max(0.0) / 2.0,
-                    f.origin.y + (f.size.height - size.height).max(0.0) / 2.0,
-                ));
+                centre_on(&self.core.window, &screen);
             }
         }
     }

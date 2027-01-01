@@ -12,6 +12,11 @@
 //! Nor does a window closed on its way into fullscreen stay closed: AppKit finishes the change and
 //! puts it back on the desktop, on screen and with nothing left to close it
 //! (`spikes/fullscreen-title-bar/closing.swift`). So it is closed once the change is over ([`close`]).
+//!
+//! And AppKit may refuse: a window asked into fullscreen while the Mac was waking, locked and with
+//! its display only just back, was returned to the desktop some 20 ms later. Nothing says so, so
+//! each window asked is followed until it is seen in its Space, and asked again if it is not
+//! ([`Entry`]).
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -65,6 +70,92 @@ impl Changes {
     }
 }
 
+/// How long the Mac must have been calm, unlocked and with the same displays, before a window that
+/// was refused is asked again.
+const CALM: Duration = Duration::from_secs(2);
+
+/// How often one window is asked. A refusal that outlives this many calm moments is not a passing one.
+const TRIES: u32 = 5;
+
+/// Since when the Mac has been unlocked with the same displays attached.
+#[derive(Default)]
+pub(super) struct Calm {
+    screens: Vec<u64>,
+    since: Option<Instant>,
+}
+
+impl Calm {
+    /// What is seen now; whether it has been so for [`CALM`].
+    pub(super) fn look(&mut self, screens: Vec<u64>, locked: bool, now: Instant) -> bool {
+        if locked {
+            self.since = None;
+        } else if self.since.is_none() || self.screens != screens {
+            self.since = Some(now);
+        }
+        self.screens = screens;
+        self.since
+            .is_some_and(|since| now.duration_since(since) >= CALM)
+    }
+}
+
+/// One window's way into fullscreen, from the first ask until it is seen there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// Asked this many times, and not seen there yet.
+    Asked(u32),
+    /// Seen there. Where it goes from here is the user's business: it is never asked again.
+    Arrived,
+    /// Refused [`TRIES`] times.
+    GaveUp,
+}
+
+impl Entry {
+    /// One tick: whether to ask again. `settled` is [`settled`], `calm` is [`Calm::look`].
+    pub(super) fn step(&mut self, fullscreen: bool, settled: bool, calm: bool) -> bool {
+        let Self::Asked(times) = *self else {
+            return false;
+        };
+        // While the change is under way the window's style says nothing about how it will end.
+        if !settled {
+            return false;
+        }
+        if fullscreen {
+            *self = Self::Arrived;
+            return false;
+        }
+        if !calm {
+            return false;
+        }
+        if times >= TRIES {
+            *self = Self::GaveUp;
+            return false;
+        }
+        *self = Self::Asked(times + 1);
+        true
+    }
+}
+
+/// Ask `window` into fullscreen; [`Entry`] is how the asker learns whether it went.
+///
+/// `LIMINA_TEST_REFUSE_FULLSCREEN=<n>` makes the process's first `n` asks go nowhere, as AppKit's
+/// refusal does, for checking on real displays that a refused window gets there in the end.
+pub(super) fn ask(window: &NSWindow) {
+    static REFUSE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    static ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let refuse = *REFUSE.get_or_init(|| {
+        std::env::var("LIMINA_TEST_REFUSE_FULLSCREEN")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    });
+    asked(window);
+    if ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < refuse {
+        log::warn!("window: LIMINA_TEST_REFUSE_FULLSCREEN: this ask goes nowhere");
+        return;
+    }
+    window.toggleFullScreen(None);
+}
+
 thread_local! {
     static CHANGES: RefCell<Changes> = RefCell::default();
     /// Windows to close when their change is over.
@@ -108,7 +199,7 @@ pub(super) fn settled() -> bool {
 
 /// `window` was just asked to change. Said by whoever asks, because AppKit may announce it only
 /// later in the run loop, after the next window was looked at.
-pub(super) fn asked(window: &NSWindow) {
+fn asked(window: &NSWindow) {
     let key = window as *const NSWindow as usize;
     CHANGES.with(|c| c.borrow_mut().began(key, Instant::now()));
 }
@@ -189,6 +280,63 @@ mod tests {
         assert!(!c.changing(1, t));
         assert!(c.changing(2, t));
         assert!(!c.changing(2, t + PATIENCE));
+    }
+
+    /// The wake that lost a window: refused while locked, and nothing asked again.
+    #[test]
+    fn a_window_refused_on_wake_is_asked_again_once_the_mac_is_calm() {
+        let mut e = Entry::Asked(1);
+        assert!(
+            !e.step(false, false, false),
+            "the change is still under way"
+        );
+        assert!(!e.step(false, true, false), "refused, but still locked");
+        assert!(e.step(false, true, true), "refused, and calm");
+        assert_eq!(e, Entry::Asked(2));
+        assert!(!e.step(true, false, true));
+        assert!(!e.step(true, true, true));
+        assert_eq!(e, Entry::Arrived);
+    }
+
+    /// The style says fullscreen for the moment a refused change lasts.
+    #[test]
+    fn a_window_has_arrived_only_once_its_change_is_over() {
+        let mut e = Entry::Asked(1);
+        assert!(!e.step(true, false, true));
+        assert_eq!(e, Entry::Asked(1));
+        assert!(e.step(false, true, true));
+    }
+
+    #[test]
+    fn a_window_the_user_took_out_stays_out() {
+        let mut e = Entry::Asked(1);
+        e.step(true, true, false);
+        assert_eq!(e, Entry::Arrived);
+        for _ in 0..10 {
+            assert!(!e.step(false, true, true));
+        }
+    }
+
+    #[test]
+    fn a_window_refused_every_time_is_left_alone() {
+        let mut e = Entry::Asked(1);
+        let asked = (0..50).filter(|_| e.step(false, true, true)).count() as u32;
+        assert_eq!(asked, TRIES - 1);
+        assert_eq!(e, Entry::GaveUp);
+    }
+
+    #[test]
+    fn calm_starts_over_when_the_mac_locks_or_a_display_comes_or_goes() {
+        let t = Instant::now();
+        let mut c = Calm::default();
+        assert!(!c.look(vec![1, 2], false, t));
+        assert!(c.look(vec![1, 2], false, t + CALM));
+        assert!(!c.look(vec![1], false, t + CALM));
+        assert!(!c.look(vec![1, 2], false, t + CALM * 2));
+        assert!(c.look(vec![1, 2], false, t + CALM * 3));
+        assert!(!c.look(vec![1, 2], true, t + CALM * 3));
+        assert!(!c.look(vec![1, 2], false, t + CALM * 4));
+        assert!(c.look(vec![1, 2], false, t + CALM * 5));
     }
 
     #[test]

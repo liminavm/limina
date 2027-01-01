@@ -312,6 +312,9 @@ pkill -STOP -x gnome-shell; sleep 2; pkill -CONT -x gnome-shell` over SSH togeth
 it by position: with the `edge-trace` lever on, the `guest=` of the last `[ECHO]` line is within a few
 pixels of where the pointer was before the ⌃⌘F. The warnings alone do not show it, because a wrong
 place sent back to the guest agrees with the guest.
+Start once with `LIMINA_TEST_REFUSE_FULLSCREEN=2`, which makes the first two asks go nowhere as AppKit's
+refusal on wake does: the second display still gets there within about ten seconds ("is in fullscreen
+now" in the log). Then take that window out with its green button: it stays out.
 
 **B12a. No room for the disk.** Put a stopped machine's bundle on a small disk image (`hdiutil create
 -size 3g -fs APFS`), start it with a window, and write more in the guest than the volume holds
