@@ -230,12 +230,14 @@ impl Form {
     pub fn apply(&self, base: &VmConfig, caps: Caps) -> anyhow::Result<VmConfig> {
         let mut cfg = base.clone();
         anyhow::ensure!(self.cpus > 0, "A VM needs at least one virtual CPU.");
-        let memory = schema::Memory::parse(&self.memory).with_context(|| {
+        crate::parse_size_mib(&self.memory).with_context(|| {
             format!(
                 "Memory: {:?} is not a size. Use \"8G\", \"8GiB\" or a number of MiB.",
                 self.memory.trim()
             )
         })?;
+        let memory =
+            schema::Memory::parse(&self.memory).map_err(|e| anyhow::anyhow!("Memory: {e}"))?;
         let ssh_port: u16 = self.ssh_port.trim().parse().map_err(|_| {
             anyhow::anyhow!(
                 "SSH port: {:?} is not a port. Use a number up to 65535, or 0 for automatic.",
@@ -1253,6 +1255,14 @@ mod tests {
                 ..base.clone()
             })
             .starts_with("Memory:")
+        );
+        let little = err(Form {
+            memory: "4".into(),
+            ..base.clone()
+        });
+        assert!(
+            little.starts_with("Memory:") && little.contains("too little"),
+            "{little}"
         );
         assert!(
             err(Form {

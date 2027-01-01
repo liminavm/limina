@@ -81,6 +81,7 @@ pub enum Code {
     CpusZero,
     CpusExceedHost,
     MemoryUnparsable,
+    MemoryTooLittle,
     SshPortTooLow,
     SshPortInUse,
     NetworksIgnored,
@@ -418,12 +419,22 @@ fn check_hardware(cfg: &VmConfig, out: &mut Vec<Finding>) {
             ));
         }
     }
-    if let Err(e) = cfg.hardware.memory.max_mib() {
-        out.push(Finding::blocker(
+    let memory = &cfg.hardware.memory;
+    match memory.max_mib() {
+        Err(e) => out.push(Finding::blocker(
             Code::MemoryUnparsable,
             "hardware.memory",
             format!("hardware.memory is not a usable size: {e:#}"),
-        ));
+        )),
+        Ok(mib) => {
+            if let Err(e) = memory.enough(mib) {
+                out.push(Finding::blocker(
+                    Code::MemoryTooLittle,
+                    "hardware.memory",
+                    format!("hardware.memory: {e}"),
+                ));
+            }
+        }
     }
 }
 
@@ -1068,6 +1079,24 @@ mod tests {
         let r = check(&bundle, &cfg, Depth::Cheap);
         assert!(config_blockers(&r).is_empty(), "{:?}", codes(&r));
         assert!(codes(&r).contains(&Code::CpusExceedHost));
+
+        unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    /// A definition written by hand, or by something that did not check: the start is refused with
+    /// the reason, where it used to end in a firmware panic on the serial line.
+    #[test]
+    fn memory_too_little_for_the_firmware_blocks() {
+        let _g = env_lock();
+        let (lib, bundle, mut cfg) = startable("pf-memory");
+
+        cfg.hardware.memory = crate::vmlib::schema::Memory("4".into());
+        assert!(codes(&check(&bundle, &cfg, Depth::Cheap)).contains(&Code::MemoryTooLittle));
+
+        cfg.hardware.memory = crate::vmlib::schema::Memory("256M".into());
+        let r = check(&bundle, &cfg, Depth::Cheap);
+        assert!(config_blockers(&r).is_empty(), "{:?}", codes(&r));
 
         unsafe { std::env::remove_var("LIMINA_VM_LIBRARY") };
         std::fs::remove_dir_all(&lib).ok();
