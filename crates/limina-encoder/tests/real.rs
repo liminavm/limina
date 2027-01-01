@@ -35,13 +35,14 @@ mod common;
 
 type Step = (&'static str, fn(&mut Run));
 
-const STEPS: [Step; 7] = [
+const STEPS: [Step; 8] = [
     ("first", first),
     ("steady", steady),
     ("keys", keys),
     ("rates", rates),
     ("shapes", shapes),
     ("sessions", sessions),
+    ("speed", speed),
     ("long", long),
 ];
 
@@ -223,6 +224,24 @@ fn sessions(run: &mut Run) {
     }
 }
 
+/// The same stream as fast as it goes, and with a frame due every 60th and every 30th of a second.
+fn speed(run: &mut Run) {
+    for (name, pace) in [
+        ("speed-flat-out", None),
+        ("speed-60", Some(Duration::from_micros(16_667))),
+        ("speed-30", Some(Duration::from_micros(33_333))),
+    ] {
+        run.encode(&Plan {
+            name,
+            width: 1920,
+            height: 1080,
+            frames: 600,
+            pace,
+            ..Plan::default()
+        });
+    }
+}
+
 fn long(run: &mut Run) {
     run.encode(&Plan {
         name: "long",
@@ -332,6 +351,20 @@ impl Run {
             }
         }
         drop(stream);
+        let elapsed = began.elapsed().as_secs_f64();
+        let tenths: Vec<String> = took
+            .chunks(took.len().div_ceil(10))
+            .map(|part| {
+                let mut part = part.to_vec();
+                part.sort();
+                format!("{:.1}", part[part.len() / 2].as_secs_f64() * 1e3)
+            })
+            .collect();
+        self.say(&format!(
+            "   {:.1} frames a second; ms a frame, by tenths of the run: {}",
+            f64::from(frames) / elapsed,
+            tenths.join(" ")
+        ));
         took.sort();
         let at = |part: f64| took[((took.len() - 1) as f64 * part) as usize].as_secs_f64() * 1e3;
         self.say(&format!(

@@ -617,13 +617,19 @@ present as a corruption bug.
 ## 4.6 Hardware video encode: the same protocol, an encoder in its own process
 
 `display.video_encode` in a VM's `vm.toml` (off by default; `--video-encode` on a flat run) offers
-its guest H.264 encoding. **There is no encoder to offer yet**: a VideoToolbox session with a
-variable bitrate and a VBV buffer hung the encoder hardware and then the whole Mac, and no
-combination of settings has been cleared since. `Backend::VideoToolbox`
-(`crates/limina-encoder/src/backend.rs`) is a name that always answers that it is not available, so
-a VM with the setting on is offered nothing and its worker log says why.
-`LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in its
-place, for the tests; `slow:<seconds>` is one whose process takes that long to come up.
+its guest H.264 encoding, by the Mac's own encoder (`crates/limina-encoder/src/videotoolbox.rs`).
+**One set of properties is used, and none is added in passing**: a VideoToolbox session with
+`VariableBitRate` and `VBVMaxBitRate` hung the encoder hardware and then the whole Mac. Measured
+2026-12-31 on an M1 Max, macOS 27.0.1, with the set that is used: three profiles, 176x144 to
+3840x2160, 100 kbit/s to 100 Mbit/s, rates and key frames changed mid-stream, and twelve sessions in
+a row, all decoded right; a frame takes about 11 ms at 1080p and 19 ms at 2160p, a session's first
+40 to 80 ms. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
+`LIMINA_REAL_ENCODER` says so, since it may take the Mac down.
+
+`LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in the
+encoder's place, for the tests; `slow:<seconds>` is one whose process takes that long to come up,
+and `none` is a Mac without an encoder. **A test that turns encoding on sets it**: unset, the guest
+gets the hardware.
 
 - **virglrs is the mechanism** (`src/vrend/video/encoder.rs`): it checks `ENCODE_BITSTREAM`, copies
   the picture on the GPU, holds the fence, and writes the coded bytes and the feedback into the
