@@ -45,6 +45,14 @@ const MIN_CHANGED_PIXELS: usize = 1500;
 /// a second, so this spans several.
 const CAPTURE_GAP: Duration = Duration::from_secs(4);
 
+/// Where each thread of the client and the compositor waits, and what the guest said since it woke.
+const STUCK: &str = r#"for p in $(pgrep -x vkcube) $(pgrep -x gnome-shell); do
+  for i in 1 2; do for t in /proc/$p/task/*; do
+    echo "$p $(cat $t/comm) $(sudo cat $t/wchan) $(cut -d' ' -f3,14,15 $t/stat)"; sudo cat $t/stack
+  done; sleep 1; done; done
+echo == fences; sudo sh -c 'cat /sys/kernel/debug/dri/*/virtio-gpu-irq-fence' 2>&1
+echo == journal; sudo journalctl -b --no-pager -n 150"#;
+
 fn ssh_retry(guest: &Guest, cmd: &str) -> String {
     let mut last_err = String::new();
     for _ in 0..4 {
@@ -311,6 +319,17 @@ fn metal_transport_client_survives_snapshot_restore() {
         if let Some(p) = g2.display_capture_path() {
             let _ = std::fs::copy(p, &png);
         }
+        // What is stuck: the cube, the compositor or the whole desktop, and for how long.
+        let probe = g2
+            .ssh_exec(STUCK)
+            .unwrap_or_else(|e| format!("(probe failed: {e})"));
+        let (later, _) = animation(&g2, "post-restore, later");
+        ssh_retry(&g2, &format!("{SESSION} {WAKE} >/dev/null 2>&1; echo woke"));
+        std::thread::sleep(Duration::from_secs(2));
+        let (woken, _) = animation(&g2, "post-restore, woken again");
+        let late_log = g2.supervisor_log();
+        let _ = std::fs::write(&kept, &late_log);
+        eprintln!("later: {later} pixels changed; woken again: {woken}\n{probe}");
         let client = g2
             .ssh_exec("tail -n 20 /tmp/vkcube.log; pgrep -a vkcube")
             .unwrap_or_else(|e| format!("(probe failed: {e})"));

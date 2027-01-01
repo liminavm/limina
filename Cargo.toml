@@ -53,6 +53,8 @@ limina-input       = { path = "crates/limina-input" }
 limina-launch      = { path = "crates/limina-launch" }
 # The panic sink both host binaries install: a Dock-launched app has no stderr, so without
 # this the message our loud assertions exist to print is simply lost.
+# Mach ports, messages and shared memory: what limina's own processes talk over.
+limina-mach        = { path = "crates/limina-mach" }
 limina-paniclog    = { path = "crates/limina-paniclog" }
 limina-proto       = { path = "crates/limina-proto" }
 # The Metal-level GPU transport: the out-of-process GPU host and the worker's client of it.
@@ -62,6 +64,8 @@ limina-ring        = { path = "crates/limina-ring" }
 # The worker<->limina-netd channel, shared so neither depends on the other.
 limina-netd-wire   = { path = "crates/limina-netd-wire" }
 limina-gpu-host    = { path = "crates/limina-gpu-host" }
+# The video encoder's own process, and the worker's client of it.
+limina-encoder     = { path = "crates/limina-encoder" }
 limina-surfaceport = { path = "crates/limina-surfaceport" }
 # The renderer, which rutabaga already builds from this path; named here only so the worker can
 # install the publisher its surfaces are handed to.

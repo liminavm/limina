@@ -215,7 +215,7 @@ TS=(--timestamp)
 HARDEN=(${TS[@]+"${TS[@]}"} --options runtime)
 [ "$SIGN_ID" = "-" ] && HARDEN=()
 
-echo "==> building limina + limina-vmm + limina-gpu-host + limina-netd ($PROFILE)"
+echo "==> building limina + limina-vmm + limina-gpu-host + limina-netd + limina-encoder ($PROFILE)"
 # Stamp the bundle with the moment it was cut (the About menu shows it). Without this the
 # date would be whenever crates/limina/build.rs last happened to rerun, which on an
 # incremental tree can be days stale; the env var is a rerun-if-env-changed input, so a
@@ -224,7 +224,7 @@ export LIMINA_BUILD_STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
 # virglrs's build script runs its generators through a bare `python3` that must import mako and
 # yaml; `cargo xtask build` puts the repo venv first on PATH for that, and so must this build.
 [ -d "$ROOT/third_party/venv-mesa/bin" ] && export PATH="$ROOT/third_party/venv-mesa/bin:$PATH"
-cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p limina -p limina-vmm -p limina-gpu-host -p limina-netd
+cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p limina -p limina-vmm -p limina-gpu-host -p limina-netd -p limina-encoder
 
 echo "==> assembling $APP"
 rm -rf "$APP"
@@ -235,6 +235,8 @@ cp "$ROOT/target/$PROFILE/limina-vmm" "$MACOS/limina-vmm"
 cp "$ROOT/target/$PROFILE/limina-gpu-host" "$MACOS/limina-gpu-host"
 # ...and the user-mode NAT its NIC falls back on.
 cp "$ROOT/target/$PROFILE/limina-netd" "$MACOS/limina-netd"
+# ...and the video encoder's own process, which launchd runs for it.
+cp "$ROOT/target/$PROFILE/limina-encoder" "$MACOS/limina-encoder"
 
 # ---- recursive dylib bundler -----------------------------------------------------
 # Copy a dylib into Frameworks, set its id to @rpath/<leaf>, then for every non-system
@@ -452,6 +454,7 @@ else
 fi
 codesign -s "$SIGN_ID" ${HARDEN[@]+"${HARDEN[@]}"} --force "$MACOS/limina-gpu-host"
 codesign -s "$SIGN_ID" ${HARDEN[@]+"${HARDEN[@]}"} --force "$MACOS/limina-netd"
+codesign -s "$SIGN_ID" ${HARDEN[@]+"${HARDEN[@]}"} --force "$MACOS/limina-encoder"
 codesign -s "$SIGN_ID" ${HARDEN[@]+"${HARDEN[@]}"} --force "$MACOS/limina"
 # Seal the app (outer) LAST, after the nested worker is in its final form, with the same
 # team-pinned DR so the app grant (Accessibility, etc.) also survives rebuilds/cert reissue.

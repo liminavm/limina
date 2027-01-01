@@ -442,19 +442,23 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn plist_for(label: &str, program: &Path, supervisor: u32) -> io::Result<String> {
+/// The plist of a transient job that runs `program` with `args` once, and holds the Mach service
+/// name `label` from the moment it is loaded.
+fn plist_for(label: &str, program: &Path, args: &[&str]) -> io::Result<String> {
     let program = program
         .to_str()
         .ok_or_else(|| io::Error::other(format!("{program:?} is not UTF-8")))?;
     let label = xml_escape(label);
+    let argv: String = std::iter::once(program)
+        .chain(args.iter().copied())
+        .map(|arg| format!("<string>{}</string>", xml_escape(arg)))
+        .collect();
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{label}</string>
-  <key>ProgramArguments</key><array>
-    <string>{}</string><string>{LAUNCHER_FLAG}</string><string>{label}</string><string>{supervisor}</string>
-  </array>
+  <key>ProgramArguments</key><array>{argv}</array>
   <key>MachServices</key><dict><key>{label}</key><true/></dict>
   <key>ProcessType</key><string>Interactive</string>
   <key>RunAtLoad</key><true/>
@@ -463,9 +467,91 @@ fn plist_for(label: &str, program: &Path, supervisor: u32) -> io::Result<String>
   <key>StandardOutPath</key><string>/dev/null</string>
   <key>StandardErrorPath</key><string>/dev/null</string>
 </dict></plist>
-"#,
-        xml_escape(program)
+"#
     ))
+}
+
+/// Load a job that runs `program` with `args`, as a process of its own that belongs to no app and
+/// to no VM: nothing here ever unloads it but [`unload`]. `label` is its name, and the Mach service
+/// name it checks in; a message sent there waits for it to start.
+///
+/// The transient plist is written in `plist_dir` and gone when this returns. The job's stdio is
+/// `/dev/null`, so that it holds nothing of its starter's open.
+pub fn start_job(label: &str, program: &Path, args: &[&str], plist_dir: &Path) -> io::Result<()> {
+    let plist = plist_dir.join(format!("{label}.plist"));
+    write_plist(&plist, &plist_for(label, program, args)?)?;
+    let out = Command::new("/bin/launchctl")
+        .arg("bootstrap")
+        .arg(gui_domain())
+        .arg(&plist)
+        .stdin(std::process::Stdio::null())
+        .output();
+    // launchd has read it (or refused it); either way the file has done its job.
+    let _ = std::fs::remove_file(&plist);
+    let out = out?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "launchctl bootstrap {}: {} {}",
+            gui_domain(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Write a job's file so that launchd takes it: one that others can write is refused, and this may
+/// run in a process whose umask leaves files open to all.
+fn write_plist(plist: &Path, text: &str) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = plist.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    // The mode is given to a new file only, and one left by a crash may have any.
+    match std::fs::remove_file(plist) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(plist)?
+        .write_all(text.as_bytes())
+}
+
+/// Whether the process of a job [`start_job`] loaded has ended. launchd holds the job's Mach service
+/// all the same, so a message sent there is not refused: it waits for a process that is not coming.
+///
+/// Where launchd cannot be asked, or says it in words not known here, the answer is no.
+pub fn has_ended(label: &str) -> bool {
+    Command::new("/bin/launchctl")
+        .arg("print")
+        .arg(format!("{}/{label}", gui_domain()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| says_ended(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Whether `launchctl print` tells of a process that ended, by an exit or by a signal.
+fn says_ended(printed: &str) -> bool {
+    printed.lines().any(|line| {
+        line.trim()
+            .split_once(" = ")
+            .is_some_and(|(what, how)| match what {
+                "last exit code" => how != "(never exited)",
+                "last terminating signal" => true,
+                _ => false,
+            })
+    })
+}
+
+/// Unload a job, which ends its process if it has one.
+pub fn unload(label: &str) {
+    bootout(label);
 }
 
 /// The program as the job must name it. launchd starts a job from `/`, so a relative path is
@@ -531,33 +617,8 @@ pub fn launch(spec: LaunchSpec<'_>) -> Result<Launched, LaunchError> {
         }
     }
 
-    std::fs::create_dir_all(spec.plist_dir).map_err(Unavailable)?;
-    let plist = spec.plist_dir.join(format!("{label}.plist"));
-    std::fs::write(
-        &plist,
-        plist_for(&label, &program, supervisor).map_err(Unavailable)?,
-    )
-    .map_err(Unavailable)?;
-    let out = Command::new("/bin/launchctl")
-        .arg("bootstrap")
-        .arg(gui_domain())
-        .arg(&plist)
-        .stdin(std::process::Stdio::null())
-        .output();
-    // launchd has read it (or refused it); either way the file has done its job.
-    let _ = std::fs::remove_file(&plist);
-    match out {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            return Err(Unavailable(io::Error::other(format!(
-                "launchctl bootstrap {}: {} {}",
-                gui_domain(),
-                o.status,
-                String::from_utf8_lossy(&o.stderr).trim()
-            ))));
-        }
-        Err(e) => return Err(Unavailable(e)),
-    }
+    let args = [LAUNCHER_FLAG, &label, &supervisor.to_string()];
+    start_job(&label, &program, &args, spec.plist_dir).map_err(Unavailable)?;
 
     let send = || -> io::Result<()> {
         let name = cstring(&label)?;
@@ -1036,6 +1097,34 @@ mod tests {
         unsafe { mach_port_mod_refs(t, port, MACH_PORT_RIGHT_RECEIVE, -1) };
     }
 
+    /// Lines of what `launchctl print` said of three jobs: one being started, one running, and one
+    /// that exited with a message in its queue.
+    #[test]
+    fn a_job_that_ended_is_told_from_one_that_is_coming_up() {
+        for (printed, ended) in [
+            (
+                "\tstate = xpcproxy\n\truns = 1\n\tpid = 9\n\tlast exit code = (never exited)\n",
+                false,
+            ),
+            (
+                "\tstate = running\n\tlast exit code = (never exited)\n",
+                false,
+            ),
+            (
+                "\tstate = not running\n\truns = 1\n\tlast exit code = 1\n",
+                true,
+            ),
+            (
+                "\tstate = not running\n\tlast terminating signal = Killed: 9\n",
+                true,
+            ),
+            ("", false),
+        ] {
+            assert_eq!(says_ended(printed), ended, "{printed}");
+        }
+        assert!(!has_ended("eti.noronha.limina.no-such-job"));
+    }
+
     /// launchd starts a job from `/`, so a relative program (`--vmm-bin target/debug/limina-vmm`,
     /// as `cargo xtask run` passes it) must be resolved where posix_spawn would have resolved it:
     /// against the cwd the worker is given.
@@ -1057,9 +1146,29 @@ mod tests {
         );
     }
 
+    /// launchd refuses a job file that others can write, and the VM worker, which starts jobs of its
+    /// own, has a umask that leaves files open to all.
+    #[test]
+    fn a_job_file_is_its_owners_alone_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("limina-plist-{}", std::process::id()));
+        let plist = dir.join("a.plist");
+        // SAFETY: umask only sets a number of this process's.
+        let was = unsafe { libc::umask(0) };
+        let written = write_plist(&plist, "one").and_then(|()| write_plist(&plist, "two"));
+        // SAFETY: as above.
+        unsafe { libc::umask(was) };
+        written.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&plist)), (0o700, 0o600));
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), "two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_plist_escapes_what_it_embeds() {
-        let p = plist_for("a&b", Path::new("/x/<y>/limina-vmm"), 42).unwrap();
+        let p = plist_for("a&b", Path::new("/x/<y>/limina-vmm"), &["--x", "<42>"]).unwrap();
+        assert!(p.contains("<string>--x</string><string>&lt;42&gt;</string>"));
         assert!(p.contains("<string>a&amp;b</string>"));
         assert!(p.contains("/x/&lt;y&gt;/limina-vmm"));
         assert!(p.contains("<key>ProcessType</key><string>Interactive</string>"));

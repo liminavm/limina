@@ -4360,6 +4360,9 @@ pub fn run(
         // and acting for it means seizing the pointer nothing can use, hiding the cursor over a
         // still frame, and probing a device that is gone.
         if speaks_for_a_guest(PARK_STATE.with(|p| p.get())) {
+            // A new guest arrangement moves what every device position means, so the pointer is
+            // placed again through it first.
+            timer_input.replace_after_layout(&timer_view);
             // The captured cursor follows the guest (`window/echo.rs`): re-base the estimate onto
             // the slot and pixel the guest's cursor echo names, then — once the last position we
             // sent has had time to echo back — compare and warn on a readable disagreement.

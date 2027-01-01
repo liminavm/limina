@@ -40,10 +40,10 @@ CARGO_PROFILE_FLAG=()
 [ "$PROFILE" = "release" ] && CARGO_PROFILE_FLAG=(--release)
 
 # The worker starts limina-gpu-host from its own directory when a test turns the native-context
-# transport on (LIMINA_GPU_METAL=1), and limina-netd for a NIC on it, so both have to be as fresh
-# as the worker beside them.
-echo "==> building limina + limina-vmm + limina-gpu-host + limina-netd ($PROFILE)"
-cargo build ${CARGO_PROFILE_FLAG[@]+"${CARGO_PROFILE_FLAG[@]}"} -p limina -p limina-vmm -p limina-gpu-host -p limina-netd
+# transport on (LIMINA_GPU_METAL=1), limina-netd for a NIC on it, and limina-encoder for a VM that
+# is offered video encoding, so all have to be as fresh as the worker beside them.
+echo "==> building limina + limina-vmm + limina-gpu-host + limina-netd + limina-encoder ($PROFILE)"
+cargo build ${CARGO_PROFILE_FLAG[@]+"${CARGO_PROFILE_FLAG[@]}"} -p limina -p limina-vmm -p limina-gpu-host -p limina-netd -p limina-encoder
 
 echo "==> codesigning the worker (hypervisor entitlement)"
 crates/limina-vmm/sign.sh "$PROFILE"

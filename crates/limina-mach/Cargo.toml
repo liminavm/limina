@@ -1,0 +1,9 @@
+[package]
+name = "limina-mach"
+description = "Mach ports, messages, semaphores and shared memory, for limina's processes that talk to each other"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = { workspace = true }

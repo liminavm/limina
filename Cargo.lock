@@ -1406,6 +1406,18 @@ name = "limina-displayctl"
 version = "0.1.0"
 
 [[package]]
+name = "limina-encoder"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "limina-launch",
+ "limina-mach",
+ "log",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+]
+
+[[package]]
 name = "limina-framecap"
 version = "0.1.0"
 dependencies = [
@@ -1424,6 +1436,7 @@ dependencies = [
  "libc",
  "limina-debug",
  "limina-gpu-wire",
+ "limina-mach",
  "log",
  "objc2",
  "objc2-core-foundation",
@@ -1447,6 +1460,13 @@ dependencies = [
 
 [[package]]
 name = "limina-launch"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "limina-mach"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -1543,10 +1563,12 @@ dependencies = [
  "limina-debug",
  "limina-display",
  "limina-displayctl",
+ "limina-encoder",
  "limina-gpu-host",
  "limina-gpu-wire",
  "limina-input",
  "limina-launch",
+ "limina-mach",
  "limina-netd-wire",
  "limina-paniclog",
  "limina-ring",

@@ -83,6 +83,8 @@ pub struct SessionConfig {
     pub nested_virt: bool,
     /// Whether a cold boot offers the Metal transport ([`supervisor::WorkerSpec::gpu_metal`]).
     pub gpu_metal: bool,
+    /// See [`supervisor::WorkerSpec::video_encode`].
+    pub video_encode: bool,
     /// See [`supervisor::WorkerSpec::page_reporting`].
     pub page_reporting: bool,
     /// The machine a cold boot describes ([`supervisor::WorkerSpec::machine`]).
@@ -150,6 +152,8 @@ struct WorkerBase {
     nested_virt: bool,
     /// See [`supervisor::WorkerSpec::gpu_metal`].
     gpu_metal: bool,
+    /// See [`supervisor::WorkerSpec::video_encode`].
+    video_encode: bool,
     /// See [`supervisor::WorkerSpec::page_reporting`].
     page_reporting: bool,
     /// See [`supervisor::WorkerSpec::machine`].
@@ -242,6 +246,7 @@ fn spawn_windowed_worker(
         links: base.links.clone(),
         nested_virt: base.nested_virt,
         gpu_metal: base.gpu_metal,
+        video_encode: base.video_encode,
         page_reporting: base.page_reporting,
         machine: base.machine,
         mem: base.mem.clone(),
@@ -346,6 +351,7 @@ impl WindowedSession {
             snapshot_file,
             nested_virt,
             gpu_metal,
+            video_encode,
             page_reporting,
             machine,
             on_window_close,
@@ -365,6 +371,7 @@ impl WindowedSession {
             links,
             nested_virt,
             gpu_metal,
+            video_encode,
             page_reporting,
             machine,
             mem,

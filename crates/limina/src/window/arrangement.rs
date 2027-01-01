@@ -226,6 +226,15 @@ fn overlap(a0: f64, alen: f64, b0: f64, blen: f64) -> bool {
 /// thread: it publishes here, and the main thread reads it per event and per tick.
 static REPORTED: std::sync::Mutex<Option<Vec<(String, GuestRect)>>> = std::sync::Mutex::new(None);
 
+/// How many different arrangements the guest has reported ([`layout_epoch`]).
+static LAYOUT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A number that changes whenever the guest reports a new arrangement. A device position sent
+/// before the change named its place through the old one.
+pub(crate) fn layout_epoch() -> u64 {
+    LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// One connector's rectangle in the guest's logical desktop, as its compositor reported it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GuestRect {
@@ -273,6 +282,7 @@ pub(crate) fn publish_guest_layout(monitors: &[limina_proto::GuestMonitor]) {
     if cur.as_deref() != Some(layout.as_slice()) {
         log::info!("display: the guest reports its monitors as {layout:?}");
         *cur = Some(layout);
+        LAYOUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -972,6 +982,52 @@ mod tests {
             ("Virtual-1", 0, 184, 3072, 1728),
             ("Virtual-2", 3072, 0, 2048, 1328),
         ]);
+    }
+
+    /// The captured pointer is placed again on a new arrangement, and only then: the agent
+    /// repeats its report, and re-sending on every repeat would fight a guest that moved it.
+    #[test]
+    fn only_a_different_arrangement_moves_the_epoch() {
+        let _g = REPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        forget_guest_layout();
+        report(&[("Virtual-1", 0, 2048)]);
+        let one = layout_epoch();
+        report(&[("Virtual-1", 0, 2048)]);
+        assert_eq!(layout_epoch(), one);
+        report(&[("Virtual-2", 0, 1512), ("Virtual-1", 1512, 2048)]);
+        assert_ne!(layout_epoch(), one);
+        forget_guest_layout();
+    }
+
+    /// The hand's place survives a display joining when the position sent is read through the
+    /// arrangement it was sent in. Read through the new one it is about 1000 px away: that is
+    /// where the guest's pointer went (measured 2026-12-31: (1434,959) came out at (602,1410)).
+    #[test]
+    fn a_position_sent_before_a_display_joined_keeps_its_place_through_the_old_arrangement() {
+        let rect = |x, y, w, h| GuestRect { x, y, w, h };
+        let alone = [(0, rect(0, 0, 2048, 1152))];
+        let joined = [(1, rect(0, 747, 1512, 948)), (0, rect(1512, 0, 2048, 1152))];
+        let hand = (1434.0 / 2560.0, 959.0 / 1440.0);
+        let px = |u: (f64, f64)| (u.0 * 2560.0, u.1 * 1440.0);
+        let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 2.0;
+
+        let (x, y) = abs_in_layout(&alone, 0, hand.0, hand.1, 32_767).unwrap();
+        let sent = (f64::from(x), f64::from(y));
+        let before = layout_in_range(&alone, 32_767.0).unwrap();
+        let after = layout_in_range(&joined, 32_767.0).unwrap();
+
+        let (slot, wrong) = after.locate(sent, 0).unwrap();
+        assert!(
+            slot == 0 && close(px(wrong), (602.0, 1410.0)),
+            "{:?}",
+            px(wrong)
+        );
+
+        let (slot, unit) = before.locate(sent, 0).unwrap();
+        assert!(slot == 0 && close(px(unit), px(hand)), "{:?}", px(unit));
+        let (x, y) = abs_in_layout(&joined, slot, unit.0, unit.1, 32_767).unwrap();
+        let (slot, unit) = after.locate((f64::from(x), f64::from(y)), 0).unwrap();
+        assert!(slot == 0 && close(px(unit), px(hand)), "{:?}", px(unit));
     }
 
     /// The case that must not change: with no report the mapping is what it always was for one

@@ -211,7 +211,15 @@ its own seams by itself, and its cursor echo (`window/echo.rs` — the scanout i
 `MOVE_CURSOR` carries, plus the plane origin and hotspot) names the slot and pixel it is on;
 the render tick re-bases `capture_slot`/`capture_pos` to that slot's fit from the echo pixel
 (`InputState::follow_guest_echo`, `fit::fit_point_of_pixel`) and logs every crossing
-(`display: the guest's cursor crossed to slot N … (was slot M)`, info). **A guest that
+(`display: the guest's cursor crossed to slot N … (was slot M)`, info). An echo on a display that
+the position we sent is not on, by the guest's report, is not a crossing (`echo::strays`): when a
+display joins, the guest keeps its pointer's old coordinates and may clamp them onto the newcomer,
+before or after its report names it. Each new report also makes the host send the captured
+position again (`InputState::replace_after_layout`), since the same device number names another
+place in the new arrangement. The place is read from the last position sent, through the
+arrangement it was sent in (`InputState::hand_place`), never from the estimate: a rearranging guest
+moves its own pointer and echoes that just before the report, and the estimate has followed it.
+**A guest that
 composites its own cursor enables no plane anywhere and sends no echo** (synoik behind its
 system compositor, measured 2026-10-15: every `[ECHO]` `hidden`, both cursor planes unbound).
 Then the slot the range position we sent lands on in the guest's *reported* layout names the

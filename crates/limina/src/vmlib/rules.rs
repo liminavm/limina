@@ -84,6 +84,9 @@ const RULES: &[(&str, Rule)] = &[
     ("display.notch", Kept),
     ("display.edge-resistance", Kept),
     ("display.metal_transport", Kept),
+    // Turned off, a resumed guest's frames fail (`supervisor::video_encode_for_spawn`); turned on,
+    // the guest is told at its next start.
+    ("display.video_encode", Free),
     ("input.normalize_modifiers", Free),
     ("power.on_host_sleep", Free),
 ];

@@ -288,6 +288,10 @@ pub(crate) fn locate(
 /// steady (4,1)–(9,7) px up-left of where we sent it), so the capture slot's plane reads just
 /// off its scanout and the neighbour's reads on it. Following that walked the grab onto a
 /// display behind another Space, which drops it with the host pointer left at the park.
+///
+/// Nor is a plane on a display the position we `sent` is not on: the guest moved that pointer,
+/// not the hand. A display joining does it: the guest keeps its pointer's old coordinates in the
+/// new arrangement, where they can belong to another display ([`strays`]).
 pub(crate) fn follow(
     prefer: usize,
     echo: &[CursorEcho; MAX_SCANOUTS],
@@ -299,7 +303,34 @@ pub(crate) fn follow(
     let to = match located {
         Located::Echo { slot, .. } | Located::Sent { slot, .. } => slot,
     };
-    holding.refuses(prefer, to).is_none().then_some(located)
+    if holding.refuses(prefer, to).is_some() || (to != prefer && strays(&located, desktop, sent)) {
+        return None;
+    }
+    Some(located)
+}
+
+/// Is the guest's plane on a display that `sent`, read against the guest's reported `desktop`,
+/// is not on? The guest rounds what we send, so within [`TOLERANCE_PX`] of the display still
+/// counts as on it. Nothing strays without a report or a send: there is nothing to judge by.
+fn strays(
+    located: &Located,
+    desktop: Option<&super::arrangement::Desktop>,
+    sent: Option<(f64, f64)>,
+) -> bool {
+    let (Located::Echo { slot, scanout, .. }, Some(desktop), Some(sent)) = (located, desktop, sent)
+    else {
+        return false;
+    };
+    // Not in the report: the guest lit it, and its compositor has not placed it yet.
+    let Some(r) = desktop.rect_of(*slot) else {
+        return true;
+    };
+    let slack = (
+        TOLERANCE_PX * r.width() / f64::from(scanout.0),
+        TOLERANCE_PX * r.height() / f64::from(scanout.1),
+    );
+    !((r.x0 - slack.0..=r.x1 + slack.0).contains(&sent.0)
+        && (r.y0 - slack.1..=r.y1 + slack.1).contains(&sent.1))
 }
 
 pub(crate) fn expected_pixel(unit: (f64, f64), scanout: (u32, u32)) -> (f64, f64) {
@@ -543,6 +574,75 @@ mod tests {
         assert!(matches!(
             follow(1, &echo, Some(&desktop), sent, &other),
             Some(Located::Echo { slot: 0, .. })
+        ));
+    }
+
+    /// The two-display rig as its guest reports it, `slot 1` left of and below `slot 0`.
+    fn joined_desktop() -> super::super::arrangement::Desktop {
+        use super::super::arrangement::{GuestRect, layout_in_range};
+        let rect = |x, y, w, h| GuestRect { x, y, w, h };
+        layout_in_range(
+            &[(1, rect(0, 747, 1512, 948)), (0, rect(1512, 0, 2048, 1152))],
+            32_767.0,
+        )
+        .unwrap()
+    }
+
+    /// The pointer sat at logical (960,560) of the only display when a second one joined on its
+    /// left. Those coordinates are just above the newcomer in the new arrangement, so mutter
+    /// clamped the pointer to its top edge, (1920,0) in pixels (measured 2026-12-31). The report
+    /// naming slot 1 lands on either side of that echo, and neither order is a crossing.
+    #[test]
+    fn a_pointer_the_guest_moved_while_a_display_joined_is_not_a_crossing() {
+        use super::super::arrangement::{GuestRect, layout_in_range};
+        let echo = rig(CursorEcho::NONE, shown(1920, 0, 3024, 1896));
+        let sent = Some((0.4688 * 32_767.0, 0.4861 * 32_767.0));
+        let none = super::super::seams::Holding::default();
+        let alone = layout_in_range(
+            &[(
+                0,
+                GuestRect {
+                    x: 0,
+                    y: 0,
+                    w: 2048,
+                    h: 1152,
+                },
+            )],
+            32_767.0,
+        )
+        .unwrap();
+        assert_eq!(follow(0, &echo, Some(&alone), sent, &none), None);
+        assert_eq!(follow(0, &echo, Some(&joined_desktop()), sent, &none), None);
+    }
+
+    /// The hand's own crossing is still followed: the position we sent is on the other display,
+    /// or so close to it that the guest rounded it across.
+    #[test]
+    fn a_crossing_we_sent_is_followed_up_to_the_guests_rounding() {
+        let desktop = joined_desktop();
+        let none = super::super::seams::Holding::default();
+        let seam = 1512.0 / 3560.0 * 32_767.0;
+        let y = 900.0 / 1695.0 * 32_767.0;
+        let echo = rig(CursorEcho::NONE, shown(3023, 306, 3024, 1896));
+        for x in [seam - 200.0, seam + 5.0] {
+            assert!(
+                matches!(
+                    follow(0, &echo, Some(&desktop), Some((x, y)), &none),
+                    Some(Located::Echo { slot: 1, .. })
+                ),
+                "sent x {x}, seam {seam}"
+            );
+        }
+    }
+
+    /// With no report there is nothing to judge a crossing against, so the echo stands.
+    #[test]
+    fn without_a_report_the_echo_alone_names_the_crossing() {
+        let echo = rig(CursorEcho::NONE, shown(1920, 0, 3024, 1896));
+        let none = super::super::seams::Holding::default();
+        assert!(matches!(
+            follow(0, &echo, None, Some((15_000.0, 15_000.0)), &none),
+            Some(Located::Echo { slot: 1, .. })
         ));
     }
 

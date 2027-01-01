@@ -100,6 +100,14 @@ the guest re-modesets. Polish: pre-size the window and layer to the panel before
 curtain the layer until the transition settles and the guest's mode matches (`window/windows.rs`
 restyle and refit).
 
+### A display missing for under a second still costs its window
+On wake a display can be gone for less than a second. limina closes that display's window and unplugs
+it from the guest at once, then opens a new window and plugs it back, so the guest rearranges its
+desktop twice. The new window gets into fullscreen even where AppKit refuses it at first
+(`window/space_change.rs`, `Entry`). Owed: wait a moment before a missing display closes its window.
+Check what AppKit does with a fullscreen window whose display is gone for that moment, which takes a
+real unplug: it must not cover the remaining display meanwhile.
+
 ### A guest reboot drops a fullscreen secondary
 During the firmware phase the pool collapses to slot 0 (`DisplayTable::wanted` /
 `reset_to_firmware`), so the table dismisses the other slots, and nothing mirrors the console onto
@@ -110,6 +118,11 @@ fix.
 With every panel fullscreen, a drag that starts on one window and crosses to another stays routed
 to the window that got the mouseDown. Unverified since the captured-cursor rework — reproduce
 before designing a fix.
+
+### The memory bar's legend cuts a name at a few widths
+An item goes on to another line before it is cut (`docs/ui-test-plan.md` A5), yet "free" read "fr…" at
+765 points with two machines running, and "One" read "O…" at 760 with three. In a sweep from 750 to
+775 with two machines, 765 was the only width to do it, which points at rounding in the line breaking.
 
 ---
 
@@ -195,6 +208,8 @@ the next absolute send yanks the guest's pointer back to the stale value. Our ow
 longer leave the desktop (`fit::held_range_step`, `Desktop::wire`), which removed the cause seen
 there. A general echo→range re-base has to wait out echo lag the way the fit's `EchoGate` does,
 or it drags the pointer back a step behind every crossing; design that before building it.
+A guest that rearranges its monitors is handled (`InputState::replace_after_layout`), but only from
+its report: without the session helper a display joining can still carry the captured cursor to it.
 
 ### Per-key aux-key settings, and the Accessibility cliff in the UI
 The aux-key buckets in `crates/limina-input/src/auxkey.rs` (`Media`/`Volume` hard-grab only,
@@ -213,6 +228,20 @@ Moving onto a text field and stopping there leaves the arrow up until the next m
 two tries out of five on the enhanced F45 image (measured 2026-12-22: 37 of 80). In the cases
 traced the guest never sent the new shape. Next: the same probe in a guest on another hypervisor,
 to say whether it is the guest's compositor.
+
+### The guest's cursor can stay short of the pointer after the last motion
+Once in 24 entries to fullscreen on two displays with the hand moving, the last cursor update never
+came: the cursor stood 36 px short for 7 s, until something else redrew the screen, while the guest's
+own pointer was where we had sent it (measured 2026-12-31, enhanced F45 image). Next: find whether the
+guest skipped the plane update or was waiting for a vblank of the display that had just joined.
+
+### The guest can take seconds to act on a pointer position sent as a display joins
+Seen once in 72 fullscreen entries on two displays (2026-12-31, enhanced F45, gnome-shell paused for 2 s
+so that it rearranged late). limina put the pointer back as the new arrangement was reported and logged
+it; the guest's cursor stayed 1891 px away for 6 s, then went to the right place. 26 more late entries,
+most from the same spot, did not repeat it. It moved within a second of display 0 getting its host
+vblank grid back, which may be chance. Open: whether the guest had the event and did not draw, or got it
+late; the next sighting wants the guest's evdev and gnome-shell's frame clock beside limina's log.
 
 ### `limina input type` outruns the guest
 Text sent with `limina input type` arrives with characters missing. Next: pace the keystrokes, with
@@ -296,6 +325,16 @@ in `view::list_row` when the columns change.
   machine's page and the tooltip have it whole.
 - `limina ls` prints a broken machine's whole TOML error, several lines of it, into its table.
 - `limina create --disk` onto another volume writes the image's holes out too, and can fill the volume.
+- A Suspend the guest refuses leaves the VM window at its waiting state for about 55 s, then back at
+  Running with no message.
+- The sidebar tooltip of a running machine keeps an old running time.
+- Escape pressed about 0.2 s after a machine's details open is ignored now and then (once in 16 tries).
+- The tooltip of a cut-off line sometimes does not appear (three misses in a row, then 14 of 14).
+
+### Control center: two small drawing faults
+- In dark mode the state dot of a selected, stopped machine in the sidebar cannot be seen.
+- With the window 740 points wide and a card saying its network failed, the cards' right margin is 10
+  points instead of 20.
 
 ### Return does not dismiss the VM window's "can't resume" alert
 Seen with synthetic keys only: try it by hand first.
@@ -431,11 +470,20 @@ texture and read that (virglrs `src/vrend/transfer.rs`).
 ### A suspend asked for while GNOME starts is lost
 `gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
 A press in between reaches nobody: the guest never sleeps, and the suspend is refused after 75 s
-with the machine still running. Seen once, 3 s after the login (F45, GNOME; logind logged
-`Suspend key pressed short.` and `gsd-media-keys` came up 0.3 s later). The press is raised once per
+with the machine still running. Logind logged `Suspend key pressed short.` and `gsd-media-keys` came
+up 0.3 s later. Measured 2027-01-01 on an enhanced F45 guest: 5 of 5 asked for as soon as SSH answers
+(about 7 s after boot) were refused after some 55 s, 3 of 3 at 17 s worked. The press is raised once per
 bracket (`crates/limina-vmm/src/suspend.rs`). Raising it again when nothing has quiesced after a few
 seconds would cover it; first make sure a second press cannot land after the guest has slept and
 wake it.
+
+### A suspend refused for want of disk space blames the guest
+With 92 MB free on the Mac the suspend is rightly refused, but the message says the guest cannot
+quiesce; only the log says "No space left on device". Next: carry the save's own error to the message.
+
+### `limina stop` does not end a machine paused for a full disk
+A paused guest cannot answer the power button: `limina stop` had not returned after 60 s, where
+`--force` worked. Next: say that the machine is paused and why, and offer `--force`.
 
 ---
 
@@ -1395,7 +1443,7 @@ rutabaga resource is never freed. Only a guest kernel can collide ids, so this i
 one owner, with exported arenas filed as rutabaga resources.
 
 ### The GPU host gives up on recoverable Mach errors
-`crates/limina-gpu-host/src/mach.rs` `reply` forgets the send-once right before `mach_msg`, so a
+`crates/limina-mach/src/lib.rs` `reply` forgets the send-once right before `mach_msg`, so a
 failed send leaks it, and `server.rs` exits on any receive error, `MACH_RCV_TOO_LARGE` included,
 which ends every context of the VM. Fix: treat both as recoverable, destroying the message.
 
@@ -1623,6 +1671,13 @@ abandoned and mpv falls back to software (measured 2026-09-03, F44 enhanced gues
 unaffected, so it is libplacebo's map of venus memory, not decode. It matters because mpv is the
 easiest source of objective A/V-sync and dropped-frame numbers, which on this tier currently describe
 only software decode.
+
+### A client's picture froze after a restore, once
+`metal_transport_client_survives_snapshot_restore` in the full suite of 2027-01-01: the restore reported
+nothing lost, `vkcube` was the same process, and no pixel changed in 4 s, with an intact last frame on
+screen. 78 repeats, three guests at a time, all passed. Not known: whether the client, the compositor or
+the whole desktop stood still. The test now says so when it fails (`STUCK`): each thread's wait, the
+fences, the journal, and whether the picture moves later or after another wake. Start from that output.
 
 ---
 
@@ -1956,7 +2011,7 @@ pick a delay for the PNG encoder. After the flip: fluster verdicts and replay-co
 and the frame oracle reaching the parked path with no knob set.
 
 ### A GPU restore under suite load intermittently loses the extension rings
-A restore test fails with `gpu restore: extension rings: GPU host did not reply`
+A restore test fails with `gpu restore: extension rings: no reply came`
 (libkrun `virtio/gpu/worker.rs`, the `ext.restore_rings` arm), then `staged snapshot replay failed;
 guest session will restart`. Seen on `l2_desktop_restore_landmarks.rs`'s
 `seated_gpu_workload_survives_restore_unchanged` in four full-suite runs on different branches
@@ -1964,7 +2019,7 @@ guest session will restart`. Seen on `l2_desktop_restore_landmarks.rs`'s
 `l2_synoik_restore_landmarks.rs`'s `synoik_desktop_survives_snapshot_restore` in one (2026-11-21),
 so it belongs to the restore path, not to one test. Each time the test passed alone straight after
 (three solo passes in a row on 2026-11-02 and on 2026-11-21). The
-words are the GPU host client's timeout (`crates/limina-gpu-host/src/mach.rs`, the reply wait), and
+words are the GPU host client's timeout (`crates/limina-mach/src/lib.rs`, the reply wait), and
 every GPU-host call, restore included, shares one flat 10 s deadline (`CALL_TIMEOUT_MS`,
 `crates/limina-gpu-host/src/client.rs`). That makes a slow restore under suite load the first
 suspect, not an established cause. Open: what the rings wait on when the host does not reply,
@@ -2001,6 +2056,19 @@ answered `SSH-2.0-OpenSSH_10.2`, but `Guest::wait_for_ssh` (`net.rs`) establishe
 its 30 s, the last ssh attempt itself killed at 30 s. It passed alone straight after, three runs in a
 row. Open: whether the session stalls in the guest (sshd or PAM under load) or on netd's forward
 after the banner; the next sighting wants the guest journal and netd's log kept.
+
+### An SSH session to a guest was reset during a bulk guest write under a full suite
+Seen once (2026-12-31, `ledger_sweep.rs`, on vmnet through the netd forward): `dd` of 1536 MiB was 36 s
+in when the client got `Connection reset by peer`; it takes a few seconds on a quiet host. The guest
+powered off cleanly on request a moment later, the worker and netd logged nothing about the
+connection, and the host's log shows no memory kill. Eight reruns, five of them beside the same tests,
+did not repeat it. Open: whether the guest's sshd, the forward or vmnet dropped it; the next sighting
+wants the guest's journal kept, which the harness deletes with the disk.
+
+### `venus_desktop_pixel_verifies_through_host_capture` fails when the guest boots slowly
+The GDM greeter takes the screen from the test's client, so the capture shows the greeter. Seen once
+under a full suite and reproduced on a slowed guest with two different enhanced images (2026-12-31).
+Next: have the test stop the display manager, or wait for the greeter before it draws.
 
 ### Watch `l1_real_session_helper_bridges_clipboard_via_mock_mutter` for a second failure
 Seen once (2026-08-04): the mock log reached `CLAIMED_NAME / CREATE_SESSION / START / ENABLE_CLIPBOARD`, but

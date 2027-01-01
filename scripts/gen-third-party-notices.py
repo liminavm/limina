@@ -10,7 +10,7 @@ licence text.
 Two sources, one file:
   - assets/third-party/components.toml, hand-maintained: the bundled libraries, the
     firmware and the Rust standard library, each with the licence file it ships under.
-  - `cargo metadata`: every crate `limina`, `limina-vmm`, `limina-gpu-host` or `limina-netd` links for aarch64-apple-darwin,
+  - `cargo metadata`: every crate `limina`, `limina-vmm`, `limina-gpu-host`, `limina-netd` or `limina-encoder` links for aarch64-apple-darwin,
     and every crate the firmware (Cardea, third_party/cardea) links for aarch64-unknown-none,
     following normal dependencies only (build and dev dependencies are not shipped, and
     neither is a proc-macro crate). Workspace members are ours and left out; the forks under
@@ -44,11 +44,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPONENTS = os.path.join(REPO, "assets/third-party/components.toml")
 # The workspaces whose builds the bundle ships: directory, root packages, target.
 WORKSPACES = (
-    (REPO, ("limina", "limina-vmm", "limina-gpu-host", "limina-netd"), "aarch64-apple-darwin"),
+    (REPO, ("limina", "limina-vmm", "limina-gpu-host", "limina-netd", "limina-encoder"), "aarch64-apple-darwin"),
     (os.path.join(REPO, "third_party/cardea"), ("cardea",), "aarch64-unknown-none"),
 )
 # Bundle files that are ours, so no component claims them.
-FIRST_PARTY = {"limina", "limina-vmm", "limina-gpu-host", "limina-netd", "liblimina_sep.dylib"}
+FIRST_PARTY = {
+    "limina", "limina-vmm", "limina-gpu-host", "limina-netd", "limina-encoder", "liblimina_sep.dylib",
+}
 LICENCE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
 # For a crate with no licence file: which option of an OR expression to reproduce, and where
 # its standard text lives. MIT first — its text carries the copyright line the others lack.

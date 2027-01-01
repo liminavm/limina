@@ -2,7 +2,7 @@
 # kosmickrisp-guest — upstreaming ledger
 
 `liminavm/mesa` `metal-native-context` branch (`third_party/manifest.toml [kosmickrisp-guest]`),
-pin `b56ff11125b`, base `a3b19917907` — the `[kosmickrisp]` (`limina-kk`) pin. The series is the
+pin `5a755d07ec8`, base `a3b19917907` — the `[kosmickrisp]` (`limina-kk`) pin. The series is the
 host KosmicKrisp branch plus guest-only commits: the KosmicKrisp driver on the limina
 native-context transport (the limina bridge) inside the guest, the guest WSI, and the venus,
 virgl, zink and VA fixes the guest needs. A vendor build (`-Dlimina-vendor`) drives every
@@ -105,6 +105,10 @@ before/after table and the MR draft.
 | — | venus: don't dereference a missing bo when reporting a failed allocation | `vn_device_memory.c` |  | needed | 059715d2aa5 | none-yet | none-yet | to-decide | no | standalone | guest-enhanced (generic) | **upstream-now** | regression from upstream `78f9b71dd7c`, which moved the `memory_reports` early return into `vk_device_memory_report_emit()`: `vn_device_memory_emit_report()` now reads `mem->base_bo->res_id` for a failed import or exportable allocation, whose `base_bo` is NULL, so a refused dma-buf import segfaults `vkAllocateMemory` instead of returning `VK_ERROR_INVALID_EXTERNAL_HANDLE`. Any venus guest with a host that refuses an import hits it; on limina `refused_venus_import_leaves_the_context_alive` (`vkudmabufimport.py Venus forcealloc`) **Left the branch at the 2026-11-02 rebase:** superseded by upstream `b9174e097b1` ("venus: fix DMR on import failure"), which reports object id 0 for a failed allocation |
 | — | kk: export only the ICD's entry points | `kosmickrisp/vulkan/meson.build` |  | needed | b56ff11125b | none-yet | none-yet | to-decide | no | standalone | guest-enhanced (generic) | **upstream-now** | every other Vulkan driver links with `vulkan_icd_link_args`; without it a build that links the C++ runtime statically exports it, and C++ code loaded later binds to the driver's copy and crashes (limina issue 23). No effect on macOS, which has no version script |
 | — | virgl: write a busy plane of a composite decode target in place | `virgl_resource.c` |  | needed | b56ff11125b | none-yet | none-yet | `limina-test` `our_drivers_serve_seated_desktop` (VP9 download) | no | standalone | guest-enhanced | carry | the staging copy carries an offset into the staging buffer, so the host cannot tell which plane it is for and refuses it, which stops the context. Composite decode targets are limina's |
+| — | va: let an encoder decline constant QP and packed headers | `va/config.c`, `p_video_enums.h` |  | unchecked | — | none-yet | none-yet | by hand: ffmpeg, GStreamer, GNOME's recorder | no | standalone | guest-enhanced | carry | two new video caps, which only our virgl sets; nothing changes for a driver that does not know them |
+| — | va: do not let an encoded picture hold on to its encoder | `va/picture.c` |  | unchecked | — | none-yet | none-yet | by hand: ffmpeg, GStreamer, GNOME's recorder | no | standalone | guest-enhanced (generic) | carry | the picture's reference keeps the encoder open as long as the picture lives; it shows where a host has one encoder |
+| — | virgl: say when an encoded frame is ready and whether it failed | `virgl_video.c`, `virgl_video.h` |  | unchecked | — | none-yet | none-yet | by hand: ffmpeg, GStreamer, GNOME's recorder | no | standalone | guest-enhanced (generic) | carry | the encode fence, a feedback buffer per frame, and a failed frame reported as failed |
+| — | virgl: offer the H.264 encoder of a host that has one | `virgl_screen.c`, `virgl_hw.h` |  | unchecked | — | n/a | n/a | by hand: ffmpeg, GStreamer, GNOME's recorder | no | standalone | guest-enhanced | carry | fork-only cap bit `VIRGL_CAP_V2_VIDEO_ENCODE_H264`; needs the virglrenderer protocol upstream first |
 
 ## Send queue
 

@@ -105,7 +105,7 @@ window     = true
 gpu        = "auto"             # auto | software-2d
 resolution = "host"             # host | dynamic | WxH (display-modes.md)
 on_window_close = "suspend"     # suspend | shutdown | ask
-# hidpi, notch, edge-resistance, metal_transport
+# hidpi, notch, edge-resistance, metal_transport, video_encode
 
 [input]
 normalize_modifiers = true

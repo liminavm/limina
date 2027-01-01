@@ -614,6 +614,55 @@ the grain-applied picture into whichever surface the guest *displays*, which is 
 necessarily `target`. Real AV1 web content leans on grain, so getting this backwards would
 present as a corruption bug.
 
+## 4.6 Hardware video encode: the same protocol, an encoder in its own process
+
+`display.video_encode` in a VM's `vm.toml` (off by default; `--video-encode` on a flat run) offers
+its guest H.264 encoding, by the Mac's own encoder (`crates/limina-encoder/src/videotoolbox.rs`).
+**One set of properties is used, and none is added in passing**: a VideoToolbox session with
+`VariableBitRate` and `VBVMaxBitRate` hung the encoder hardware and then the whole Mac. Measured
+2026-12-31 on an M1 Max, macOS 27.0.1, with the set that is used: three profiles, 16x16 to
+3840x2160, 100 kbit/s to 100 Mbit/s, rates and key frames changed mid-stream, and twelve sessions in
+a row, all decoded right; 1080p held 60 frames a second for two minutes, at 9 ms a frame, 2160p took
+18 ms a frame over its 60, and a session's first frame 40 to 80 ms. `RealTime` is off: with it a
+1080p frame took 25 ms from about the 180th on, since the encoder then counts on being given the
+next frame before it is done with the last. From a guest with our drivers (same day, ffmpeg's
+`h264_vaapi`): 1080p at 113 frames a second and 2160p at 53, GNOME's screen recorder, and an encode
+suspended half way that went on after the resume with every frame there. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
+`LIMINA_REAL_ENCODER` says so, since it may take the Mac down.
+
+`LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in the
+encoder's place, for the tests; `slow:<seconds>` is one whose process takes that long to come up,
+and `none` is a Mac without an encoder. **A test that turns encoding on sets it**: unset, the guest
+gets the hardware.
+
+- **virglrs is the mechanism** (`src/vrend/video/encoder.rs`): it checks `ENCODE_BITSTREAM`, copies
+  the picture on the GPU, holds the fence, and writes the coded bytes and the feedback into the
+  guest's pages. A frame that is not encoded fails by its feedback; it never holds the desktop.
+- **`limina-encoder` is the policy, and the only process that touches an encoder.** The worker starts
+  it as it makes the guest the offer, through launchd, so that stopping the VM does not end it. A VM
+  with the setting off has no such process, and an idle one costs 2 MB. Frames wait 2 s for it to
+  come up, counted once from its start, and fail at once after that until it is there. The protocol
+  carries a size, a rate and a key-frame wish and has no field for a setting of the encoder's; the
+  settings are a closed list (`policy.rs`), and sizes, rates and session starts are held to limits.
+- **One session for the whole Mac**, by a lock the process holds (`lock.rs`).
+- **A hung session is never closed.** Anything asked of the encoder has 3 s. Past that the process
+  parks: it fails what is asked, keeps the session and the lock, and ignores its worker's end and
+  every signal but `SIGKILL`. **Do not kill a parked `limina-encoder`**: that closes the session,
+  which is what comes before a panic. Restart the Mac. The lock file says which process it is.
+- **One restart per VM run**, and only after the process ended by itself with nothing overdue.
+- **A suspended guest keeps the offer it had.** With the setting off by the resume, or no encoder
+  there any more, the offer stands and every frame fails. The resume record goes by what the worker
+  offered (`video offered` on the state link), not by the setting.
+
+In the guest it is VA-API, from limina's vendor drivers only: `VIDEO_ENCODE_H264` is a bit of
+virglrs's own, and a distro's Mesa does not read it. virgl then offers `EncSlice` for H.264
+constrained baseline, main and high with what is served and no more: NV12, 16x16 to 3840x2160, one
+slice, I and P frames, CBR and VBR. Constant QP is refused, and so are packed headers, since the
+encoder writes its own parameter sets; a program that wants those before the first frame, as ffmpeg
+does for Matroska, has to write another container. A failed frame is an error from `vaMapBuffer`.
+`crates/limina-test/tests/l1_video_encode.rs`, and `l2_video_encode_restore.rs` across a suspend,
+send the raw commands and need no driver.
+
 ## 5. Host GPU-memory budget
 
 Host memory allocated on the guest's behalf is invisible to the guest, so a guest-side leak ends
