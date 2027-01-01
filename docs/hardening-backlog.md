@@ -100,6 +100,17 @@ the guest re-modesets. Polish: pre-size the window and layer to the panel before
 curtain the layer until the transition settles and the guest's mode matches (`window/windows.rs`
 restyle and refit).
 
+### A display that blinks as the Mac wakes comes back with its window out of fullscreen
+Next after the video-encoding work. Seen once on a two-display Mac (2027-01-01, macOS 27.2.1): on wake,
+still locked, the external display was gone for under a second. limina closed its fullscreen window,
+opened a new one when the display returned and asked for fullscreen; AppKit ended that change about
+20 ms after it began with no Space ("Finished full screen transition, tileSpaceID=0"), and the window
+stayed titled on the desktop. `GuestWindows::apply` sets `covering` before `restyle` asks, asks once,
+and nothing reads back whether the window got there (`window/windows.rs`). Unknown: whether the lock or
+the display's return made AppKit refuse. Owed, test first: confirm the entry and ask again once the Mac
+is unlocked and the displays have settled, without undoing a user who took the window out themselves;
+and wait a moment before a missing display closes its window.
+
 ### A guest reboot drops a fullscreen secondary
 During the firmware phase the pool collapses to slot 0 (`DisplayTable::wanted` /
 `reset_to_firmware`), so the table dismisses the other slots, and nothing mirrors the console onto
