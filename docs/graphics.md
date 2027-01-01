@@ -625,7 +625,9 @@ its guest H.264 encoding, by the Mac's own encoder (`crates/limina-encoder/src/v
 a row, all decoded right; 1080p held 60 frames a second for two minutes, at 9 ms a frame, 2160p took
 18 ms a frame over its 60, and a session's first frame 40 to 80 ms. `RealTime` is off: with it a
 1080p frame took 25 ms from about the 180th on, since the encoder then counts on being given the
-next frame before it is done with the last. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
+next frame before it is done with the last. From a guest with our drivers (same day, ffmpeg's
+`h264_vaapi`): 1080p at 113 frames a second and 2160p at 53, GNOME's screen recorder, and an encode
+suspended half way that went on after the resume with every frame there. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
 `LIMINA_REAL_ENCODER` says so, since it may take the Mac down.
 
 `LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in the
