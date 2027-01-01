@@ -652,9 +652,14 @@ gets the hardware.
   there any more, the offer stands and every frame fails. The resume record goes by what the worker
   offered (`video offered` on the state link), not by the setting.
 
-`VIDEO_ENCODE_H264` is a bit of virglrs's own that no guest Mesa reads, so only the raw commands of
-`crates/limina-test/tests/l1_video_encode.rs`, and of `l2_video_encode_restore.rs` across a suspend,
-reach any of this from a guest.
+In the guest it is VA-API, from limina's vendor drivers only: `VIDEO_ENCODE_H264` is a bit of
+virglrs's own, and a distro's Mesa does not read it. virgl then offers `EncSlice` for H.264
+constrained baseline, main and high with what is served and no more: NV12, 16x16 to 3840x2160, one
+slice, I and P frames, CBR and VBR. Constant QP is refused, and so are packed headers, since the
+encoder writes its own parameter sets; a program that wants those before the first frame, as ffmpeg
+does for Matroska, has to write another container. A failed frame is an error from `vaMapBuffer`.
+`crates/limina-test/tests/l1_video_encode.rs`, and `l2_video_encode_restore.rs` across a suspend,
+send the raw commands and need no driver.
 
 ## 5. Host GPU-memory budget
 
