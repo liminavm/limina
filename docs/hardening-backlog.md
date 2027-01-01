@@ -222,6 +222,14 @@ came: the cursor stood 36 px short for 7 s, until something else redrew the scre
 own pointer was where we had sent it (measured 2026-12-31, enhanced F45 image). Next: find whether the
 guest skipped the plane update or was waiting for a vblank of the display that had just joined.
 
+### The guest can take seconds to act on a pointer position sent as a display joins
+Seen once in 72 fullscreen entries on two displays (2026-12-31, enhanced F45, gnome-shell paused for 2 s
+so that it rearranged late). limina put the pointer back as the new arrangement was reported and logged
+it; the guest's cursor stayed 1891 px away for 6 s, then went to the right place. 26 more late entries,
+most from the same spot, did not repeat it. It moved within a second of display 0 getting its host
+vblank grid back, which may be chance. Open: whether the guest had the event and did not draw, or got it
+late; the next sighting wants the guest's evdev and gnome-shell's frame clock beside limina's log.
+
 ### `limina input type` outruns the guest
 Text sent with `limina input type` arrives with characters missing. Next: pace the keystrokes, with
 an L2 check that types a long line and reads it back.
@@ -307,6 +315,8 @@ in `view::list_row` when the columns change.
 - A Suspend the guest refuses leaves the VM window at its waiting state for about 55 s, then back at
   Running with no message.
 - The sidebar tooltip of a running machine keeps an old running time.
+- Escape pressed about 0.2 s after a machine's details open is ignored now and then (once in 16 tries).
+- The tooltip of a cut-off line sometimes does not appear (three misses in a row, then 14 of 14).
 
 ### Control center: two small drawing faults
 - In dark mode the state dot of a selected, stopped machine in the sidebar cannot be seen.
