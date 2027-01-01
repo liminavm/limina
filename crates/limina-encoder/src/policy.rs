@@ -34,7 +34,7 @@ pub const DEADLINE: Duration = Duration::from_secs(3);
 /// hung the encoder.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Setting {
-    /// H.264, an average bitrate, real time, no frame reordering.
+    /// H.264, an average bitrate, no frame reordering, and not in the encoder's "real time".
     H264AverageBitrate,
 }
 

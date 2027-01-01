@@ -236,7 +236,9 @@ impl Encoder {
                 Profile::Main => kVTProfileLevel_H264_Main_AutoLevel,
                 Profile::High => kVTProfileLevel_H264_High_AutoLevel,
             };
-            encoder.set(kVTCompressionPropertyKey_RealTime, yes())?;
+            // In real time the encoder slows down after some 180 frames, to 25 ms for one of 1080p:
+            // it counts on being given the next before it is done with the last, and here it is not.
+            encoder.set(kVTCompressionPropertyKey_RealTime, no())?;
             encoder.set(kVTCompressionPropertyKey_AllowFrameReordering, no())?;
             // Key frames come when the guest asks for one.
             let never = CFNumber::new_i32(1 << 30);

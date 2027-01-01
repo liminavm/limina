@@ -622,8 +622,10 @@ its guest H.264 encoding, by the Mac's own encoder (`crates/limina-encoder/src/v
 `VariableBitRate` and `VBVMaxBitRate` hung the encoder hardware and then the whole Mac. Measured
 2026-12-31 on an M1 Max, macOS 27.0.1, with the set that is used: three profiles, 176x144 to
 3840x2160, 100 kbit/s to 100 Mbit/s, rates and key frames changed mid-stream, and twelve sessions in
-a row, all decoded right; a frame takes about 11 ms at 1080p and 19 ms at 2160p, a session's first
-40 to 80 ms. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
+a row, all decoded right; 1080p held 60 frames a second for two minutes, at 9 ms a frame, 2160p took
+18 ms a frame over its 60, and a session's first frame 40 to 80 ms. `RealTime` is off: with it a
+1080p frame took 25 ms from about the 180th on, since the encoder then counts on being given the
+next frame before it is done with the last. `crates/limina-encoder/tests/real.rs` repeats it, and runs only where
 `LIMINA_REAL_ENCODER` says so, since it may take the Mac down.
 
 `LIMINA_VIDEO_ENCODE_FAKE=<succeed|fail|overflow|crash|hang>[:<first frame>]` puts a fake in the
