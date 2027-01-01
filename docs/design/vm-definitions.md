@@ -62,6 +62,7 @@ created = "2026-07-01T12:00:00Z"
 [hardware]
 cpus    = 4
 memory  = "8G"                  # the maximum; managed VMs boot dynamic with a 1 GiB floor
+                                # a bare number is MiB; less than 256 is refused
 reclaim = "moderate"            # disabled|light|moderate|aggressive
 # cpu_reclaim, battery, snd, snd_short_steps, mic, usb, fingerprint, fido, tpm, input,
 # balloon_deflate_on_oom, ipa_granule, nested_virt
@@ -96,6 +97,8 @@ ro   = false
 [boot]
 # firmware = "…"                # unset: a windowed start uses the bundled one; headless needs it
 # logo = "logo.bmp"
+# order = ["/isos/installer.iso", "disks/root.raw"]   # the drives in the order to start them,
+                               # by path; absent = the disks as listed, then the CD-ROMs
 
 [display]
 window     = true

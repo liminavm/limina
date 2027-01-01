@@ -85,7 +85,7 @@ impl Line {
 
     /// The value to send to land on `pixel`; `None` for a degenerate line.
     pub(crate) fn unit(&self, pixel: f64) -> Option<f64> {
-        (self.a.abs() > f64::EPSILON).then(|| (pixel - self.b) / self.a)
+        (self.a.abs() > f64::EPSILON).then_some((pixel - self.b) / self.a)
     }
 }
 

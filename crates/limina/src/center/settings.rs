@@ -5,14 +5,18 @@
 //! the [`Form`] the controls read into, and [`Form::apply`], which turns it into the `vm.toml`
 //! that Save writes. Kept free of AppKit so the round trip is unit-tested.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::Context;
 
 use crate::balloon_policy::ReclaimMode;
 use crate::uplinks::Uplink;
 use crate::vcpu_policy::CpuReclaim;
+use crate::vmlib::bundle::VmBundle;
+use crate::vmlib::disk_image::{self, Kind};
 use crate::vmlib::schema::{
-    self, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine, NetMode, NetworkEntry,
-    NotchPolicy, VmConfig,
+    self, DiskEntry, DiskFormat, DisplayResolution, EdgeHold, GpuMode, IpaGranule, Machine,
+    NetMode, NetworkEntry, NotchPolicy, VmConfig,
 };
 
 /// Every value the Settings window lets someone change, as the controls hold it.
@@ -41,6 +45,52 @@ pub struct Form {
     /// Seconds, as [`EdgeHold::seconds`] gives them.
     pub edge_hold: f64,
     pub metal: bool,
+    /// The CD-ROM images, as `vm.toml` writes them (relative = inside the bundle).
+    pub cdroms: Vec<PathBuf>,
+    /// Each disk's size as typed, by its place in `vm.toml`; empty leaves every disk as it is.
+    /// What differs from [`DiskView::size_text`] is a disk to grow ([`Form::grows`]).
+    pub disk_sizes: Vec<String>,
+    /// Which of the VM's disks Save takes out of `vm.toml`, by place; empty keeps them all. The
+    /// image itself is left where it is.
+    pub detached: Vec<bool>,
+    /// Disks Save adds after the VM's own.
+    pub added: Vec<NewDisk>,
+    /// The order the VM tries its drives in at start: each one's path as `vm.toml` writes it
+    /// ([`crate::vmlib::start_order`]). A drive left out follows those named, so empty is the
+    /// usual order, in which a disk added here still comes before the CD-ROMs.
+    pub order: Vec<PathBuf>,
+}
+
+/// A disk the Disks section attaches.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NewDisk {
+    /// An image that is already there, attached as it is: `path` as chosen (absolute).
+    Existing {
+        path: PathBuf,
+        format: Option<DiskFormat>,
+    },
+    /// A blank raw image Save makes inside the bundle; `path` as `vm.toml` writes it.
+    Blank { path: PathBuf, size: u64 },
+}
+
+impl NewDisk {
+    pub fn path(&self) -> &Path {
+        match self {
+            NewDisk::Existing { path, .. } | NewDisk::Blank { path, .. } => path,
+        }
+    }
+
+    /// Its `[[disk]]` entry.
+    pub fn entry(&self) -> DiskEntry {
+        DiskEntry {
+            path: self.path().to_path_buf(),
+            ro: false,
+            format: match self {
+                NewDisk::Existing { format, .. } => *format,
+                NewDisk::Blank { .. } => None,
+            },
+        }
+    }
 }
 
 /// What this Mac and the VM's state allow, which decides whether a control's value is written
@@ -103,7 +153,74 @@ impl Form {
             notch: cfg.display.notch,
             edge_hold: cfg.display.edge_resistance,
             metal: cfg.display.metal_transport,
+            cdroms: cfg.cdroms.iter().map(|c| c.path.clone()).collect(),
+            disk_sizes: Vec::new(),
+            detached: Vec::new(),
+            added: Vec::new(),
+            order: cfg.boot.order.clone(),
         }
+    }
+
+    fn is_detached(&self, i: usize) -> bool {
+        self.detached.get(i).copied().unwrap_or(false)
+    }
+
+    /// The blank disks Save makes before it writes `vm.toml`, where they go on this Mac and their
+    /// size. None for a suspended VM, which keeps the disks it was saved with.
+    pub fn creations(&self, bundle: &VmBundle, caps: Caps) -> Vec<(PathBuf, u64)> {
+        if caps.suspended {
+            return Vec::new();
+        }
+        self.added
+            .iter()
+            .filter_map(|d| match d {
+                NewDisk::Blank { path, size } => Some((bundle.resolve_path(path), *size)),
+                NewDisk::Existing { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The disks Save grows, and to what: every size changed from what `disks` (the VM's disks
+    /// as the window opened, in order) showed. Refuses a size that is not one, one smaller than
+    /// the disk, and a disk that cannot grow. A suspended VM's disks are left as they are: its
+    /// session would no longer resume onto them.
+    pub fn grows(&self, disks: &[DiskView], caps: Caps) -> anyhow::Result<Vec<(PathBuf, u64)>> {
+        let mut out = Vec::new();
+        if caps.suspended {
+            return Ok(out);
+        }
+        for (i, (typed, disk)) in self.disk_sizes.iter().zip(disks).enumerate() {
+            if self.is_detached(i) {
+                continue;
+            }
+            let shown = disk.size_text();
+            if typed.trim() == shown.trim() {
+                continue;
+            }
+            let name = &disk.shown;
+            let Some(image) = disk.image else {
+                anyhow::bail!("{name} is not there, so it cannot be grown.");
+            };
+            if let Err(why) = disk.growable() {
+                anyhow::bail!("{name} cannot be grown: {why}.");
+            }
+            let want = disk_image::parse_size(typed).map_err(|_| {
+                anyhow::anyhow!(
+                    "Size of {name}: {:?} is not a size. Use \"64G\", \"64GiB\" or \"1T\".",
+                    typed.trim()
+                )
+            })?;
+            let want = disk_image::round_up_mib(want);
+            anyhow::ensure!(
+                want >= image.len,
+                "Size of {name}: a disk can only be made bigger, and it is {} now.",
+                disk_image::size_text(image.len)
+            );
+            if want > image.len {
+                out.push((disk.path.clone(), want));
+            }
+        }
+        Ok(out)
     }
 
     /// `base` with this form's values, checked the way the CLI checks them. A setting this Mac
@@ -113,12 +230,14 @@ impl Form {
     pub fn apply(&self, base: &VmConfig, caps: Caps) -> anyhow::Result<VmConfig> {
         let mut cfg = base.clone();
         anyhow::ensure!(self.cpus > 0, "A VM needs at least one virtual CPU.");
-        let memory = schema::Memory::parse(&self.memory).with_context(|| {
+        crate::parse_size_mib(&self.memory).with_context(|| {
             format!(
                 "Memory: {:?} is not a size. Use \"8G\", \"8GiB\" or a number of MiB.",
                 self.memory.trim()
             )
         })?;
+        let memory =
+            schema::Memory::parse(&self.memory).map_err(|e| anyhow::anyhow!("Memory: {e}"))?;
         let ssh_port: u16 = self.ssh_port.trim().parse().map_err(|_| {
             anyhow::anyhow!(
                 "SSH port: {:?} is not a port. Use a number up to 65535, or 0 for automatic.",
@@ -155,6 +274,24 @@ impl Form {
         cfg.display.resolution = self.resolution;
         cfg.display.notch = self.notch;
         cfg.display.edge_resistance = self.edge_hold;
+        cfg.cdroms = self
+            .cdroms
+            .iter()
+            .map(|path| schema::CdromEntry { path: path.clone() })
+            .collect();
+        anyhow::ensure!(
+            !self.is_detached(0),
+            "The first disk is the one the VM starts from, so it cannot be detached."
+        );
+        cfg.disks = base
+            .disks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.is_detached(*i))
+            .map(|(_, d)| d.clone())
+            .chain(self.added.iter().map(NewDisk::entry))
+            .collect();
+        crate::vmlib::start_order::set(&mut cfg, &self.order);
         apply_nic(&mut cfg, self.nic.clone(), ssh_port);
         if caps.suspended {
             return crate::vmlib::rules::keep(base, &cfg);
@@ -167,6 +304,236 @@ impl Form {
 /// the same `vm.toml` are the same.
 pub fn fingerprint(cfg: &VmConfig) -> String {
     toml::to_string(cfg).unwrap_or_default()
+}
+
+/// One of the VM's disks as the Disks section shows it.
+#[derive(Debug, Clone)]
+pub struct DiskView {
+    /// Where it is on this Mac.
+    pub path: PathBuf,
+    /// As `vm.toml` names it.
+    pub shown: String,
+    /// Its path as `vm.toml` writes it, which is what the start order knows it by.
+    pub entry: PathBuf,
+    pub ro: bool,
+    /// `None` when it is not there (or cannot be read).
+    pub image: Option<disk_image::Image>,
+}
+
+impl DiskView {
+    /// The VM's disks, in `vm.toml` order.
+    pub fn of(bundle: &VmBundle, cfg: &VmConfig) -> Vec<DiskView> {
+        cfg.disks
+            .iter()
+            .map(|d| {
+                let path = bundle.resolve_path(&d.path);
+                DiskView {
+                    image: disk_image::inspect(&path, d.format).ok(),
+                    shown: d.path.display().to_string(),
+                    entry: d.path.clone(),
+                    ro: d.ro,
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    /// What its size field opens with.
+    pub fn size_text(&self) -> String {
+        match self.image {
+            Some(i) if i.kind != Kind::Device => disk_image::size_text(i.len),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether Save can grow it, or why not.
+    pub fn growable(&self) -> Result<(), &'static str> {
+        match self.image {
+            None => Err("it is not there"),
+            Some(i) if i.kind == Kind::Qcow2 => Err("a qcow2 image records its size in itself"),
+            Some(i) if i.kind == Kind::Device => Err("it is a device, whose size is its own"),
+            Some(_) if self.ro => Err("it is attached read-only"),
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+/// Where a new blank disk goes in the bundle, as `vm.toml` writes it: `disks/data.raw`, then
+/// `disks/data-2.raw` and up, past any file already there and any image in `taken`. `taken` is
+/// every image the VM will have attached, written either way (inside the bundle or as it is on
+/// this Mac): a disk the definition names is taken even while its file is missing.
+pub fn blank_disk_path(bundle: &VmBundle, taken: &[PathBuf]) -> PathBuf {
+    let key = |p: &Path| crate::vmlib::preflight::canonical_key(&bundle.resolve_path(p));
+    let taken: Vec<PathBuf> = taken.iter().map(|p| key(p)).collect();
+    (1..)
+        .map(|n| match n {
+            1 => PathBuf::from("disks/data.raw"),
+            n => PathBuf::from(format!("disks/data-{n}.raw")),
+        })
+        .find(|p| !taken.contains(&key(p)) && !bundle.resolve_path(p).exists())
+        .expect("an unbounded range has a free name")
+}
+
+/// The first image `cfg` attaches more than once, across its disks and CD-ROMs, compared as the
+/// start path compares them (`build_disk_args`): as they are on this Mac, links followed. A VM
+/// with one refuses to start, so Save refuses to write it.
+pub fn attached_twice(bundle: &VmBundle, cfg: &VmConfig) -> Option<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    cfg.disks
+        .iter()
+        .map(|d| &d.path)
+        .chain(cfg.cdroms.iter().map(|c| &c.path))
+        .find(|p| {
+            !seen.insert(crate::vmlib::preflight::canonical_key(
+                &bundle.resolve_path(p),
+            ))
+        })
+        .cloned()
+}
+
+/// Refuse `cfg` when it attaches an image twice. One that `opened` (the definition as it was
+/// read) already attached twice is let through: that is someone's own `vm.toml`, and refusing
+/// would hold up every other setting.
+pub fn attached_once(bundle: &VmBundle, opened: &VmConfig, cfg: &VmConfig) -> anyhow::Result<()> {
+    match attached_twice(bundle, cfg) {
+        Some(path) if attached_twice(bundle, opened).is_none() => anyhow::bail!(
+            "{} is attached more than once, as a disk or a CD-ROM. A VM does not start with one \
+             image attached twice: remove one of them.",
+            path.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse `path` when it is one of `attached` (every image the VM will have, as they are on this
+/// Mac), links followed.
+fn not_attached(path: &Path, attached: &[PathBuf]) -> anyhow::Result<()> {
+    let key = crate::vmlib::preflight::canonical_key(path);
+    anyhow::ensure!(
+        !attached
+            .iter()
+            .any(|a| crate::vmlib::preflight::canonical_key(a) == key),
+        "{} is already attached to this VM.",
+        path.display()
+    );
+    Ok(())
+}
+
+/// `path`, chosen as a CD-ROM's image: refused when the VM already has it attached, as a disk or
+/// in another drive.
+pub fn cdrom_choice(path: &Path, attached: &[PathBuf]) -> anyhow::Result<()> {
+    not_attached(path, attached)
+}
+
+/// What a Save that grows disks came to. Growing cannot be undone, so each failure says what
+/// was grown before it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GrowSave {
+    Done,
+    /// A disk did not grow. The ones before it did; nothing else was written.
+    GrowFailed {
+        grown: Vec<PathBuf>,
+        error: String,
+    },
+    /// Every disk grew, and then the definition could not be written.
+    WriteFailed {
+        grown: Vec<PathBuf>,
+        error: String,
+    },
+}
+
+impl GrowSave {
+    /// What to tell the user, or `None` when it all went through.
+    pub fn problem(&self) -> Option<String> {
+        let names = |grown: &[PathBuf]| {
+            grown
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            GrowSave::Done => None,
+            GrowSave::GrowFailed { grown, error } if grown.is_empty() => Some(format!(
+                "{error}\n\nNothing was changed: no disk was grown and no setting was saved."
+            )),
+            GrowSave::GrowFailed { grown, error } => Some(format!(
+                "{error}\n\nAlready grown, which cannot be undone: {}. No other disk was grown \
+                 and no setting was saved.",
+                names(grown)
+            )),
+            GrowSave::WriteFailed { grown, error } => Some(format!(
+                "The disks were grown ({}), which cannot be undone, but the settings could not \
+                 be saved: {error}",
+                names(grown)
+            )),
+        }
+    }
+}
+
+/// Grow `grows` in order, stopping at the first that fails, and only then `write` the
+/// definition. So a disk that cannot grow leaves the definition as it was, and nothing is
+/// written that the disks do not match.
+pub fn grow_then_write(
+    grows: &[(PathBuf, u64)],
+    mut grow: impl FnMut(&Path, u64) -> anyhow::Result<()>,
+    write: impl FnOnce() -> anyhow::Result<()>,
+) -> GrowSave {
+    let mut grown = Vec::new();
+    for (path, to) in grows {
+        if let Err(e) = grow(path, *to) {
+            return GrowSave::GrowFailed {
+                grown,
+                error: format!("{e:#}"),
+            };
+        }
+        grown.push(path.clone());
+    }
+    match write() {
+        Ok(()) => GrowSave::Done,
+        Err(e) => GrowSave::WriteFailed {
+            grown,
+            error: format!("{e:#}"),
+        },
+    }
+}
+
+/// `path`, chosen to attach, as a [`NewDisk`]: refused when it is not an image this VM can use,
+/// when it is already attached (`attached`, as they are on this Mac), or when it is a qcow2 image
+/// that names another file.
+///
+/// Nothing attached here is vouched for as qcow2 (`format` stays unset). An image's first bytes
+/// are not the user's word for what it is: a guest can write a qcow2 header on its own raw disk,
+/// and `format = "qcow2"` is what lets the worker open the files a header names. Unvouched, a
+/// qcow2 image that names nothing still opens as one, by those bytes; one that names a file is
+/// refused here as it is at start, and takes the same deliberate line in `vm.toml`.
+pub fn existing_disk(path: &Path, attached: &[PathBuf]) -> anyhow::Result<NewDisk> {
+    crate::vmlib::preflight::validate_disk_path(path)
+        .map_err(|e| anyhow::anyhow!("{e:#}").context("This image cannot be attached"))?;
+    not_attached(path, attached)?;
+    if let Some(named) = crate::vmlib::approval::named_file(path) {
+        anyhow::bail!(
+            "{} is a qcow2 image that needs another file, {named}. Limina opens such a file only \
+             when you say the image is yours: add it to vm.toml as a [[disk]] with format = \
+             \"qcow2\". Don't if it was ever a guest's raw disk, because the guest may have \
+             written that name.",
+            path.display()
+        );
+    }
+    Ok(NewDisk::Existing {
+        path: path.to_path_buf(),
+        format: None,
+    })
+}
+
+/// What a CD-ROM's image is, for the line beside it: `None` when it is there.
+pub fn cdrom_problem(bundle: &VmBundle, path: &Path) -> Option<&'static str> {
+    match std::fs::metadata(bundle.resolve_path(path)) {
+        Ok(m) if m.is_file() => None,
+        Ok(_) => Some("Not a file"),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some("Not readable"),
+        Err(_) => Some("Not found"),
+    }
 }
 
 /// The Mac's logical CPUs, the most vCPUs the popup offers (more is legal but only slower).
@@ -889,6 +1256,14 @@ mod tests {
             })
             .starts_with("Memory:")
         );
+        let little = err(Form {
+            memory: "4".into(),
+            ..base.clone()
+        });
+        assert!(
+            little.starts_with("Memory:") && little.contains("too little"),
+            "{little}"
+        );
         assert!(
             err(Form {
                 ssh_port: "70000".into(),
@@ -897,6 +1272,425 @@ mod tests {
             .starts_with("SSH port:")
         );
         assert!(err(Form { cpus: 0, ..base }).contains("virtual CPU"));
+    }
+
+    #[test]
+    fn cdroms_attach_detach_and_are_replaced() {
+        let cfg = created("Cdroms");
+        assert!(cfg.cdroms.is_empty());
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.cdroms.push("/isos/debian.iso".into());
+        let attached = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(attached.cdroms.len(), 1);
+        assert_eq!(attached.cdroms[0].path, PathBuf::from("/isos/debian.iso"));
+
+        let mut form = Form::from_config(&attached, &nic_choices(None, &[]));
+        assert_eq!(form.cdroms, [PathBuf::from("/isos/debian.iso")]);
+        form.cdroms[0] = "/isos/fedora.iso".into();
+        let replaced = form.apply(&attached, BOTH[0]).unwrap();
+        assert_eq!(replaced.cdroms[0].path, PathBuf::from("/isos/fedora.iso"));
+
+        form.cdroms.clear();
+        let ejected = form.apply(&attached, BOTH[0]).unwrap();
+        assert!(ejected.cdroms.is_empty());
+        assert_eq!(
+            fingerprint(&ejected),
+            fingerprint(&cfg),
+            "nothing is left behind"
+        );
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_its_cdroms() {
+        // The session was saved with the CD-ROM drives it had; the worker refuses another set.
+        let mut cfg = created("Suspended CD");
+        cfg.cdroms = vec![schema::CdromEntry {
+            path: "/isos/debian.iso".into(),
+        }];
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.cdroms.clear();
+        assert_eq!(form.apply(&cfg, suspended).unwrap().cdroms.len(), 1);
+        form.cdroms = vec!["/isos/other.iso".into()];
+        assert_eq!(
+            form.apply(&cfg, suspended).unwrap().cdroms[0].path,
+            PathBuf::from("/isos/debian.iso")
+        );
+    }
+
+    fn with_disks(name: &str, paths: &[&str]) -> VmConfig {
+        let mut cfg = created(name);
+        cfg.disks = paths
+            .iter()
+            .map(|p| DiskEntry {
+                path: p.into(),
+                ro: false,
+                format: None,
+            })
+            .collect();
+        cfg
+    }
+
+    fn paths(cfg: &VmConfig) -> Vec<String> {
+        cfg.disks
+            .iter()
+            .map(|d| d.path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn disks_are_attached_after_the_vms_own_and_detached_by_place() {
+        let cfg = with_disks("Attach", &["disks/root.raw", "/data/old.raw"]);
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.added = vec![
+            NewDisk::Existing {
+                path: "/images/base.qcow2".into(),
+                format: Some(DiskFormat::Qcow2),
+            },
+            NewDisk::Blank {
+                path: "disks/data.raw".into(),
+                size: 32 << 30,
+            },
+        ];
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        assert_eq!(
+            paths(&saved),
+            [
+                "disks/root.raw",
+                "/data/old.raw",
+                "/images/base.qcow2",
+                "disks/data.raw"
+            ]
+        );
+        assert_eq!(saved.disks[2].format, Some(DiskFormat::Qcow2));
+        assert_eq!(saved.disks[3].format, None);
+        assert!(!saved.disks[3].ro);
+
+        form.added.clear();
+        form.detached = vec![false, true];
+        assert_eq!(
+            paths(&form.apply(&cfg, BOTH[0]).unwrap()),
+            ["disks/root.raw"]
+        );
+        form.detached = vec![true, false];
+        let err = format!("{:#}", form.apply(&cfg, BOTH[0]).unwrap_err());
+        assert!(err.contains("first disk"), "{err}");
+    }
+
+    #[test]
+    fn a_suspended_vm_keeps_its_disks_and_makes_none() {
+        // A session resumes onto the disks it was saved with: another count makes it refuse.
+        let cfg = with_disks("Suspended disks", &["disks/root.raw", "/data/old.raw"]);
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.detached = vec![false, true];
+        form.added = vec![NewDisk::Blank {
+            path: "disks/data.raw".into(),
+            size: 1 << 30,
+        }];
+        let saved = form.apply(&cfg, suspended).unwrap();
+        assert_eq!(paths(&saved), ["disks/root.raw", "/data/old.raw"]);
+        let bundle = VmBundle::new("/lib/Suspended.liminavm");
+        assert!(form.creations(&bundle, suspended).is_empty());
+        assert_eq!(
+            form.creations(&bundle, BOTH[0]),
+            [(
+                PathBuf::from("/lib/Suspended.liminavm/disks/data.raw"),
+                1 << 30
+            )]
+        );
+    }
+
+    #[test]
+    fn a_detached_disk_is_not_grown() {
+        let cfg = created("Detach grow");
+        let disks = [
+            disk("root.raw", Kind::Raw, 50 << 30, false),
+            disk("data.raw", Kind::Raw, 8 << 30, false),
+        ];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.disk_sizes = vec!["50G".into(), "lots".into()];
+        form.detached = vec![false, true];
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_disk_gets_a_name_nothing_else_has() {
+        let lib = std::env::temp_dir().join(format!("limina-blank-name-{}", std::process::id()));
+        let bundle = VmBundle::new(lib.join("Names.liminavm"));
+        std::fs::create_dir_all(bundle.path.join("disks")).unwrap();
+        assert_eq!(
+            blank_disk_path(&bundle, &[]),
+            PathBuf::from("disks/data.raw")
+        );
+        std::fs::write(bundle.path.join("disks/data.raw"), b"").unwrap();
+        assert_eq!(
+            blank_disk_path(&bundle, &[]),
+            PathBuf::from("disks/data-2.raw")
+        );
+        assert_eq!(
+            blank_disk_path(&bundle, &["disks/data-2.raw".into()]),
+            PathBuf::from("disks/data-3.raw")
+        );
+        // A disk the definition already names is taken even while its file is missing, and
+        // however the caller spells it.
+        assert_eq!(
+            blank_disk_path(
+                &bundle,
+                &[bundle.resolve_path(Path::new("disks/data-2.raw"))]
+            ),
+            PathBuf::from("disks/data-3.raw")
+        );
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn an_image_is_attached_once_and_as_what_it_is() {
+        let dir = std::env::temp_dir().join(format!("limina-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("data.raw");
+        std::fs::File::create(&raw)
+            .unwrap()
+            .set_len(8 << 20)
+            .unwrap();
+        let qcow = dir.join("base.qcow2");
+        let mut bytes = vec![0u8; 4096];
+        bytes[..4].copy_from_slice(b"QFI\xfb");
+        std::fs::write(&qcow, &bytes).unwrap();
+
+        assert_eq!(
+            existing_disk(&raw, &[]).unwrap(),
+            NewDisk::Existing {
+                path: raw.clone(),
+                format: None
+            }
+        );
+        // Its first bytes are no word for what it is: a guest can write them on a raw disk. So
+        // nothing chosen here is vouched for as qcow2, which is what lets an image make the
+        // worker open the files its header names.
+        assert_eq!(existing_disk(&qcow, &[]).unwrap().entry().format, None);
+        // One that names a file is not attached at all from here.
+        let naming = dir.join("naming.qcow2");
+        let name = b"/Users/someone/.ssh/id_ed25519";
+        let mut bytes = vec![0u8; 4096];
+        bytes[..4].copy_from_slice(b"QFI\xfb");
+        bytes[4..8].copy_from_slice(&2u32.to_be_bytes());
+        bytes[8..16].copy_from_slice(&1024u64.to_be_bytes());
+        bytes[16..20].copy_from_slice(&(name.len() as u32).to_be_bytes());
+        bytes[1024..1024 + name.len()].copy_from_slice(name);
+        std::fs::write(&naming, &bytes).unwrap();
+        let refused = format!("{:#}", existing_disk(&naming, &[]).unwrap_err());
+        assert!(refused.contains("id_ed25519"), "{refused}");
+        let twice = format!(
+            "{:#}",
+            existing_disk(&raw, std::slice::from_ref(&raw)).unwrap_err()
+        );
+        assert!(twice.contains("already attached"), "{twice}");
+        assert!(existing_disk(&dir.join("gone.raw"), &[]).is_err());
+        assert!(
+            existing_disk(&dir, &[]).is_err(),
+            "a folder is not an image"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_definition_that_attaches_an_image_twice_is_not_saved() {
+        let lib = std::env::temp_dir().join(format!("limina-twice-{}", std::process::id()));
+        let bundle = VmBundle::new(lib.join("Twice.liminavm"));
+        std::fs::create_dir_all(bundle.path.join("disks")).unwrap();
+        let root = bundle.path.join("disks/root.raw");
+        std::fs::write(&root, b"").unwrap();
+        let iso = lib.join("install.iso");
+        std::fs::write(&iso, b"").unwrap();
+        let entry = |path: &str| schema::DiskEntry {
+            path: path.into(),
+            ro: false,
+            format: None,
+        };
+        let mut opened = created("Twice");
+        opened.disks = vec![entry("disks/root.raw")];
+        assert_eq!(attached_twice(&bundle, &opened), None);
+
+        // One image in two drives.
+        let mut cfg = opened.clone();
+        cfg.cdroms = vec![
+            schema::CdromEntry { path: iso.clone() },
+            schema::CdromEntry { path: iso.clone() },
+        ];
+        assert_eq!(attached_twice(&bundle, &cfg), Some(iso.clone()));
+        // A disk that is also a CD-ROM, one named inside the bundle and one as it is on this Mac.
+        let mut cfg = opened.clone();
+        cfg.cdroms = vec![schema::CdromEntry { path: root.clone() }];
+        assert_eq!(attached_twice(&bundle, &cfg), Some(root.clone()));
+        let refused = format!("{:#}", attached_once(&bundle, &opened, &cfg).unwrap_err());
+        assert!(refused.contains("more than once"), "{refused}");
+        assert!(!refused.contains("  "), "a run of spaces in {refused:?}");
+        // The same disk twice, one of them missing: the start path refuses that too.
+        let mut cfg = opened.clone();
+        cfg.disks = vec![
+            entry("disks/root.raw"),
+            entry("disks/gone.raw"),
+            entry("disks/gone.raw"),
+        ];
+        assert_eq!(
+            attached_twice(&bundle, &cfg),
+            Some(PathBuf::from("disks/gone.raw"))
+        );
+        // A definition that came that way is someone's own: its other settings still save.
+        assert!(attached_once(&bundle, &cfg, &cfg).is_ok());
+        assert!(attached_once(&bundle, &opened, &opened).is_ok());
+        std::fs::remove_dir_all(&lib).ok();
+    }
+
+    #[test]
+    fn a_cdrom_image_the_vm_already_has_is_refused() {
+        let dir = std::env::temp_dir().join(format!("limina-cd-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let iso = dir.join("install.iso");
+        std::fs::write(&iso, b"").unwrap();
+        let link = dir.join("same.iso");
+        std::os::unix::fs::symlink(&iso, &link).unwrap();
+        assert!(cdrom_choice(&iso, &[]).is_ok());
+        assert!(cdrom_choice(&iso, &[dir.join("other.iso")]).is_ok());
+        let twice = format!(
+            "{:#}",
+            cdrom_choice(&iso, std::slice::from_ref(&iso)).unwrap_err()
+        );
+        assert!(twice.contains("already attached"), "{twice}");
+        // By what it is, not how it is spelled.
+        assert!(cdrom_choice(&link, std::slice::from_ref(&iso)).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_disk_that_does_not_grow_leaves_the_definition_unwritten() {
+        let grows = [
+            (PathBuf::from("/vm/a.raw"), 2u64),
+            (PathBuf::from("/vm/b.raw"), 4),
+            (PathBuf::from("/vm/c.raw"), 8),
+        ];
+        let mut tried = Vec::new();
+        let wrote = std::cell::Cell::new(false);
+        let outcome = grow_then_write(
+            &grows,
+            |path, _| {
+                tried.push(path.to_path_buf());
+                anyhow::ensure!(!path.ends_with("b.raw"), "b.raw is in use");
+                Ok(())
+            },
+            || {
+                wrote.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            outcome,
+            GrowSave::GrowFailed {
+                grown: vec!["/vm/a.raw".into()],
+                error: "b.raw is in use".into()
+            }
+        );
+        assert!(!wrote.get(), "the definition was written all the same");
+        assert_eq!(tried.len(), 2, "a disk after the failure was grown");
+        let told = outcome.problem().unwrap();
+        assert!(
+            told.contains("/vm/a.raw") && told.contains("cannot be undone"),
+            "{told}"
+        );
+
+        // The first to fail changed nothing, and says so.
+        let outcome = grow_then_write(&grows, |_, _| anyhow::bail!("locked"), || Ok(()));
+        assert!(outcome.problem().unwrap().contains("Nothing was changed"));
+
+        // All grown, the write failing: the disks are named, since they stay grown.
+        let outcome = grow_then_write(&grows, |_, _| Ok(()), || anyhow::bail!("disk full"));
+        let told = outcome.problem().unwrap();
+        assert!(
+            told.contains("/vm/c.raw") && told.contains("disk full"),
+            "{told}"
+        );
+
+        assert_eq!(
+            grow_then_write(&grows, |_, _| Ok(()), || Ok(())),
+            GrowSave::Done
+        );
+        assert_eq!(GrowSave::Done.problem(), None);
+    }
+
+    fn disk(name: &str, kind: Kind, len: u64, ro: bool) -> DiskView {
+        DiskView {
+            path: PathBuf::from(format!("/vm/disks/{name}")),
+            shown: format!("disks/{name}"),
+            entry: format!("disks/{name}").into(),
+            ro,
+            image: Some(disk_image::Image {
+                kind,
+                len,
+                allocated: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn only_a_size_changed_upwards_grows_a_disk() {
+        let cfg = created("Grow");
+        let disks = [
+            disk("root.raw", Kind::Raw, 50 << 30, false),
+            disk("data.raw", Kind::Raw, 8 << 30, false),
+        ];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        form.disk_sizes = disks.iter().map(DiskView::size_text).collect();
+        assert_eq!(form.disk_sizes, ["50G", "8G"]);
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty(), "untouched");
+        form.disk_sizes = vec!["50G".into(), " 64GiB ".into()];
+        assert_eq!(
+            form.grows(&disks, BOTH[0]).unwrap(),
+            [(PathBuf::from("/vm/disks/data.raw"), 64 << 30)]
+        );
+        // The same size written otherwise is no change.
+        form.disk_sizes = vec!["51200M".into(), "8G".into()];
+        assert!(form.grows(&disks, BOTH[0]).unwrap().is_empty());
+        // A size that is not whole MiB is rounded up.
+        form.disk_sizes = vec!["53687091201".into(), "8G".into()];
+        assert_eq!(
+            form.grows(&disks, BOTH[0]).unwrap()[0].1,
+            (50 << 30) + (1 << 20)
+        );
+        // A suspended VM resumes onto the disks as they were.
+        form.disk_sizes = vec!["64G".into(), "8G".into()];
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        assert!(form.grows(&disks, suspended).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_disk_is_not_shrunk_and_one_that_cannot_grow_says_why() {
+        let cfg = created("No grow");
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        let err =
+            |form: &Form, d: DiskView| format!("{:#}", form.grows(&[d], BOTH[0]).unwrap_err());
+        form.disk_sizes = vec!["40G".into()];
+        let raw = disk("root.raw", Kind::Raw, 50 << 30, false);
+        assert!(err(&form, raw.clone()).contains("only be made bigger"));
+        form.disk_sizes = vec!["lots".into()];
+        assert!(err(&form, raw).starts_with("Size of disks/root.raw:"));
+        form.disk_sizes = vec!["64G".into()];
+        assert!(err(&form, disk("a.qcow2", Kind::Qcow2, 50 << 30, false)).contains("qcow2"));
+        assert!(err(&form, disk("base.raw", Kind::Raw, 50 << 30, true)).contains("read-only"));
+        let gone = DiskView {
+            image: None,
+            ..disk("gone.raw", Kind::Raw, 0, false)
+        };
+        assert!(err(&form, gone).contains("not there"));
     }
 
     #[test]
@@ -936,6 +1730,57 @@ mod tests {
         let choices = nic_choices(Some(&unset), &wifi());
         let i = nic_index(Some(&unset), &choices);
         assert_eq!(choices[i as usize], NicChoice::BridgedUnset);
+    }
+
+    #[test]
+    fn the_start_order_is_written_only_when_it_is_not_the_usual_one() {
+        let mut cfg = with_disks("Order", &["disks/root.raw", "/data/old.raw"]);
+        cfg.cdroms = vec![schema::CdromEntry {
+            path: "/isos/f.iso".into(),
+        }];
+        let mut form = Form::from_config(&cfg, &nic_choices(None, &[]));
+        assert!(form.order.is_empty());
+        // A disk added to a VM in the usual order comes before its CD-ROM, and writes no list.
+        form.added = vec![NewDisk::Blank {
+            path: "disks/data.raw".into(),
+            size: 1 << 30,
+        }];
+        assert!(form.apply(&cfg, BOTH[0]).unwrap().boot.order.is_empty());
+        form.added.clear();
+
+        // The CD first: the list names every drive, by the path its own entry has.
+        form.order = vec!["/isos/f.iso".into()];
+        let saved = form.apply(&cfg, BOTH[0]).unwrap();
+        let order: Vec<String> = saved
+            .boot
+            .order
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        assert_eq!(order, ["/isos/f.iso", "disks/root.raw", "/data/old.raw"]);
+        // What it saved is what the next window opens on.
+        assert_eq!(
+            Form::from_config(&saved, &nic_choices(None, &[])).order,
+            saved.boot.order
+        );
+
+        // A drive that Save takes out leaves the list with it, and what is left in the usual
+        // order needs no list.
+        let mut form = Form::from_config(&saved, &nic_choices(None, &[]));
+        form.cdroms.clear();
+        assert!(form.apply(&saved, BOTH[0]).unwrap().boot.order.is_empty());
+
+        // A suspended VM keeps the order its session was saved with.
+        let mut form = Form::from_config(&saved, &nic_choices(None, &[]));
+        form.order.clear();
+        let suspended = Caps {
+            suspended: true,
+            ..BOTH[0]
+        };
+        assert_eq!(
+            form.apply(&saved, suspended).unwrap().boot.order,
+            saved.boot.order
+        );
     }
 
     #[test]

@@ -243,7 +243,7 @@ fn machine(row: &VmRow, range: Range, from: i64, to: i64, now: i64) -> Option<Ma
         points: sums
             .iter()
             .map(|&(secs, held, cpu)| {
-                (secs > 0).then(|| Point {
+                (secs > 0).then_some(Point {
                     held_mib: held / secs as f64,
                     cpu_permille: cpu / secs as f64,
                 })

@@ -35,7 +35,7 @@ url = "https://llvm.org"
 license = "Apache-2.0 WITH LLVM-exception"
 files = ["/opt/homebrew/opt/llvm/LICENSE.TXT"]
 keg = "/opt/homebrew/opt/llvm"
-claims = ["libLLVM.dylib"]
+claims = ["libLLVM.dylib", "libLLVM.*.dylib"]
 
 [[component]]
 name = "SPIRV-Tools"

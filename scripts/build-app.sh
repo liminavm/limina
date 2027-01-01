@@ -221,6 +221,9 @@ echo "==> building limina + limina-vmm + limina-gpu-host + limina-netd + limina-
 # incremental tree can be days stale; the env var is a rerun-if-env-changed input, so a
 # new value re-bakes it.
 export LIMINA_BUILD_STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+# virglrs's build script runs its generators through a bare `python3` that must import mako and
+# yaml; `cargo xtask build` puts the repo venv first on PATH for that, and so must this build.
+[ -d "$ROOT/third_party/venv-mesa/bin" ] && export PATH="$ROOT/third_party/venv-mesa/bin:$PATH"
 cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p limina -p limina-vmm -p limina-gpu-host -p limina-netd -p limina-encoder
 
 echo "==> assembling $APP"
@@ -272,7 +275,11 @@ for r in "${DLOPEN_ROOTS[@]}"; do bundle_dylib "$r"; done
 # crates/limina/build.rs into its OUT_DIR). Dev/test bakes an rpath to that OUT_DIR; in the
 # bundle we ship the dylib in Frameworks and add the Frameworks rpath to the supervisor
 # below. Its Swift-runtime deps live in /usr/lib/swift (an rpath build.rs already baked).
-SEP_DYLIB="$(ls -t "$ROOT"/target/$PROFILE/build/limina-*/out/liblimina_sep.dylib 2>/dev/null | head -1)"
+# Cargo up to 1.98 lays out build-script outputs as build/<pkg>-<hash>/out, later releases as
+# build/<pkg>/<hash>/out: look in both. `|| true`: under pipefail a pattern that matches nothing
+# fails the pipeline, which would end the script before the warning below can say so.
+SEP_DYLIB="$(ls -t "$ROOT"/target/$PROFILE/build/limina-*/out/liblimina_sep.dylib \
+  "$ROOT"/target/$PROFILE/build/limina/*/out/liblimina_sep.dylib 2>/dev/null | head -1 || true)"
 if [ -n "$SEP_DYLIB" ] && [ -e "$SEP_DYLIB" ]; then
   bundle_dylib "$SEP_DYLIB"
 else

@@ -23,7 +23,8 @@ pub struct VmConfig {
     #[serde(default)]
     pub hardware: Hardware,
     /// Ordered — attach order IS device order (M10): the first disk is `vda` (the
-    /// boot disk), the second `vdb`, and so on. Relative paths live in the bundle.
+    /// boot disk), the second `vdb`, and so on, unless `boot.order` gives the drives another
+    /// order. Relative paths live in the bundle.
     #[serde(default, rename = "disk", skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<DiskEntry>,
     #[serde(default, rename = "cdrom", skip_serializing_if = "Vec::is_empty")]
@@ -262,6 +263,10 @@ pub struct Memory(pub String);
 /// RAM below this. Clamped to the configured maximum for tiny VMs.
 pub const DYNAMIC_MIN_MIB: usize = 1024;
 
+/// The least memory a managed VM may have (MiB). In a few MiB not even the firmware runs: it
+/// panics, and the VM stays up with nothing in it.
+pub const LEAST_MIB: usize = 256;
+
 impl Default for Memory {
     fn default() -> Self {
         Memory("4G".into())
@@ -272,9 +277,23 @@ impl Memory {
     /// Validate + normalize a CLI/UI memory string (the maximum; no ranges here — the min is
     /// always [`DYNAMIC_MIN_MIB`]).
     pub fn parse(s: &str) -> Result<Self> {
-        let mib = crate::parse_size_mib(s)?;
-        anyhow::ensure!(mib > 0, "memory must be > 0: {s:?}");
-        Ok(Memory(s.trim().to_string()))
+        let memory = Memory(s.trim().to_string());
+        memory.enough(crate::parse_size_mib(s)?)?;
+        Ok(memory)
+    }
+
+    /// Refuse what is too little to start with. A bare number is MiB, so this is mostly a "4" that
+    /// was meant as gigabytes, and the message says how to write that.
+    pub fn enough(&self, mib: usize) -> Result<()> {
+        let hint = match self.0.parse::<usize>() {
+            Ok(n) if n > 0 => format!(" A number alone is megabytes; for gigabytes use \"{n}G\"."),
+            _ => String::new(),
+        };
+        anyhow::ensure!(
+            mib >= LEAST_MIB,
+            "{mib} MB is too little for a VM to start; it needs {LEAST_MIB} MB or more.{hint}"
+        );
+        Ok(())
     }
 
     /// The maximum in MiB.
@@ -369,6 +388,11 @@ pub struct BootCfg {
     /// shows before the firmware's first frame (relative paths are the bundle's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logo: Option<PathBuf>,
+    /// The order the VM tries its drives in at start: the path of each disk and CD-ROM as its
+    /// own entry writes it. Empty is the disks as listed, then the CD-ROMs
+    /// ([`super::start_order`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -966,10 +990,10 @@ mod edge_hold_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn minimal() -> VmConfig {
+    pub(crate) fn minimal() -> VmConfig {
         VmConfig {
             config_version: CONFIG_VERSION,
             identity: Identity {
@@ -1293,6 +1317,18 @@ mod tests {
         // Garbage is rejected.
         assert!(Memory("8Q".into()).max_mib().is_err());
         assert!(Memory::parse("0").is_err());
+        // "4" is 4 MiB, in which not even the firmware runs: gigabytes were meant.
+        for little in ["4", "16", "255M"] {
+            let said = format!("{:#}", Memory::parse(little).unwrap_err());
+            assert!(said.contains("too little"), "{said}");
+        }
+        assert!(
+            Memory::parse("4")
+                .unwrap_err()
+                .to_string()
+                .contains("\"4G\"")
+        );
+        assert!(Memory::parse("256M").is_ok());
     }
 
     #[test]

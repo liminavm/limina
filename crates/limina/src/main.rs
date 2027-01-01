@@ -132,6 +132,11 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     cdrom: Vec<PathBuf>,
 
+    /// The order the worker gets the drives in, which is the order the firmware finds them in
+    /// (`vmlib::start_order`). Empty is the disks, then the CD-ROMs. Only a managed VM has one.
+    #[arg(skip)]
+    drive_order: Vec<vmlib::start_order::Drive>,
+
     /// Share a host directory into the guest (repeatable): `[NAME=]PATH[:ro]`. NAME
     /// defaults to the directory's basename; the share is tagged `limina-NAME` over
     /// virtio-fs and the guest agent auto-mounts it at /media/NAME (a guest without
@@ -1174,11 +1179,31 @@ fn cmd_start(args: StartArgs) -> Result<()> {
     // Of the definition this run is of, which can be newer than the one asked about.
     vmlib::approval::ensure_agreed(&bundle, &cfg)?;
     let cli = cli_from_definition(&cfg, &bundle, &args.overrides)?;
+    place_boot_entry(&bundle, &cfg, args.overrides.discard_suspend);
     supervisor::set_held(&cfg_with_overrides(&cfg, &args.overrides));
     vmlib::runtime::write_pidfile(&bundle)?;
     runtime_ctl::keep_history(bundle.usage_history());
     std::mem::forget(lock);
     run_vm(cli)
+}
+
+/// Put the boot entry that carries out the VM's start order where it belongs in its `efi.vars`
+/// (`vmlib::boot_entry`), with the run lock held and before any worker maps the file. A start
+/// that resumes a session leaves the store alone: the session brings its own back; `cold` says
+/// the session there is will be thrown away, so this is a start from off after all. A store that
+/// cannot be written does not stop the start; the VM then starts as its firmware finds it.
+fn place_boot_entry(bundle: &vmlib::bundle::VmBundle, cfg: &vmlib::schema::VmConfig, cold: bool) {
+    use vmlib::{boot_entry, start_order};
+    if !cold && vmlib::resume::session(&bundle.snapshot_bin()).is_some() {
+        return;
+    }
+    let usual = start_order::usual(cfg.disks.len(), cfg.cdroms.len());
+    let place = boot_entry::place(&start_order::of(cfg), &usual);
+    match boot_entry::write(&bundle.efi_vars(), place) {
+        Ok(true) => log::info!("start order: the boot entry is now {place:?} in efi.vars"),
+        Ok(false) => {}
+        Err(e) => log::warn!("start order: the boot entry could not be placed: {e:#}"),
+    }
 }
 
 /// Ask in the terminal what the machine has to ask before it starts, unless `approve` answers.
@@ -1850,6 +1875,7 @@ fn cli_from_definition(
         disk,
         read_only: false,
         cdrom,
+        drive_order: vmlib::start_order::of(cfg),
         share,
         cpus: cfg.hardware.cpus,
         cpu_reclaim: cfg.hardware.cpu_reclaim,
@@ -2239,7 +2265,12 @@ fn run_vm(mut cli: Cli) -> Result<()> {
         args.push(path_arg(rootfs)?);
     }
     // Disks (M10): repeatable `--disk PATH[:ro][:create=SIZE]` + `--cdrom PATH`. See build_disk_args.
-    args.extend(build_disk_args(&cli.disk, cli.read_only, &cli.cdrom)?);
+    args.extend(build_disk_args(
+        &cli.disk,
+        cli.read_only,
+        &cli.cdrom,
+        &cli.drive_order,
+    )?);
     {
         let mut tags = std::collections::HashSet::new();
         for spec in &cli.share {
@@ -3278,13 +3309,20 @@ fn parse_disk(spec: &str) -> Result<DiskOpt> {
     })
 }
 
-/// Build the `--disk PATH[:ro]` args to forward to the worker, in declared order: the data disks
-/// (`--read-only` folds into the first), then each `--cdrom` as a read-only disk appended after
-/// them. The first disk becomes the boot disk (`vda`/block id `"root"`), the rest `vdb`, `vdc`, …
-/// in order. Does the host-side work: `:create=SIZE` makes a blank sparse image, every path is
+/// Build the `--disk PATH[:ro]` args to forward to the worker: the data disks (`--read-only`
+/// folds into the first), then each `--cdrom` as a read-only disk appended after them, or all of
+/// them in `order` when it names one. The worker attaches them as they come: the first is `vda`
+/// (block id `"root"`), the rest `vdb`, `vdc`, … and the firmware finds them in that order too.
+/// Does the host-side work: `:create=SIZE` makes a blank sparse image, every path is
 /// validated (regular file or block device), and a path attached twice — across disks *and* cdroms
 /// — is rejected (canonicalized, since a writable image attached twice to one VM corrupts it).
-fn build_disk_args(disks: &[String], read_only: bool, cdroms: &[PathBuf]) -> Result<Vec<String>> {
+fn build_disk_args(
+    disks: &[String],
+    read_only: bool,
+    cdroms: &[PathBuf],
+    order: &[vmlib::start_order::Drive],
+) -> Result<Vec<String>> {
+    use vmlib::start_order::Drive;
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut check_unique = |path: &Path| -> Result<()> {
@@ -3315,46 +3353,35 @@ fn build_disk_args(disks: &[String], read_only: bool, cdroms: &[PathBuf]) -> Res
                 disk.path
             );
         }
-        out.push("--disk".into());
-        out.push(format!(
-            "{}{}{}",
-            path_arg(&disk.path)?,
-            if disk.qcow2 { ":qcow2" } else { "" },
-            if disk.read_only { ":ro" } else { "" }
+        out.push((
+            Drive::Disk(i),
+            format!(
+                "{}{}{}",
+                path_arg(&disk.path)?,
+                if disk.qcow2 { ":qcow2" } else { "" },
+                if disk.read_only { ":ro" } else { "" }
+            ),
         ));
     }
     // `--cdrom PATH` is sugar for a read-only `--disk`, appended after the data disks. No
     // `:create`/`:ro` suffix parsing — it's always an existing, read-only image.
-    for iso in cdroms {
+    for (k, iso) in cdroms.iter().enumerate() {
         vmlib::preflight::validate_disk_path(iso)?;
         check_unique(iso)?;
-        out.push("--disk".into());
-        out.push(format!("{}:ro", path_arg(iso)?));
+        out.push((Drive::Cdrom(k), format!("{}:ro", path_arg(iso)?)));
     }
-    Ok(out)
+    // A drive the order names comes where it names it; any it leaves out keeps its place after.
+    let place = |drive: &Drive| order.iter().position(|d| d == drive).unwrap_or(usize::MAX);
+    out.sort_by_key(|(drive, _)| place(drive));
+    Ok(out
+        .into_iter()
+        .flat_map(|(_, spec)| ["--disk".to_string(), spec])
+        .collect())
 }
 
 /// Parse a disk size into bytes. `50G`/`512M`/`1T`/`100K` (binary, ×1024); bare = bytes.
 fn parse_disk_size(s: &str) -> Result<u64> {
-    let s = s.trim();
-    let (num, mult): (&str, u64) = if let Some(n) = s.strip_suffix(['T', 't']) {
-        (n, 1024 * 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['G', 'g']) {
-        (n, 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['M', 'm']) {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['K', 'k']) {
-        (n, 1024)
-    } else {
-        (s, 1)
-    };
-    let v: u64 = num
-        .trim()
-        .parse()
-        .with_context(|| format!("invalid disk size {s:?}"))?;
-    anyhow::ensure!(v > 0, "disk size must be greater than zero: {s:?}");
-    v.checked_mul(mult)
-        .with_context(|| format!("disk size overflows u64: {s:?}"))
+    vmlib::disk_image::parse_size(s)
 }
 
 /// Create a blank sparse raw image of `size` bytes at `path` if it doesn't exist. Idempotent
@@ -3741,10 +3768,10 @@ mod tests {
         head[100..109].copy_from_slice(b"/etc/host");
         std::fs::write(&image, head).unwrap();
         let spec = path_arg(&image).unwrap().to_string();
-        let refused = build_disk_args(std::slice::from_ref(&spec), false, &[]).unwrap_err();
+        let refused = build_disk_args(std::slice::from_ref(&spec), false, &[], &[]).unwrap_err();
         assert!(format!("{refused:#}").contains("/etc/host"), "{refused:#}");
         assert_eq!(
-            build_disk_args(&[format!("{spec}:ro:qcow2")], false, &[]).unwrap(),
+            build_disk_args(&[format!("{spec}:ro:qcow2")], false, &[], &[]).unwrap(),
             vec!["--disk".to_string(), format!("{spec}:qcow2:ro")]
         );
         assert!(parse_disk("/d/new:qcow2:create=1G").is_err());
@@ -3821,8 +3848,13 @@ mod tests {
         let ds = data.to_str().unwrap().to_string();
 
         // A data disk + a --cdrom: the cdrom is appended after, read-only.
-        let args =
-            build_disk_args(std::slice::from_ref(&ds), false, std::slice::from_ref(&iso)).unwrap();
+        let args = build_disk_args(
+            std::slice::from_ref(&ds),
+            false,
+            std::slice::from_ref(&iso),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             args,
             vec![
@@ -3833,8 +3865,31 @@ mod tests {
             ]
         );
 
+        // With an order that puts the CD first, the worker gets it first; a drive the order
+        // leaves out follows those it names.
+        use vmlib::start_order::Drive;
+        let cd_first = [
+            "--disk".to_string(),
+            format!("{}:ro", path_arg(&iso).unwrap()),
+            "--disk".to_string(),
+            path_arg(&data).unwrap(),
+        ];
+        for order in [
+            &[Drive::Cdrom(0), Drive::Disk(0)][..],
+            &[Drive::Cdrom(0)][..],
+        ] {
+            let args = build_disk_args(
+                std::slice::from_ref(&ds),
+                false,
+                std::slice::from_ref(&iso),
+                order,
+            )
+            .unwrap();
+            assert_eq!(args, cd_first);
+        }
+
         // `--read-only` folds `:ro` into the FIRST disk only.
-        let args = build_disk_args(std::slice::from_ref(&ds), true, &[]).unwrap();
+        let args = build_disk_args(std::slice::from_ref(&ds), true, &[], &[]).unwrap();
         assert_eq!(
             args,
             vec![
@@ -3848,7 +3903,8 @@ mod tests {
             build_disk_args(
                 std::slice::from_ref(&ds),
                 false,
-                std::slice::from_ref(&data)
+                std::slice::from_ref(&data),
+                &[]
             )
             .is_err()
         );
@@ -3857,7 +3913,7 @@ mod tests {
         let made = dir.join("created.raw");
         let _ = std::fs::remove_file(&made);
         let spec = format!("{}:create=8M", made.to_str().unwrap());
-        let args = build_disk_args(std::slice::from_ref(&spec), false, &[]).unwrap();
+        let args = build_disk_args(std::slice::from_ref(&spec), false, &[], &[]).unwrap();
         assert_eq!(args, vec!["--disk".to_string(), path_arg(&made).unwrap()]);
         assert_eq!(std::fs::metadata(&made).unwrap().len(), 8 * 1024 * 1024);
 
@@ -3927,6 +3983,7 @@ mod tests {
             boot: BootCfg {
                 firmware: Some("fw/KRUN_EFI.fd".into()),
                 logo: None,
+                order: Vec::new(),
             },
             display: DisplayCfg {
                 window: false,

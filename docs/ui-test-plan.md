@@ -401,6 +401,101 @@ are disabled, each page with "Locked while the VM is suspended", and show the sa
 the name, the reclaim settings and the SSH port can still change, and Resume afterwards restores the session (marker check). With a TPM reset armed and
 not yet saved (Save carries it out at once), starting the machine disarms it and `tpm.state` survives (a stopped machine cannot be suspended, so
 the suspend half of that rule has no UI path).
+The Disks page has one notice over its list instead: "Suspended. Shut it down to change its
+disks." (a running machine reads "Running.", one on its way down "Shutting down."). Its rows are
+dimmed and have no buttons, Add… is gone, and they show the saved disks and drives. Edits made to
+the disks before the machine was suspended are dropped, and Save then grows, makes and detaches
+nothing: with a Grow waiting in a stopped machine's window, put a `run/snapshot.bin` in the
+bundle and Save; `stat -f %z` of the disk is unchanged.
+
+**C10. The list of drives.** Disks shows one card with a row per drive, in the order the machine
+tries them at start: its disks, then its CD-ROM drives, until the order is changed (C14). With more
+than one drive each row has its place in a circle (the first in the accent colour), the first says
+"Starts first" beside its name unless it has something else to say, and under the card is "Starts
+from 1. If nothing there can start, it tries the next. Drag to reorder." The pictures are drawn, not
+symbols: a light drive with a green light, a disc with coloured segments, a dashed box with a plus
+for a new disk, a dashed outline with a red badge for a file that is gone; a filled bar is the same
+blue whatever the accent colour. A disk has a drive picture, its name
+(`root` for `disks/root.raw`), a bar, and "1.2 of 40 GB · In this machine": what the image takes on
+this Mac, of the size the guest sees. The largest disk's bar is the widest and the others are in
+proportion, none narrower than a quarter. A disk kept outside the bundle has an arrow badge on its
+picture and "Linked from <folder>"; a qcow2 image adds "· qcow2" and shows the size of the disk it
+holds, not of its file (a 64 GB image reads "of 64 GB"); a read-only one adds "· Read-only". A CD
+row has a disc, the file's name and "CD · <folder>". Every row's tooltip is the full path. A
+machine with neither says "No disks or CD-ROM drives." Check the page in light and in dark. Make the
+window as narrow as it goes: the list and Add… are still whole. A disk as large as the largest,
+kept in a folder with a long name, has a full-width bar, both its buttons at their full width,
+and a detail line that ends in "…". Delete a machine that has a disk detached in Settings (its
+file is still in the bundle's `disks` folder) with Keep Disks: that file is moved out to the
+library with the others, not sent to the Trash.
+
+**C11. CD-ROMs.** Stopped, Disks ▸ Add… opens a sheet, "What do you want to add?", with three
+cards (New disk, Disk image, CD or installer) and Cancel; Escape cancels. CD or installer, and pick
+an ISO: a CD row names the file, Save is enabled, and Save writes a `[[cdrom]]` with that path to
+`vm.toml` and does not ask before the next start (B13: a change made here). Change on the row and
+pick another ISO: the same row now names it, and Save replaces the path. Move the ISO away:
+reopened, the row's disc is an outline with a red badge and "File not found" in red beside the
+name, and the card says "Cannot start: cdrom … is not usable". Eject and Save: the `[[cdrom]]`
+section is gone, comments and the other sections of `vm.toml` are as they were, and the machine
+starts again. Adding an ISO a drive already has, or one of the VM's disks: an alert says it is
+already attached and no row appears. Change on a row with its own ISO again is accepted.
+
+**C12. Grow a disk.** Stopped, on a machine with a raw disk (`--blank 2G` will do): its row has
+Grow. The sheet reads "Grow root", "2 → 3 GB" with the 3 in a field, a bar in three parts (filled
+on this Mac in blue, not yet filled in grey, new in the accent colour with stripes) with "… filled on this Mac", "… not
+yet filled" and "+1 GB new" under it, a slider, and "A disk can't be made smaller again." The
+slider ends at the disk's size plus the free space on the volume that holds it (`df -g`); moving
+it changes the number, the bar and "+N GB new", and typing a number moves the slider. Type "1",
+"2", "lots", or more than the slider's end: Grow is disabled. Cancel changes nothing. Grow with 3:
+the row says "Grows to 3 GB when you save" in the accent colour, the status line that the disks are grown when
+you save, and `stat -f %z disks/root.raw` is still 2147483648. Save does not ask again: the file
+is 3221225472 bytes, `du -h` shows it still sparse, the row reads "of 3 GB" and Save is disabled.
+Started, `lsblk` in the guest shows the 3G disk. A qcow2 or read-only disk has no Grow. On a volume
+with less than 1 GB free, Grow says there is no room instead of opening the sheet. A disk that
+cannot grow leaves the rest unsaved: change the name too, ask for 4 GB, hold the image (`python3
+-c 'import fcntl,time; f=open("disks/root.raw"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)'`
+in a shell) and Save: the alert says nothing was changed, `vm.toml` still has the old name, and
+the window still shows the name and "Grows to 4 GB when you save", with Save enabled for another
+try.
+
+**C13. Attach and detach disks.** Stopped, Disks ▸ Add… ▸ New disk: the sheet reads "New disk"
+with a number and "GB" beside it (32 where the volume has at least 64 GB free, else half of what
+is free), "Free on this Mac" over a bar whose striped part is the new disk, "Up to N GB" and "… left"
+under it, and a slider with marks at 16, 32, 64 and doubling as far as the free space goes, the last
+one All. The number is whole GB: "32" is 32 GB; "32G", "0", "1.5" and more than is free disable
+Add. Add with 10: a row with a dashed-square picture names `data`, "Made when you save" in the accent colour,
+"New, 10 GB · In this machine", with Remove. Add… ▸ Disk image, and pick a raw image elsewhere: a
+row names it with its bar, "Attached when you save" and Remove; picking it again says it is already
+attached, as does picking an ISO that is in a CD-ROM drive, and a qcow2 image's row says "qcow2". A
+qcow2 image that names a backing or data file is refused, with the file it names and the `format =
+"qcow2"` line to write by hand. Save: `disks/data.raw` exists at 10737418240 bytes and still sparse
+(`du -h`), `vm.toml` has a `[[disk]]` for each after the first, none with a `format` (a qcow2 image
+chosen here is not vouched for), and the next start does not ask (a change made here). Both rows
+now have Detach; the first disk has none. Detach the third: it says "Detached when you save", loses
+its Grow, the button reads Keep, and Save takes its `[[disk]]` out while the image stays where it
+was. Started, the guest's `lsblk` shows the empty 10G disk. With a `[[disk]]` in `vm.toml` whose
+`disks/data.raw` is missing, its row says "File not found" and a new disk is named `data-2`.
+
+**C14. The start order.** Stopped, with a bootable disk and an installer ISO in a CD-ROM drive:
+each row has two small buttons, up and down, the first row's up and the last row's down disabled.
+Down on the disk, or dragging the CD row above it (a line in the accent colour shows the gap it will
+go to while it is dragged; a button is not a handle): the CD is 1 and says "Starts first", Save is
+enabled, and Save writes `[boot] order` to `vm.toml` with every drive's path, the CD's first. Start:
+the supervisor's log says "start order: the boot entry is now First in efi.vars" and the installer
+comes up, not the system on the disk; stop it and start again and it is the installer again. Move
+the CD back under the disks and Save: `order` is gone from `vm.toml`, the next start logs "Absent"
+and the disk's system starts. With the first disk left first and the others reordered the log says
+"First" as well, and the disk's system still starts (through shim's fallback on Fedora). With a
+blank first disk, then a CD, then a disk with an installed system, it is the CD that starts.
+`efi.vars` keeps its mode (`stat -f %Lp`: 600) across a start that places the entry, and `limina
+start --discard-suspend` on a suspended machine places it too. A disk added while the order is the usual one goes
+before the CD-ROMs and writes no `order`. Suspended or running, the rows keep their numbers and
+have no buttons, the text under the card does not offer dragging, and dragging does nothing; a
+suspended machine whose `order` is written or edited by hand is refused at resume as for any held
+setting, and `limina check` says so ("the order the drives start in (was the usual one, now …)").
+Suspended in light mode, every number is dark on grey.
+With one drive there are no numbers and no text under the card. `spikes/start-order/` has the two
+relabelled installer images this was first checked with.
 
 ### D. Broken machines
 

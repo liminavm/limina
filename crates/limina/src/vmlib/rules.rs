@@ -74,6 +74,7 @@ const RULES: &[(&str, Rule)] = &[
     ("share.path", Held("the shared folders")),
     ("share.ro", Held("the shared folders")),
     ("boot.firmware", Free),
+    ("boot.order", Held("the order the drives start in")),
     ("boot.logo", Free),
     ("display.window", Held("whether it has a window")),
     ("display.gpu", Held("the graphics device")),
@@ -164,12 +165,21 @@ pub fn held(cfg: &VmConfig) -> BTreeMap<String, String> {
     if let Ok(mib) = cfg.hardware.memory.max_mib() {
         out.insert("hardware.memory".into(), format!("{mib} MB"));
     }
+    // The order the drives start in, as it comes out and not as the list that gives it: no list
+    // is the usual order, and a list may spell that out or name a drive that is not there.
+    out.insert("boot.order".into(), super::start_order::held(cfg));
     out
 }
 
 /// The held settings that are not as they were, in words, and how they differ. Each once.
 pub fn changed(was: &BTreeMap<String, String>, cfg: &VmConfig) -> Vec<String> {
     let now = held(cfg);
+    // A record from before the order was held is of a machine in the usual one: there was no
+    // other. Without this, an order written under such a session would pass as "not held yet".
+    let mut was = was.clone();
+    was.entry("boot.order".into())
+        .or_insert_with(|| super::start_order::USUAL.to_string());
+    let was = &was;
     let keys: std::collections::BTreeSet<&String> = was.keys().chain(now.keys()).collect();
     let mut out: Vec<String> = Vec::new();
     for at in keys {
@@ -273,6 +283,7 @@ mod tests {
             boot: BootCfg {
                 firmware: Some("/efi.fd".into()),
                 logo: Some("/logo.bmp".into()),
+                order: vec!["/a".into()],
             },
             display: DisplayCfg::default(),
             input: InputCfg::default(),
@@ -344,6 +355,33 @@ mod tests {
         assert_eq!(how.len(), 2, "{how:?}");
         assert!(how[0].starts_with("the number of virtual CPUs (was "));
         assert!(how[1].starts_with("the shared folders "));
+    }
+
+    /// The order is held as what it comes to, not as the list that says it: a machine suspended
+    /// in the usual order has no list, and one written under it would swap the drives.
+    #[test]
+    fn an_order_written_under_a_suspended_session_is_a_change() {
+        let mut cfg = full();
+        cfg.boot.order.clear();
+        let was = held(&cfg);
+        assert_eq!(was["boot.order"], "the usual one");
+
+        let mut now = cfg.clone();
+        now.boot.order = vec![cfg.cdroms[0].path.clone()];
+        let how = changed(&was, &now);
+        assert_eq!(
+            how,
+            ["the order the drives start in (was the usual one, now CD 1, disk 1)"]
+        );
+        // The same from a record written before there was an order to hold: it was the usual.
+        let mut older = was.clone();
+        older.remove("boot.order");
+        assert_eq!(changed(&older, &now), how);
+        assert_eq!(changed(&older, &cfg), Vec::<String>::new());
+
+        // A list that spells the usual order out changes nothing.
+        now.boot.order = vec![cfg.disks[0].path.clone(), cfg.cdroms[0].path.clone()];
+        assert_eq!(changed(&was, &now), Vec::<String>::new());
     }
 
     /// A later limina holds more settings than the one that suspended the machine did.
