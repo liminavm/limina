@@ -119,6 +119,11 @@ With every panel fullscreen, a drag that starts on one window and crosses to ano
 to the window that got the mouseDown. Unverified since the captured-cursor rework — reproduce
 before designing a fix.
 
+### The memory bar's legend cuts a name at a few widths
+An item goes on to another line before it is cut (`docs/ui-test-plan.md` A5), yet "free" read "fr…" at
+765 points with two machines running, and "One" read "O…" at 760 with three. In a sweep from 750 to
+775 with two machines, 765 was the only width to do it, which points at rounding in the line breaking.
+
 ---
 
 ## Input
@@ -465,11 +470,20 @@ texture and read that (virglrs `src/vrend/transfer.rs`).
 ### A suspend asked for while GNOME starts is lost
 `gsd-media-keys` takes logind's inhibitor for the suspend key before it listens for the key itself.
 A press in between reaches nobody: the guest never sleeps, and the suspend is refused after 75 s
-with the machine still running. Seen once, 3 s after the login (F45, GNOME; logind logged
-`Suspend key pressed short.` and `gsd-media-keys` came up 0.3 s later). The press is raised once per
+with the machine still running. Logind logged `Suspend key pressed short.` and `gsd-media-keys` came
+up 0.3 s later. Measured 2027-01-01 on an enhanced F45 guest: 5 of 5 asked for as soon as SSH answers
+(about 7 s after boot) were refused after some 55 s, 3 of 3 at 17 s worked. The press is raised once per
 bracket (`crates/limina-vmm/src/suspend.rs`). Raising it again when nothing has quiesced after a few
 seconds would cover it; first make sure a second press cannot land after the guest has slept and
 wake it.
+
+### A suspend refused for want of disk space blames the guest
+With 92 MB free on the Mac the suspend is rightly refused, but the message says the guest cannot
+quiesce; only the log says "No space left on device". Next: carry the save's own error to the message.
+
+### `limina stop` does not end a machine paused for a full disk
+A paused guest cannot answer the power button: `limina stop` had not returned after 60 s, where
+`--force` worked. Next: say that the machine is paused and why, and offer `--force`.
 
 ---
 
@@ -1657,6 +1671,13 @@ abandoned and mpv falls back to software (measured 2026-09-03, F44 enhanced gues
 unaffected, so it is libplacebo's map of venus memory, not decode. It matters because mpv is the
 easiest source of objective A/V-sync and dropped-frame numbers, which on this tier currently describe
 only software decode.
+
+### A client's picture froze after a restore, once
+`metal_transport_client_survives_snapshot_restore` in the full suite of 2027-01-01: the restore reported
+nothing lost, `vkcube` was the same process, and no pixel changed in 4 s, with an intact last frame on
+screen. 78 repeats, three guests at a time, all passed. Not known: whether the client, the compositor or
+the whole desktop stood still. The test now says so when it fails (`STUCK`): each thread's wait, the
+fences, the journal, and whether the picture moves later or after another wake. Start from that output.
 
 ---
 
