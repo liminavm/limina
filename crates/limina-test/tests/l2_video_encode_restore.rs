@@ -361,8 +361,9 @@ fn a_vm_suspended_as_it_encodes(name: &str, port: u16, resumed: Resumed) {
     assert_eq!(errors, "", "the guest's kernel saw the GPU fail");
 
     // Asked in the guest: a seated GNOME answers the power button with a question. A service that
-    // will not stop holds a resumed guest up for systemd's 45 s.
-    let _ = vm.ssh("sudo systemctl poweroff");
+    // will not stop holds a resumed guest up for systemd's 45 s. Fedora's package daemon may take five
+    // minutes, until the metadata fetch it is in has ended (docs/hardening-backlog.md): it is killed.
+    let _ = vm.ssh("sudo systemctl kill -s KILL dnf5daemon-server; sudo systemctl poweroff");
     let ended = wait_until(
         Duration::from_secs(120),
         || matches!(second.0.try_wait(), Ok(Some(status)) if status.success()),
