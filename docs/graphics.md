@@ -620,7 +620,7 @@ present as a corruption bug.
 its guest H.264 encoding, by the Mac's own encoder (`crates/limina-encoder/src/videotoolbox.rs`).
 **One set of properties is used, and none is added in passing**: a VideoToolbox session with
 `VariableBitRate` and `VBVMaxBitRate` hung the encoder hardware and then the whole Mac. Measured
-2026-12-31 on an M1 Max, macOS 27.0.1, with the set that is used: three profiles, 176x144 to
+2026-12-31 on an M1 Max, macOS 27.0.1, with the set that is used: three profiles, 16x16 to
 3840x2160, 100 kbit/s to 100 Mbit/s, rates and key frames changed mid-stream, and twelve sessions in
 a row, all decoded right; 1080p held 60 frames a second for two minutes, at 9 ms a frame, 2160p took
 18 ms a frame over its 60, and a session's first frame 40 to 80 ms. `RealTime` is off: with it a

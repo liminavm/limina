@@ -35,12 +35,13 @@ mod common;
 
 type Step = (&'static str, fn(&mut Run));
 
-const STEPS: [Step; 8] = [
+const STEPS: [Step; 9] = [
     ("first", first),
     ("steady", steady),
     ("keys", keys),
     ("rates", rates),
     ("shapes", shapes),
+    ("small", small),
     ("sessions", sessions),
     ("speed", speed),
     ("long", long),
@@ -207,6 +208,18 @@ fn shapes(run: &mut Run) {
             width,
             height,
             rate: |_| (2_000_000, 30),
+            ..Plan::default()
+        });
+    }
+}
+
+fn small(run: &mut Run) {
+    for (width, height) in [(128, 96), (64, 64), (32, 32), (16, 16)] {
+        run.encode(&Plan {
+            name: &format!("small-{width}x{height}"),
+            width,
+            height,
+            rate: |_| (500_000, 30),
             ..Plan::default()
         });
     }
