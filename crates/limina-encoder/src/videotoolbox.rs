@@ -24,6 +24,7 @@ use objc2_io_surface::IOSurfaceRef;
 use crate::backend::{Input, Session};
 use crate::policy::{Plan, Setting, Target};
 use crate::proto::Profile;
+use crate::sps;
 
 type OSStatus = i32;
 
@@ -418,7 +419,7 @@ unsafe fn access_unit(sample: Ref) -> Coded {
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(set);
     };
-    put(&first);
+    put(&sps::in_order(&first).unwrap_or(first));
     for index in 1..count {
         put(&set(index)?.0);
     }
