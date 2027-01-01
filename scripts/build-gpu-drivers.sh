@@ -5,7 +5,7 @@
 # with -Dlimina-vendor=true (docs/design/metal-transport-delivery.md §1). They drive every
 # virtio-gpu: KosmicKrisp on the limina bridge and venus for Vulkan; zink over KosmicKrisp on a
 # limina transport, virgl elsewhere, for GL, as a glvnd EGL vendor plus a GBM backend; and virgl's
-# VA-API driver with the H.264/HEVC decoders a distro Mesa leaves out.
+# VA-API driver with the H.264/HEVC decoders and the H.264 encoder a distro Mesa leaves out.
 #
 # Everything lands under /opt/limina/<wire version>/, the protocol the drivers speak to the host,
 # so drivers for several hosts can sit side by side. Nothing is installed into the system's own
@@ -61,7 +61,7 @@ if [ ! -f /build/vendor/build.ninja ]; then
     -Dlimina-vendor=true \
     -Dvulkan-drivers=kosmickrisp,virtio -Dkosmickrisp-bridge=limina \
     -Dgallium-drivers=zink,virgl -Dllvm=enabled -Ddraw-use-llvm=false \
-    -Dgallium-va=enabled -Dvideo-codecs=all_free,h264dec,h265dec \
+    -Dgallium-va=enabled -Dvideo-codecs=all_free,h264dec,h265dec,h264enc \
     -Dplatforms=x11,wayland -Degl=enabled -Dgbm=enabled -Dglx=disabled \
     -Dopengl=true -Dgles1=enabled -Dgles2=enabled \
     -Dglvnd=enabled -Dglvnd-vendor-name=limina \
