@@ -112,10 +112,10 @@ fn watch_forever(cell: &AtomicU8) {
 /// Connect, read the initial profile, then block on changes.
 ///
 /// KNOWN LIMITATION: if the bus connection itself dies (a dbus-broker restart — in practice a
-/// system update or session teardown), the stream does NOT end: zbus 6.8's `PropertyStream`
+/// system update or session teardown), the stream does NOT end: zbus 6.12's `PropertyStream`
 /// returns `None` only when the proxy has no property cache (which the `get_property` below
 /// guarantees it has), and the cache's keep-updated task dies silently with the connection —
-/// nothing wakes the listener again (zbus-6.8.0 `src/proxy/mod.rs`, `poll_next` /
+/// nothing wakes the listener again (zbus-6.12.0 `src/proxy/mod.rs`, `poll_next` /
 /// `keep_updated`). So this thread parks on the last value until the agent restarts. That is the
 /// same stale-hold already accepted for a vanished daemon: the host keeps the last policy, and
 /// `balanced` is one toggle away for the user. A daemon restart while the bus stays up is fine —
