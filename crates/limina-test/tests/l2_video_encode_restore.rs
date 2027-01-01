@@ -14,7 +14,7 @@
 //! Vehicle: the Fedora image through `limina create/start/suspend`, since what a session was told is
 //! in a managed VM's resume record, and with a window, since a managed VM without one has no GPU.
 //! In the guest, limina-init from the L1 test guest runs as an ordinary program
-//! (`--video-encode-loop`): no Mesa encodes through this yet.
+//! (`--video-encode-loop`), so that the image's Mesa need not have the encoder.
 //!
 //! SKIPs without the KosmicKrisp ICD or the zink-on-KK prefix. Gated behind LIMINA_HVF_TESTS.
 

@@ -66,7 +66,7 @@ tree = "/Volumes/mesa-cs/mesa"
 repo = "https://github.com/liminavm/mesa.git"
 upstream = "https://gitlab.freedesktop.org/mesa/mesa.git"
 branch = "metal-native-context"
-rev = "b56ff11125b51bd2d5294c0295156f76f5fcde62"
+rev = "5a755d07ec8776bf89ecd3a3c4ba01d90a0a7d87"
 base = "a3b199179070f625e053b0b3ad7050066481b6bd"
 tree = "/Volumes/mesa-cs/mesa-metal-guest"
 
